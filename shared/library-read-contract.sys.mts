@@ -1,0 +1,157 @@
+/** Library contract 1, carried only by the explicit read bridge 4/provider 5.
+ * Scope is a durable part of consent, never supplied by model arguments. */
+import { BridgeError } from './gateway-error.sys.mjs';
+export type LibraryItem = { libraryID: number; key: string };
+export type LibraryScope = { libraries: number[]; notes: boolean; text: boolean };
+export type LibraryIdentity = {libraryID:number;type:'user'|'group';groupID:number|null};
+export type LibraryDirectoryEntry = {libraryID:number;name:string;libraryType:'user'|'group';identity:LibraryIdentity};
+export const libraryOwner = 'zotero-mcp-server@wangshang-one';
+export const libraryCapabilities = Object.freeze(['library.metadata.read','library.notes.read','library.text.read'] as const);
+export type LibraryBinding = { providerId: 'zotero-library'; owner: typeof libraryOwner; contractVersion: 1; api: 'library.read.api.v1';
+  capabilities: readonly string[]; scope: LibraryScope; identities: readonly LibraryIdentity[] };
+export function exact(value: unknown, required: string, optional = ''): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new BridgeError('INVALID_INPUT');
+  const raw = value as Record<string, unknown>, keys = required ? required.split(',') : [];
+  if (keys.some(key => !Object.hasOwn(raw, key)) || Object.keys(raw).some(key => ![...keys,...optional.split(',').filter(Boolean)].includes(key))) throw new BridgeError('INVALID_INPUT');
+  return raw;
+}
+export const positive = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) > 0;
+export function libraryItem(value: unknown): LibraryItem {
+  const raw = exact(value,'libraryID,key');
+  if (!positive(raw.libraryID) || typeof raw.key !== 'string' || !/^[A-Z0-9]{8}$/.test(raw.key)) throw new BridgeError('INVALID_INPUT');
+  return { libraryID: raw.libraryID, key: raw.key };
+}
+export function libraryScope(value: unknown): LibraryScope {
+  const raw = exact(value,'libraries,notes,text');
+  if (!Array.isArray(raw.libraries) || raw.libraries.length > 64 || raw.libraries.some(id => !positive(id)) ||
+    new Set(raw.libraries).size !== raw.libraries.length || typeof raw.notes !== 'boolean' || typeof raw.text !== 'boolean') throw new BridgeError('INVALID_INPUT');
+  return { libraries: [...raw.libraries as number[]].sort((a,b) => a-b), notes: raw.notes, text: raw.text };
+}
+export function libraryIdentity(value:unknown):LibraryIdentity {
+  const raw=exact(value,'libraryID,type,groupID');
+  if(!positive(raw.libraryID)||(raw.type!=='user'&&raw.type!=='group')||(raw.type==='user'?raw.groupID!==null:!positive(raw.groupID)))throw new BridgeError('INVALID_INPUT');
+  return {libraryID:raw.libraryID,type:raw.type,groupID:raw.groupID as number|null};
+}
+export function libraryBinding(scope: LibraryScope, identities: readonly LibraryIdentity[]): LibraryBinding {
+  const checked = libraryScope(scope);
+  if(!Array.isArray(identities)||identities.length!==checked.libraries.length)throw new BridgeError('INVALID_PROVIDER');
+  const pins=identities.map(libraryIdentity).sort((a,b)=>a.libraryID-b.libraryID);
+  if(pins.some((pin,i)=>pin.libraryID!==checked.libraries[i]))throw new BridgeError('INVALID_PROVIDER');
+  return Object.freeze({ providerId: 'zotero-library', owner: libraryOwner, contractVersion: 1, api: 'library.read.api.v1',
+    capabilities: Object.freeze([...libraryCapabilities]), scope: Object.freeze({ ...checked, libraries: Object.freeze(checked.libraries) as unknown as number[] }),identities:Object.freeze(pins.map(pin=>Object.freeze(pin))) });
+}
+export function validateLibraryBinding(value: unknown): LibraryBinding {
+  try { const raw = exact(value,'providerId,owner,contractVersion,api,capabilities,scope,identities'), binding = libraryBinding(libraryScope(raw.scope),raw.identities as LibraryIdentity[]);
+    for (const key of ['providerId','owner','contractVersion','api','capabilities'] as const) if (JSON.stringify(raw[key]) !== JSON.stringify(binding[key])) throw new Error();
+    return binding;
+  } catch { throw new BridgeError('INVALID_PROVIDER'); }
+}
+export function intersectLibraryScope(first: LibraryScope, second: LibraryScope): LibraryScope {
+  return { libraries: first.libraries.filter(id => second.libraries.includes(id)), notes: first.notes && second.notes, text: first.text && second.text };
+}
+type Page = { limit: number; cursor?: string };
+export type LibraryQuery = ({ kind: 'libraries' } & Page) |
+  ({ kind: 'items'; libraryID: number; search?: string; collection?: string; itemType?: string } & Page) |
+  ({ kind: 'collections'; libraryID: number } & Page) | { kind: 'detail'; item: LibraryItem } |
+  ({ kind: 'children'; item: LibraryItem; content: 'attachments' | 'notes' | 'annotations' } & Page) |
+  { kind: 'text'; item: LibraryItem; mode: 'indexed' | 'pdf-page'; pageIndex?: number; cursor?: string };
+export type LibrarySourceQuery = LibraryQuery & { offset: number };
+export function validateLibraryQuery(value: unknown): LibraryQuery {
+  try {
+    const raw = exact(value,'kind','libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex');
+    const required = raw.kind === 'libraries' ? 'kind,limit' : raw.kind === 'items' || raw.kind === 'collections' ? 'kind,libraryID,limit' :
+      raw.kind === 'children' ? 'kind,item,content,limit' : raw.kind === 'detail' ? 'kind,item' : raw.kind === 'text' ? 'kind,item,mode' : '';
+    if (!required) throw new Error();
+    exact(raw,required, raw.kind === 'items' ? 'search,collection,itemType,cursor' : raw.kind === 'text' ? 'pageIndex,cursor' : raw.kind === 'detail' ? '' : 'cursor');
+    if ('libraryID' in raw && !positive(raw.libraryID)) throw new Error();
+    if ('item' in raw) libraryItem(raw.item);
+    if ('limit' in raw && (!positive(raw.limit) || raw.limit > 50)) throw new Error();
+    if ('cursor' in raw && (typeof raw.cursor !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.cursor))) throw new Error();
+    if ('search' in raw && (typeof raw.search !== 'string' || !raw.search.trim() || raw.search.length > 256)) throw new Error();
+    if ('collection' in raw && (typeof raw.collection !== 'string' || !/^[A-Z0-9]{8}$/.test(raw.collection))) throw new Error();
+    if ('itemType' in raw && (typeof raw.itemType !== 'string' || !/^[a-zA-Z]{1,64}$/.test(raw.itemType))) throw new Error();
+    if (raw.kind === 'children' && !['attachments','notes','annotations'].includes(raw.content as string)) throw new Error();
+    if (raw.kind === 'text' && (!['indexed','pdf-page'].includes(raw.mode as string) ||
+      (raw.mode === 'indexed' ? 'pageIndex' in raw : !Number.isSafeInteger(raw.pageIndex) || (raw.pageIndex as number) < 0 || (raw.pageIndex as number) >= 10000 || 'cursor' in raw))) throw new Error();
+    const normalized:Record<string,unknown>={kind:raw.kind};
+    for(const key of ['libraryID','item','content','mode','pageIndex','search','collection','itemType','limit','cursor'])if(Object.hasOwn(raw,key))normalized[key]=key==='item'?libraryItem(raw.item):raw[key];
+    return normalized as LibraryQuery;
+  } catch { throw new BridgeError('INVALID_INPUT'); }
+}
+export const metadataFields = ['abstractNote','date','DOI','url','publicationTitle','volume','issue','pages','publisher','ISBN','ISSN','language','extra'] as const;
+export type LibraryRow = { type: 'library'; libraryID: number; name: string; libraryType: 'user' | 'group' } |
+  { type: 'collection'; item: LibraryItem; name: string; parentKey: string | null } |
+  { type: 'item'; item: LibraryItem; parent: LibraryItem | null; itemType: string; title: string; fields: Record<string,string>;
+    creators: { creatorType: string; firstName: string; lastName: string; name: string }[]; tags: string[]; collections: string[] } |
+  { type: 'attachment'; item: LibraryItem; parent: LibraryItem | null; title: string; contentType: string } |
+  { type: 'note'; item: LibraryItem; parent: LibraryItem | null; note: string } |
+  { type: 'annotation'; item: LibraryItem; parent: LibraryItem | null; annotationType: string; text: string; comment: string; color: string; pageLabel: string | null; pageIndex: number | null };
+export type LibraryResult = { state: 'page'; rows: LibraryRow[]; hasMore: boolean; total: number } |
+  { state: 'present'; row: LibraryRow } | { state: 'not-found' } |
+  { state: 'text'; mode: 'indexed' | 'pdf-page'; text: string; hasMore: boolean; indexed: 'complete' | 'partial' | null;
+    pageIndex: number | null; pageLabel: null; totalPages: number | null } |
+  { state: 'unavailable'; reason: 'missing-file' | 'not-indexed' | 'unsupported' | 'encrypted' | 'corrupt' | 'empty-text' | 'page-out-of-range' };
+function boundedString(value: unknown, max = 65536): asserts value is string {
+  if (typeof value !== 'string') throw new BridgeError('INVALID_OUTPUT');
+  if (value.length > max) throw new BridgeError('RESULT_TOO_LARGE');
+}
+export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryRow {
+  const raw = value as Record<string, unknown>;
+  const shape = raw?.type === 'library' ? 'type,libraryID,name,libraryType' : raw?.type === 'collection' ? 'type,item,name,parentKey' :
+    raw?.type === 'item' ? 'type,item,parent,itemType,title,fields,creators,tags,collections' : raw?.type === 'attachment' ? 'type,item,parent,title,contentType' :
+    raw?.type === 'note' ? 'type,item,parent,note' : raw?.type === 'annotation' ? 'type,item,parent,annotationType,text,comment,color,pageLabel,pageIndex' : '';
+  if (!shape) throw new BridgeError('INVALID_OUTPUT'); exact(raw,shape);
+  const id = raw.type === 'library' ? raw.libraryID : libraryItem(raw.item).libraryID;
+  if (!scope.libraries.includes(id as number)) throw new BridgeError('INVALID_OUTPUT');
+  if ('parent' in raw && raw.parent !== null && libraryItem(raw.parent).libraryID !== id) throw new BridgeError('INVALID_OUTPUT');
+  if (raw.type === 'library' && !['user','group'].includes(raw.libraryType as string)) throw new BridgeError('INVALID_OUTPUT');
+  if (raw.type === 'collection' && raw.parentKey !== null && (typeof raw.parentKey !== 'string' || !/^[A-Z0-9]{8}$/.test(raw.parentKey))) throw new BridgeError('INVALID_OUTPUT');
+  for (const key of ['name','title','contentType','itemType','annotationType','text','comment','color','note']) if (key in raw) boundedString(raw[key]);
+  if (raw.type === 'item') {
+    const fields = exact(raw.fields,'',metadataFields.join(',')); Object.values(fields).forEach(value => boundedString(value));
+    if (!Array.isArray(raw.creators) || raw.creators.length > 512 || !Array.isArray(raw.tags) || raw.tags.length > 1024 || !Array.isArray(raw.collections) || raw.collections.length > 1024) throw new BridgeError('RESULT_TOO_LARGE');
+    for (const creator of raw.creators) Object.values(exact(creator,'creatorType,firstName,lastName,name')).forEach(value => boundedString(value,4096));
+    raw.tags.forEach(value => boundedString(value,4096)); raw.collections.forEach(key => { if (typeof key !== 'string' || !/^[A-Z0-9]{8}$/.test(key)) throw new BridgeError('INVALID_OUTPUT'); });
+  }
+  if ((raw.type === 'note' || raw.type === 'annotation') && !scope.notes) throw new BridgeError('INVALID_OUTPUT');
+  if (raw.type === 'annotation') {
+    if (raw.pageLabel !== null) boundedString(raw.pageLabel,256);
+    if (raw.pageIndex !== null && (!Number.isSafeInteger(raw.pageIndex) || (raw.pageIndex as number) < 0)) throw new BridgeError('INVALID_OUTPUT');
+  }
+  const copy=JSON.parse(JSON.stringify(raw));
+  if('item'in copy)copy.item=libraryItem(copy.item);
+  if('parent'in copy&&copy.parent!==null)copy.parent=libraryItem(copy.parent);
+  return copy as LibraryRow;
+}
+export function projectLibraryResult(value: unknown, query: LibraryQuery, scope: LibraryScope): LibraryResult {
+  try {
+    const raw = value as Record<string, unknown>;
+    if (raw?.state === 'page') {
+      exact(raw,'state,rows,hasMore,total');
+      if (!('limit' in query) || !Array.isArray(raw.rows) || raw.rows.length > query.limit || typeof raw.hasMore !== 'boolean' ||
+        !Number.isSafeInteger(raw.total) || (raw.total as number) < raw.rows.length || (raw.hasMore && raw.rows.length !== query.limit)) throw new Error();
+      const rows = raw.rows.map(row => projectLibraryRow(row,scope)), expected = query.kind === 'libraries' ? 'library' : query.kind === 'collections' ? 'collection' :
+        query.kind === 'items' ? ['attachment','note','annotation'].includes(query.itemType??'')?query.itemType:'item' : query.kind === 'children' ? ({ attachments: 'attachment', notes: 'note', annotations: 'annotation' } as const)[query.content] : '';
+      if (rows.some(row => row.type !== expected)) throw new Error();
+      return { state: 'page', rows, hasMore: raw.hasMore, total: raw.total as number };
+    }
+    if (raw?.state === 'not-found') { exact(raw,'state'); if (query.kind !== 'detail' && query.kind !== 'children' && query.kind !== 'text') throw new Error(); return { state: 'not-found' }; }
+    if (raw?.state === 'present') { exact(raw,'state,row'); if (query.kind !== 'detail') throw new Error();
+      const row = projectLibraryRow(raw.row,scope); if (!('item' in row) || JSON.stringify(row.item) !== JSON.stringify(query.item)) throw new Error(); return { state: 'present', row }; }
+    if (query.kind !== 'text') throw new Error();
+    if (raw?.state === 'unavailable') { exact(raw,'state,reason'); if (!['missing-file','not-indexed','unsupported','encrypted','corrupt','empty-text','page-out-of-range'].includes(raw.reason as string)) throw new Error(); return { state: 'unavailable', reason: raw.reason as Extract<LibraryResult,{state:'unavailable'}>['reason'] }; }
+    exact(raw,'state,mode,text,hasMore,indexed,pageIndex,pageLabel,totalPages'); boundedString(raw.text,8192);
+    if (raw.state !== 'text' || !scope.text || raw.mode !== query.mode || typeof raw.hasMore !== 'boolean' || raw.pageLabel !== null ||
+      (raw.totalPages !== null && !positive(raw.totalPages)) || (raw.mode === 'indexed' ? !['complete','partial'].includes(raw.indexed as string) || raw.pageIndex !== null :
+        raw.indexed !== null || raw.pageIndex !== query.pageIndex || raw.hasMore !== false || !positive(raw.totalPages) || (raw.pageIndex as number) >= raw.totalPages)) throw new Error();
+    return JSON.parse(JSON.stringify(raw)) as LibraryResult;
+  } catch (error) { if (error instanceof BridgeError && error.code === 'RESULT_TOO_LARGE') throw error; throw new BridgeError('INVALID_OUTPUT'); }
+}
+export type LibraryEnvelope = { schema: 'library.read.result.v1'; requestId: string; instanceId: string; providerId: 'zotero-library';
+  revision: number; coverage: { basis: 'authorized-local-library'; network: false }; data: LibraryResult; nextCursor?: string };
+export interface LibraryReadAPI {
+  identity(libraryID:number):LibraryIdentity|undefined;
+  revision(): number;
+  read(query: LibrarySourceQuery, scope: LibraryScope, signal: AbortSignal, check: () => void): Promise<unknown>;
+  close(): void;
+}

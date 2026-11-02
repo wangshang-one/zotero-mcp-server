@@ -1,0 +1,75 @@
+<linkset>
+  <html:link rel="localization" href="zotero-mcp-synthetic.ftl"/>
+  <html:link rel="stylesheet" href="chrome://zotero-mcp-synthetic-f4e9ddf1/content/ui/settings.css"/>
+</linkset>
+<vbox id="zmp-settings" class="main-section" onload="Zotero.__mcpSyntheticSettings.attach(window)">
+  <html:p class="zmp-note" data-l10n-id="zmp-synthetic-note"/>
+  <groupbox aria-labelledby="zmp-service-title">
+    <label><html:h2 id="zmp-service-title" data-l10n-id="zmp-service-title"/></label>
+    <vbox class="indented-pref">
+      <html:p class="zmp-note" data-l10n-id="zmp-loaded"/>
+      <checkbox id="zmp-service-enabled" native="true" data-l10n-id="zmp-service-enabled"/>
+      <html:p class="zmp-note" data-l10n-id="zmp-service-note"/>
+      <html:p id="zmp-interface" class="zmp-note" aria-live="polite"/>
+      <checkbox id="zmp-reading" native="true" data-l10n-id="zmp-reading"/>
+      <html:p class="zmp-note" data-l10n-id="zmp-pause-note"/>
+      <html:p id="zmp-access" class="zmp-note"/>
+    </vbox>
+  </groupbox>
+  <groupbox id="zmp-note-operations" hidden="true">
+    <label><html:h2 data-l10n-id="zmp-note-pending"/></label>
+    <description data-l10n-id="zmp-note-instructions"/>
+    <vbox id="zmp-note-list"/>
+  </groupbox>
+  <groupbox aria-labelledby="zmp-sources-title">
+    <label><html:h2 id="zmp-sources-title" data-l10n-id="zmp-sources-title"/></label>
+    <vbox class="indented-pref">
+      <hbox align="center">
+        <label control="zmp-tracker" data-l10n-id="zmp-tracker-label"/>
+        <menulist id="zmp-tracker" native="true" aria-describedby="zmp-tracker-status"><menupopup>
+          <menuitem value="off" data-l10n-id="zmp-off"/>
+          <menuitem value="read" data-l10n-id="zmp-read"/>
+          <menuitem value="write" disabled="true" data-l10n-id="zmp-write"/>
+        </menupopup></menulist>
+      </hbox>
+      <html:p id="zmp-tracker-status" class="zmp-note" hidden="true" aria-live="polite"/>
+      <hbox align="center">
+        <label control="zmp-library" data-l10n-id="zmp-library-label"/>
+        <menulist id="zmp-library" native="true" aria-describedby="zmp-library-status"><menupopup>
+          <menuitem value="off" data-l10n-id="zmp-off"/>
+          <menuitem value="read" data-l10n-id="zmp-read"/>
+          <menuitem value="write" disabled="true" data-l10n-id="zmp-write"/>
+        </menupopup></menulist>
+      </hbox>
+      <html:p id="zmp-library-status" class="zmp-note" hidden="true" aria-live="polite"/>
+      <vbox id="zmp-library-scope" class="indented-pref" hidden="true">
+        <html:p class="zmp-note" data-l10n-id="zmp-library-scope-note"/>
+        <vbox id="zmp-library-libraries"/>
+        <checkbox id="zmp-library-notes" native="true" data-l10n-id="zmp-library-notes"/>
+        <checkbox id="zmp-library-text" native="true" data-l10n-id="zmp-library-text"/>
+        <html:p class="zmp-note" data-l10n-id="zmp-library-content-note"/>
+      </vbox>
+      <html:p id="zmp-sources-note" class="zmp-note" data-l10n-id="zmp-sources-note"/>
+    </vbox>
+  </groupbox>
+  <groupbox aria-labelledby="zmp-connections-title">
+    <label><html:h2 id="zmp-connections-title" data-l10n-id="zmp-connections-title"/></label>
+    <vbox class="indented-pref">
+      <hbox>
+        <button id="zmp-open" data-l10n-id="zmp-open"/>
+        <button id="zmp-close" data-l10n-id="zmp-close"/>
+      </hbox>
+      <html:p id="zmp-pairing-state" class="zmp-note" aria-live="polite"/>
+      <hbox><button id="zmp-review" data-l10n-id="zmp-review"/></hbox>
+      <html:p class="zmp-note" data-l10n-id="zmp-disclosure"/>
+      <html:p class="zmp-note" data-l10n-id="zmp-replace-note"/>
+      <html:p id="zmp-empty" class="zmp-note" data-l10n-id="zmp-empty"/>
+      <vbox id="zmp-clients"/>
+      <html:h3 data-l10n-id="zmp-history-title"/>
+      <html:p id="zmp-history-note" class="zmp-note" data-l10n-id="zmp-history-note"/>
+      <vbox id="zmp-history"/>
+      <html:p id="zmp-history-empty" class="zmp-note" data-l10n-id="zmp-history-empty"/>
+      <html:p id="zmp-feedback" class="zmp-note" role="status" aria-live="polite"/>
+    </vbox>
+  </groupbox>
+</vbox>

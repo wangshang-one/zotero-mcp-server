@@ -1,0 +1,67 @@
+import { McpServer } from '@modelcontextprotocol/server';
+import { z } from 'zod';
+import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import { metadataFields, projectLibraryResult, validateLibraryQuery, type LibraryQuery } from '../shared/library-read-contract.sys.mjs';
+import { wireErrorCodes } from '../shared/bridge-protocol.sys.mjs';
+import { registerTrackerReadTools, type TrackerReadMCPReader } from './tracker-read-mcp.js';
+const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), libraryID = count.min(1), key = z.string().regex(/^[A-Z0-9]{8}$/);
+const identity = z.object({libraryID,key}).strict(), text = z.string().max(65536), parent = identity.nullable();
+const rows = z.discriminatedUnion('type',[
+  z.object({type:z.literal('library'),libraryID,name:text,libraryType:z.enum(['user','group'])}).strict(),
+  z.object({type:z.literal('collection'),item:identity,name:text,parentKey:key.nullable()}).strict(),
+  z.object({type:z.literal('item'),item:identity,parent,itemType:text,title:text,
+    fields:z.object(Object.fromEntries(metadataFields.map(field => [field,text.optional()]))).strict(),
+    creators:z.array(z.object({creatorType:text,firstName:text,lastName:text,name:text}).strict()).max(512),tags:z.array(text).max(1024),collections:z.array(key).max(1024)}).strict(),
+  z.object({type:z.literal('attachment'),item:identity,parent,title:text,contentType:text}).strict(),
+  z.object({type:z.literal('note'),item:identity,parent,note:text}).strict(),
+  z.object({type:z.literal('annotation'),item:identity,parent,annotationType:text,text,comment:text,color:text,pageLabel:z.string().max(256).nullable(),pageIndex:count.nullable()}).strict()
+]);
+export const libraryOutputSchema = z.object({schema:z.literal('library.read.result.v1'),requestId:z.string().uuid(),instanceId:z.string().uuid(),providerId:z.literal('zotero-library'),revision:count,
+  coverage:z.object({basis:z.literal('authorized-local-library'),network:z.literal(false)}).strict(),
+  data:z.discriminatedUnion('state',[
+    z.object({state:z.literal('page'),rows:z.array(rows).max(50),hasMore:z.boolean(),total:count}).strict(),
+    z.object({state:z.literal('present'),row:rows}).strict(),z.object({state:z.literal('not-found')}).strict(),
+    z.object({state:z.literal('unavailable'),reason:z.enum(['missing-file','not-indexed','unsupported','encrypted','corrupt','empty-text','page-out-of-range'])}).strict(),
+    z.object({state:z.literal('text'),mode:z.enum(['indexed','pdf-page']),text:z.string().max(8192),hasMore:z.boolean(),indexed:z.enum(['complete','partial']).nullable(),
+      pageIndex:count.nullable(),pageLabel:z.null(),totalPages:libraryID.nullable()}).strict()
+  ]),nextCursor:z.string().uuid().optional()}).strict();
+export function decodeLibraryResult(value: unknown, input: LibraryQuery, instanceId?: string) {
+  try {
+    const query = validateLibraryQuery(input), envelope = libraryOutputSchema.parse(value);
+    if (instanceId !== undefined && envelope.instanceId !== instanceId) throw new Error();
+    const rows = envelope.data.state === 'page' ? envelope.data.rows : envelope.data.state === 'present' ? [envelope.data.row] : [];
+    const libraries = new Set(rows.map(row => row.type === 'library' ? row.libraryID : row.item.libraryID));
+    const expected = 'item' in query ? query.item.libraryID : 'libraryID' in query ? query.libraryID : undefined;
+    if (expected !== undefined && [...libraries].some(id => id !== expected)) throw new Error();
+    projectLibraryResult(envelope.data,query,{libraries:[...libraries],notes:true,text:true});
+    if (('hasMore' in envelope.data && envelope.data.hasMore) !== (envelope.nextCursor !== undefined)) throw new Error();
+    if (envelope.data.state === 'page') {
+      const ids = rows.map(row => row.type === 'library' ? String(row.libraryID).padStart(16,'0') : row.item.key);
+      if (ids.some((id,i) => i > 0 && id <= ids[i-1]!)) throw new Error();
+      if (query.kind === 'children' && rows.some(row => !('parent' in row) || JSON.stringify(row.parent) !== JSON.stringify(query.item))) throw new Error();
+    }
+    return envelope;
+  } catch { throw new BridgeError('INVALID_OUTPUT'); }
+}
+export type LibraryMCPReader = {read(query: LibraryQuery,signal: AbortSignal): Promise<unknown>};
+/** Explicit trusted reader. Importing/creating tools does not enable a source. */
+export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: TrackerReadMCPReader) {
+  const server = new McpServer({name:'zotero-mcp-read',version:'0.0.0'});
+  if (tracker) registerTrackerReadTools(server,tracker);
+  const page = {limit:count.min(1).max(50).default(50),cursor:z.string().uuid().optional()};
+  const annotations = {readOnlyHint:true,destructiveHint:false,openWorldHint:false};
+  const errors = new Set<string>([...wireErrorCodes,'INVALID_RESPONSE','REMOTE_ERROR','UNSUPPORTED_CAPABILITY','BRIDGE_UNAVAILABLE','CONNECTION_CLOSED']);
+  const call = async (query: LibraryQuery, signal: AbortSignal) => {
+    try { const result = decodeLibraryResult(await reader.read(query,signal),query); return {content:[{type:'text' as const,text:JSON.stringify(result)}],structuredContent:result}; }
+    catch (error) { return {isError:true as const,content:[{type:'text' as const,text:error instanceof BridgeError && errors.has(error.code) ? error.code : 'INTERNAL_ERROR'}]}; }
+  };
+  server.registerTool('library_libraries',{description:'List only approved local libraries. Newly added groups are excluded until separately approved.',inputSchema:z.object(page).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'libraries',...args},context.mcpReq.signal));
+  server.registerTool('library_items',{description:'Search authorized bibliographic metadata, sorted by stable item key, excluding trash. Explicit itemType=attachment/note/annotation also lists those types, including standalone objects; notes and annotations require separate consent. Search uses metadata by default and approved note/annotation text only for the explicit corresponding type. Collection selects direct members; total uses the same filters.',
+    inputSchema:z.object({libraryID,search:z.string().min(1).max(256).optional(),collection:key.optional(),itemType:z.string().regex(/^[a-zA-Z]{1,64}$/).optional(),...page}).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'items',...args},context.mcpReq.signal));
+  server.registerTool('library_details',{description:'Read one authorized local item. Note/annotation bodies require separate consent. Attachment details contain no body or local path.',inputSchema:z.object({item:identity}).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'detail',...args},context.mcpReq.signal));
+  server.registerTool('library_collections',{description:'Page authorized collections with explicit parent keys, excluding deleted collections and descendants.',inputSchema:z.object({libraryID,...page}).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'collections',...args},context.mcpReq.signal));
+  server.registerTool('library_children',{description:'Page an item’s attachments or notes, or an attachment’s annotations. Notes/annotations require separate consent; attachment lists grant no body access.',inputSchema:z.object({item:identity,content:z.enum(['attachments','notes','annotations']),...page}).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'children',...args},context.mcpReq.signal));
+  server.registerTool('library_text',{description:'Read only an existing local index in 8192-character cursor chunks, or extract one zero-based physical PDF page. Requires attachment-content consent. No downloads, indexing, OCR or uploads. Printed page labels remain unknown.',
+    inputSchema:z.object({item:identity,mode:z.enum(['indexed','pdf-page']),pageIndex:count.max(9999).optional(),cursor:z.string().uuid().optional()}).strict(),outputSchema:libraryOutputSchema,annotations},(args,context) => call({kind:'text',...args},context.mcpReq.signal));
+  return server;
+}

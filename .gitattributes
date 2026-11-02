@@ -1,0 +1,8 @@
+* text=auto eol=lf
+
+# Preserve upstream license bytes and frozen historical records verbatim.
+LICENSE -text -whitespace
+licenses/** -text -whitespace
+DESIGN_HISTORY_20261026.md -text -whitespace
+REFERENCE_REVIEW.md -text -whitespace
+doc/DEVELOPMENT_HISTORY_20261102.md -text -whitespace

@@ -1,0 +1,27 @@
+{
+  "name": "zotero-mcp-bridge-local",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "description": "Local Zotero MCP bridge with explicit read-provider entry points",
+  "engines": {
+    "node": ">=24.19 <25"
+  },
+  "scripts": {
+    "build:credentials": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build-credential-helper.ps1",
+    "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json --noEmit && tsc -p plugin/socket-tsconfig.json --noEmit",
+    "build": "tsc && tsc -p plugin/tsconfig.json && tsc -p plugin/socket-tsconfig.json",
+    "test": "npm run build && node --test dist/tests/*.test.js",
+    "start:synthetic": "node dist/src/main.js --synthetic"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.4.0",
+    "zod": "4.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
+    "@types/node": "24.10.0",
+    "typescript": "5.9.3"
+  }
+}

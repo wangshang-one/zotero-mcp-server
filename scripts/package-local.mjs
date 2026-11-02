@@ -1,0 +1,38 @@
+/** Create-only, offline local delivery. No install hooks, profile copies,
+ * credentials, upstream package identity, publishing, downloads or signing. */
+import {readFile,writeFile,mkdir,readdir,lstat} from 'node:fs/promises';
+import {createHash,randomUUID} from 'node:crypto';
+import {fileURLToPath} from 'node:url';
+import {join,resolve,dirname,posix} from 'node:path';
+import {isBuiltin} from 'node:module';
+import ts from 'typescript';
+const root=resolve(dirname(fileURLToPath(import.meta.url)),'..');
+const files=new Map(),digest=bytes=>createHash('sha256').update(bytes).digest('hex');
+const add=(name,bytes)=>{if(files.has(name)||name.includes('..')||name.startsWith('/')||name.includes('\\')||bytes.length>16*1024*1024||files.size>5000)throw new Error('INVALID_PACKAGE');files.set(name,bytes);};
+const plain=async path=>{const stat=await lstat(path);if(!stat.isFile()||stat.isSymbolicLink()||stat.size>16*1024*1024)throw new Error('INVALID_PACKAGE');return readFile(path);};
+async function tree(from,to){for(const entry of await readdir(from,{withFileTypes:true})){if(entry.isSymbolicLink())throw new Error('INVALID_PACKAGE');const source=join(from,entry.name),target=to+'/'+entry.name;if(entry.isDirectory())await tree(source,target);else if(entry.isFile())add(target,await plain(source));else throw new Error('INVALID_PACKAGE');}}
+async function graph(entries,destination){const pending=[...entries],visited=new Set();while(pending.length){const path=pending.pop();if(visited.has(path))continue;visited.add(path);if(!/^dist\/(src|shared)\/[a-z0-9.-]+\.(js|mjs)$/.test(path))throw new Error('INVALID_IMPORT');const bytes=await plain(join(root,path));add(destination+'/'+path,bytes);
+  const parsed=ts.createSourceFile(path,bytes.toString('utf8'),ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS);
+  const visit=node=>{if(ts.isImportDeclaration(node)||ts.isExportDeclaration(node)){const spec=node.moduleSpecifier;if(spec){if(!ts.isStringLiteral(spec))throw new Error('INVALID_IMPORT');const value=spec.text;if(value.startsWith('.'))pending.push(posix.normalize(posix.join(posix.dirname(path),value)));else if(destination!=='bridge'||(!isBuiltin(value)&&!['@modelcontextprotocol/server','@modelcontextprotocol/core','zod'].some(name=>value===name||value.startsWith(name+'/'))))throw new Error('INVALID_IMPORT');}}
+    if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword||ts.isIdentifier(node.expression)&&node.expression.text==='require'))throw new Error('INVALID_IMPORT');ts.forEachChild(node,visit);};visit(parsed);}}
+await graph(['dist/src/live-cli.js'],'bridge');
+await graph(['library-read-native','note-native','note-read-host','native-read-socket','native-port-probe','tracker-read-host','settings-ui'].map(name=>'dist/shared/'+name+'.sys.mjs'),'native');
+// Flatten only the native graph, where all emitted imports are same-directory.
+for(const [name,bytes] of [...files])if(name.startsWith('native/')){files.delete(name);add('addon/'+name.slice('native/dist/shared/'.length),bytes);}
+add('addon/bootstrap.js',await plain(join(root,'plugin/live-bootstrap.js')));add('addon/live-settings.sys.mjs',await plain(join(root,'plugin/live-settings.sys.mjs')));add('addon/manifest.json',await plain(join(root,'plugin/live-manifest.json')));
+for(const entry of await readdir(join(root,'plugin/ui'))){if(!['preferences.xhtml','confirmation.xhtml','confirmation.js','settings.css','note-confirmation.xhtml','note-confirmation.js'].includes(entry))continue;const bytes=await plain(join(root,'plugin/ui',entry));add('addon/ui/'+entry,Buffer.from(bytes.toString('utf8').replaceAll('zotero-mcp-synthetic-f4e9ddf1','zotero-mcp-library-read').replaceAll('__mcpSyntheticSettings','__mcpTrackerSettings').replaceAll('zotero-mcp-synthetic.ftl','zotero-mcp-local.ftl')));}
+for(const locale of ['en-US','zh-CN'])add('addon/locale/'+locale+'/zotero-mcp-local.ftl',await plain(join(root,'plugin/locale',locale,'zotero-mcp-synthetic.ftl')));
+const lockBytes=await plain(join(root,'package-lock.json')),lock=JSON.parse(lockBytes),dependencies=[];
+const expected={'@modelcontextprotocol/server':'2.4.0','@modelcontextprotocol/core':'2.4.0',zod:'4.2.0'};
+const actual=Object.entries(lock.packages).filter(([name,pkg])=>name&&!pkg.dev).map(([name])=>name).sort();
+if(JSON.stringify(actual)!==JSON.stringify(Object.keys(expected).map(name=>'node_modules/'+name).sort()))throw new Error('UNREVIEWED_DEPENDENCY');
+for(const [name,version]of Object.entries(expected)){const folder='node_modules/'+name,pkg=JSON.parse(await plain(join(root,folder,'package.json'))),locked=lock.packages[folder];if(pkg.name!==name||pkg.version!==version||locked.version!==version||pkg.license!==locked.license||!/^sha512-/.test(locked.integrity)||['preinstall','install','postinstall','prepare'].some(key=>pkg.scripts?.[key]))throw new Error('UNREVIEWED_DEPENDENCY');await tree(join(root,folder),'bridge/'+folder);const licenses=[...files].filter(([path])=>path.startsWith('bridge/'+folder+'/')&&/(^|\/)(LICENSE|NOTICE)(\.[a-z0-9-]+)?$/i.test(path)).map(([path,bytes])=>({path,sha256:digest(bytes)}));if(!licenses.length)throw new Error('MISSING_LICENSE');dependencies.push({name,version,declaredLicense:pkg.license,integrity:locked.integrity,licenses});}
+const {validateCredentialPackage}=await import('../dist/src/credential-helper.js');
+const binary=await plain(join(root,'dist/native/credential-helper-v1.exe')),manifest=await plain(join(root,'dist/native/credential-helper-v1.json')),nativeSource=await plain(join(root,'native/windows-credential-helper.cs'));validateCredentialPackage(manifest,binary);if(JSON.parse(manifest).sourceSha256!==digest(nativeSource))throw new Error('STALE_NATIVE_BUILD');add('bridge/dist/native/credential-helper-v1.exe',binary);add('bridge/dist/native/credential-helper-v1.json',manifest);add('audit/windows-credential-helper.cs',nativeSource);
+add('bridge/package.json',Buffer.from(JSON.stringify({name:'zotero-mcp-bridge-local',version:'0.0.0',private:true,type:'module',engines:{node:'>=24.19 <25'},dependencies:{'@modelcontextprotocol/server':'2.4.0',zod:'4.2.0'}},null,2)+'\n'));
+add('audit/dependencies.json',Buffer.from(JSON.stringify({sourceLockSha256:digest(lockBytes),dependencies,note:'Full third-party license and notice files are preserved verbatim, including SDK transition terms. No public redistribution clearance or project license is implied.'},null,2)+'\n'));
+add('LOCAL-INSTALL.md',await plain(join(root,'LOCAL_INSTALL.md')));
+const destination=join(root,'.artifacts','local-delivery-'+randomUUID().replaceAll('-',''));await mkdir(destination,{recursive:true});let total=0;
+for(const [name,bytes]of files){total+=bytes.length;if(total>64*1024*1024)throw new Error('PACKAGE_TOO_LARGE');const path=join(destination,name);await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes,{flag:'wx'});}
+const report={schemaVersion:1,localOnly:true,unsigned:true,publicReleaseReady:false,sourceLockSha256:digest(lockBytes),files:[...files].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>({path,bytes:bytes.length,sha256:digest(bytes)})),totalBytes:total};
+const bytes=Buffer.from(JSON.stringify(report,null,2)+'\n');await writeFile(join(destination,'local-manifest.json'),bytes,{flag:'wx'});await writeFile(join(destination,'manifest.sha256'),digest(bytes)+'\n',{flag:'wx'});process.stdout.write(JSON.stringify({destination,files:files.size,totalBytes:total,manifestSha256:digest(bytes)})+'\n');

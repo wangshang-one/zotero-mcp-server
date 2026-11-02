@@ -1,0 +1,17 @@
+node_modules/
+dist/
+.npm-cache/
+.artifacts/
+*.log
+.env
+.env.*
+!.env.example
+*.xpi
+*.zip
+*.exe
+*.dll
+*.pdb
+*.sqlite
+*.sqlite-*
+*.pem
+*.key

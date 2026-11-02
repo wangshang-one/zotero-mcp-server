@@ -1,0 +1,4 @@
+.zmp-note { color: var(--fill-secondary); }
+.zmp-client { margin-block: 6px; }
+.zmp-client span, .zmp-confirm-content { overflow-wrap: anywhere; }
+.zmp-confirm-content { overflow: auto; width: 40em; max-width: 40em; }

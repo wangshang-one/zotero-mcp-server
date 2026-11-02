@@ -1,0 +1,69 @@
+# Zotero MCP Server
+
+让本机AI客户端通过MCP读取获准的Zotero Library和Citation Tracker数据，并在Zotero原生确认后执行有限笔记变更。当前提供Windows本地未签名开发交付，项目包与配套插件版本均为`0.0.0`，尚未公开发行。
+
+## 安装与使用
+
+从[本地安装与连接](LOCAL_INSTALL.md)开始。交付包含配套XPI和离线MCP程序；AI客户端通过本机stdio启动程序，Zotero配套插件负责回环接口、统一授权和原生确认。Library不依赖Tracker；使用Tracker来源时另外安装Citation Tracker。
+
+服务和来源默认关闭。Library初始仅预选个人库，笔记/批注、附件正文须另行开启，群组逐个选择；来源范围与每个客户端原批准取交集，扩大来源不会扩大旧客户端权限。配对凭据由程序保存在Windows Credential Manager，不写入客户端JSON或模型参数。
+
+| 来源            | 已实现能力                                                                     |
+| --------------- | ------------------------------------------------------------------------------ |
+| Tracker         | 已收集记录、单条详情和持久引用关系；读取不标记已读、不改监控、不联网补全       |
+| Library         | 获准库、条目搜索/详情、分类、附件/笔记/批注，以及已有索引或指定物理PDF页的文本 |
+| Library笔记变更 | 新增一条子笔记或替换一条现有笔记正文；须新连接写入批准和每操作原生确认         |
+
+当前live入口静态注册12个工具；工具可见不代表已获准调用。元数据修改、批量、合并、删除、附件替换和Tracker写入未开放。写入结果为`unknown`时必须人工核对，禁止自动重试或另建操作代替。
+
+## 开发入口
+
+要求Node.js **24.19或以上的24.x**，`.node-version`固定已验证基线；本地产品要求Windows、Zotero10.0.7及Windows .NET Framework 4.x。旧Node24.15曾在本机回环测试中原生崩溃，不修改系统Node或持久PATH来切换版本。具体已验版本和范围见[验证记录](doc/VALIDATION_RECORDS.md#阶段5与6-本地交付及有限笔记写入)。
+
+在所选Node环境中运行：
+
+```powershell
+npm.cmd ci --ignore-scripts
+npm.cmd run typecheck
+npm.cmd test
+```
+
+`typecheck`覆盖源码、测试和两个插件编译配置；`test`先构建三套TypeScript项目，再运行普通Node回归。普通回归不编译原生凭据助手、不读取系统凭据、不启动Zotero或日常库。原生探针和打包前另运行`npm.cmd run build:credentials`；安装依赖不执行生命周期脚本。
+
+| 位置                                                                                          | 职责                                                  |
+| --------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
+| `src/live-cli.ts`                                                                             | 产品CLI：pair、recover、doctor、config、serve、forget |
+| `plugin/live-bootstrap.js`、`plugin/live-settings.sys.mjs`                                    | 产品插件生命周期、固定回环端口、原生设置与确认        |
+| `shared/library-read-*`、`shared/tracker-read-*`                                              | 两个来源的契约、读取、授权、网关和生命周期            |
+| `shared/note-mutation.sys.mts`、`shared/note-native.sys.mts`、`shared/note-read-host.sys.mts` | 持久笔记操作、Zotero原生保存及写入授权组合            |
+| `src/*-mcp.ts`、`src/*-socket-client.ts`                                                      | 静态MCP工具与可信Socket reader适配                    |
+| `tests/`、`scripts/`、`native/`                                                               | 普通回归、隔离原生探针、打包和Windows凭据助手         |
+
+当前产品路径为构建后的`dist/src/live-cli.js`与真实配套XPI，使用bridge/provider **4/5**、schema5读取授权和独立schema1笔记ledger。`src/main.ts --synthetic`、`src/cli.ts`及`plugin/socket-bootstrap.ts`属于保留的旧测试路径；不要将旧合成CLI或冻结候选作为产品安装入口。完整版本对应见[契约](PROVIDER_CONTRACT.md#协议与持久格式)。
+
+## 打包与验证
+
+先使用支持的Node完成`npm.cmd run build`和`npm.cmd run build:credentials`，再运行：
+
+```powershell
+powershell.exe -NoProfile -File scripts/package-local.ps1 -NodeExe <node.exe绝对路径>
+node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
+```
+
+打包脚本生成独立本地交付目录、XPI、ZIP及全文件摘要，并保留随包依赖和许可原文。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
+
+真实产品组合使用`scripts/probe-live-native.ps1`，Library/PDF与Tracker独立探针分别使用`probe-library-native.ps1`和`probe-tracker-read-native.ps1`。具体参数、准备、失败记录和资源清理见[验证记录](doc/VALIDATION_RECORDS.md)，仅在明确安排的隔离生成profile运行；不自动连接日常库或账号。需要Tracker XPI时遵守相邻Tracker仓库的记录/导出规则。
+
+## 许可与借鉴
+
+原创源码与文档采用[AGPL-3.0-or-later](LICENSE)，版权与适用范围见[NOTICE](NOTICE)。[第三方许可与来源声明](THIRD_PARTY_NOTICES.md)逐项列出实际依赖、完整许可原文及借鉴功能；包括MCP SDK的Apache/MIT过渡说明、Zod的MIT、开发依赖的Apache/MIT/ISC，以及对54yyyu/zotero-mcp的定向设计与测试借鉴。各第三方保留原许可，不能将它们统一重新标为本项目许可。
+
+当前GitHub仓库仅作私有源码版本管理，没有npm发布、签名安装器、XPI资产或GitHub Release。已有本地包没有随这次源码提交重建，尚未集成本轮新增的项目许可文件；不能把它当作公开发行包。
+
+Tracker集成要求配套构建提供`tracker.read.api.v1`，已发布的0.20.1并不因本仓库新增代码而自动获得该API。相关Tracker改动仍在相邻工作树单独维护，不包含在本次MCP源码推送中；Library来源可以独立运行。
+
+## 文档与验证边界
+
+[文档索引](doc/README.md)说明每份文档的职责及维护规则。恢复开发先读[交接](CODEX_HANDOFF.md)，行为设计见[设计方案](DESIGN_PLAN.md)，API见[接口契约](PROVIDER_CONTRACT.md)，阶段规格与未完成验收见[实施计划](IMPLEMENTATION_PLAN.md)。安装、配对、暂停、撤销及卸载由[安装指南](LOCAL_INSTALL.md)维护。
+
+已记录的业务验收使用Windows独立profile和生成库；实际Tracker产品组合仅覆盖新存储与空快照。日常库/真实账号、填充生产缓存和历史迁移、跨平台、真实断电及公开发行仍未验。PDF按页模式仅对已核验的Zotero10.0.7启用。分页、10000项目录保护与RSS样本均不证明任意规模库的完整分析或硬内存上界。准确计数、性能、最终交付摘要与失败历程集中在[验证记录](doc/VALIDATION_RECORDS.md)，本页不另维护测试总数。
