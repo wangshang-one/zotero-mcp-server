@@ -27,6 +27,8 @@
 
 服务/来源默认关闭，持久批准恢复前核验启用意愿。每个客户端sources与bindings一一对应，恢复保留原owner/能力/范围，不用当前来源补写。当前上限与原批准取交集；来源扩大不扩大旧客户端，来源缺失保留批准但不可读取。所有等待及返回前复核；持久化失败或未知结果不得从缓存恢复访问。管理来源、库范围、配对批准、撤销和笔记确认只有可信本地入口，不是MCP工具。
 
+读取授权快照保存后必须经store.load读回、按同一实例/版本严格校验并确认内容一致；JSON对象字段顺序不影响比较，数组顺序仍须一致。确认前不返回领取token、不发布active许可或完成策略变更。保存/读回失败或不一致返回STATE_STORE_UNAVAILABLE，立即限制现有权限并锁定普通resume，重新加载才可独立核验已存状态；这不保证真实断电下的文件系统持久性。
+
 ## Library只读契约1与聚合桥接5
 
 精确绑定为providerId=zotero-library、owner=zotero-mcp-server@wangshang-one、contractVersion=1、api=library.read.api.v1，固定顺序能力library.metadata.read/library.notes.read/library.text.read，以及scope和identities。严格拒绝未知字段并复制冻结。

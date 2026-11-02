@@ -1,7 +1,8 @@
 import { bridgeIdentity, type BridgeIdentity } from './bridge-protocol.sys.mjs';
 import { validateProviderBinding, sameBinding } from './provider-contract.sys.mjs';
 import type { HostHistoryPlan } from './host-maintenance.sys.mjs';
-/** Synthetic-only pairing authority. Trusted controls are never MCP tools. */
+/** Shared pairing authority; each entry fixes its own schema and binding rules.
+ * Trusted controls are never MCP tools. */
 export type Source = 'synthetic.alpha' | 'synthetic.beta';
 export type ClientState = 'pending' | 'active' | 'invalid' | 'revoked';
 export type BoundClient<S extends string, B> = { id: string; name: string; tokenHash: string; state: ClientState;
@@ -40,6 +41,10 @@ function sources(value: unknown, allowEmpty = false): value is Source[] {
     value.every(source => source === 'synthetic.alpha' || source === 'synthetic.beta');
 }
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
+function snapshotContents(value: unknown): string {
+  return JSON.stringify(value, (_key, entry: unknown) => object(entry)
+    ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : entry);
+}
 function validateSnapshot(value: unknown, instanceId: string, legacy: boolean,
   rules: Pick<PairingRules<string, { readonly providerId: string }, 2 | 3 | 4 | 5>, 'schemaVersion' | 'sources' | 'binding'> = legacyRules): unknown {
   const invalid = () => { throw new PairingError('INVALID_STATE_STORE'); };
@@ -127,7 +132,12 @@ export class VersionedPairingAuthority<S extends string, B extends { readonly pr
   }
   private async commit(next: BoundSnapshot<S, B, V>) {
     const checked = validateBoundPairingSnapshot(next, this.instanceId, this.rules);
-    try { await this.store.save(copy(checked)); this.state = checked; }
+    try {
+      await this.store.save(copy(checked));
+      const persisted = validateBoundPairingSnapshot(await this.store.load(), this.instanceId, this.rules);
+      if (snapshotContents(persisted) !== snapshotContents(checked)) throw new PairingError('INVALID_STATE_STORE');
+      this.state = checked;
+    }
     catch { this.storeFaulted = true; this.failClosed(); throw new PairingError('STATE_STORE_UNAVAILABLE'); }
   }
   initialize(startPaused = false): Promise<void> {

@@ -46,11 +46,13 @@ npm.cmd test
 先使用支持的Node完成`npm.cmd run build`和`npm.cmd run build:credentials`，再运行：
 
 ```powershell
-powershell.exe -NoProfile -File scripts/package-local.ps1 -NodeExe <node.exe绝对路径>
+powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/package-local.ps1 -NodeExe <node.exe绝对路径>
 node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
 ```
 
-打包脚本生成独立本地交付目录、XPI、ZIP及全文件摘要，并保留随包依赖和许可原文。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
+打包脚本生成独立本地交付目录、XPI、ZIP及全文件摘要。包根、bridge和XPI各保留项目LICENSE/NOTICE、第三方声明及许可原文；audit/source保存本次源码、测试、构建脚本、锁文件和文档，不复制本机状态或构建输出。源码中的第三方借鉴与宿主集成说明随包保留。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit/licenses树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
+
+上述PowerShell参数只为当前打包进程指定执行策略，不修改系统策略。
 
 真实产品组合使用`scripts/probe-live-native.ps1`，Library/PDF与Tracker独立探针分别使用`probe-library-native.ps1`和`probe-tracker-read-native.ps1`。具体参数、准备、失败记录和资源清理见[验证记录](doc/VALIDATION_RECORDS.md)，仅在明确安排的隔离生成profile运行；不自动连接日常库或账号。需要Tracker XPI时遵守相邻Tracker仓库的记录/导出规则。
 
@@ -58,7 +60,7 @@ node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
 
 原创源码与文档采用[AGPL-3.0-or-later](LICENSE)，版权与适用范围见[NOTICE](NOTICE)。[第三方许可与来源声明](THIRD_PARTY_NOTICES.md)逐项列出实际依赖、完整许可原文及借鉴功能；包括MCP SDK的Apache/MIT过渡说明、Zod的MIT、开发依赖的Apache/MIT/ISC，以及对54yyyu/zotero-mcp的定向设计与测试借鉴。各第三方保留原许可，不能将它们统一重新标为本项目许可。
 
-当前GitHub仓库仅作私有源码版本管理，没有npm发布、签名安装器、XPI资产或GitHub Release。已有本地包没有随这次源码提交重建，尚未集成本轮新增的项目许可文件；不能把它当作公开发行包。
+当前GitHub仓库仅作私有源码版本管理，没有npm发布、签名安装器、XPI资产或GitHub Release。系统审查后的打包流程已纳入项目许可、第三方声明与对应源码；旧包仍由原摘要固定，新包保持未签名本地开发用途。
 
 Tracker集成要求配套构建提供`tracker.read.api.v1`，已发布的0.20.1并不因本仓库新增代码而自动获得该API。相关Tracker改动仍在相邻工作树单独维护，不包含在本次MCP源码推送中；Library来源可以独立运行。
 

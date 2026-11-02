@@ -20,6 +20,7 @@ $bundle=Join-Path $result.destination 'bundle';[IO.Directory]::CreateDirectory($
 Copy-Item -LiteralPath (Join-Path $result.destination 'bridge') -Destination $bundle -Recurse
 Copy-Item -LiteralPath (Join-Path $result.destination 'addon') -Destination $bundle -Recurse
 Copy-Item -LiteralPath (Join-Path $result.destination 'audit') -Destination $bundle -Recurse
-foreach($name in @('LOCAL-INSTALL.md','local-manifest.json','manifest.sha256','zotero-mcp-server-local.xpi')){Copy-Item -LiteralPath (Join-Path $result.destination $name) -Destination $bundle}
+Copy-Item -LiteralPath (Join-Path $result.destination 'licenses') -Destination $bundle -Recurse
+foreach($name in @('LOCAL-INSTALL.md','LICENSE','NOTICE','THIRD_PARTY_NOTICES.md','local-manifest.json','manifest.sha256','zotero-mcp-server-local.xpi')){Copy-Item -LiteralPath (Join-Path $result.destination $name) -Destination $bundle}
 Zip-Forward $bundle $archive
 @{destination=$result.destination;manifestSha256=$result.manifestSha256;xpiSha256=(Get-FileHash -LiteralPath $xpi -Algorithm SHA256).Hash.ToLowerInvariant();zipSha256=(Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant();files=$result.files;totalBytes=$result.totalBytes}|ConvertTo-Json -Compress
