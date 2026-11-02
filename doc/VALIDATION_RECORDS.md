@@ -1061,3 +1061,5 @@ Validation: 2026-11-02 Windows/Node24.19.0，三套TypeScript类型检查通过�
 本次只推送MCP源码，不提交相邻Tracker工作树；Tracker来源要求包含tracker.read.api.v1的配套构建，发布的旧0.20.1不能据此推断具有该API。既有本地包与原manifest未重建，新增项目许可尚未纳入旧package-local输出，不将其标成可公开发行的安装包。远程创建/推送及最终HEAD结果在完成后追加。
 
 暂存复查补充：Git自动换行会改变部分许可原文字节，因此新增.gitattributes对LICENSE、licenses和冻结正文关闭文本归一化，并保持普通源码使用LF；这些原文按哈希核对而不自动修剪空白。仅清理src/live-cli.ts一处行尾空格，重新build通过且编译后live-cli.js与288项通过时的输出逐字节相同，复用该普通回归；不改变运行行为。最终全暂存diff空白检查、许可完整性、文档链接及敏感模式检查通过后才创建初始提交。
+
+交付补充：初始源码提交 `cabf3ec076e8a4e97e7423204570b6239bbe113f` 已推送至 `https://github.com/wangshang-one/zotero-mcp-server`。GitHub API确认isPrivate=true、默认分支main，git ls-remote确认远程main与该初始提交一致；已设置origin/main跟踪。提交包含251个文件，完整暂存diff空白检查通过，许可/冻结记录的暂存blob与本机原文件字节一致，173处现行本地链接/锚点有效，敏感模式扫描无命中。没有GitHub Release、tag、npm发布或二进制上传，没有提交相邻Tracker改动。此交付记录和交接刷新作为后续纯文档提交，同样推送到私有main；最终本地/远程HEAD由收尾核对，不把新增文档提交当作新业务验收。
