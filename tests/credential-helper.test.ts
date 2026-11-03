@@ -25,6 +25,11 @@ test('credential wire frame is versioned, bounded and rejects out-of-scope reque
   const get = encodeCredentialRequest(request);
   assert.equal(get.length, 41);
   assert.equal(get.subarray(0, 4).toString(), 'ZMC1');
+  const common={entry:'c-generated',operation:'inspect' as const},suffix='a'.repeat(32);
+  const synthetic=encodeCredentialRequest({...common,namespace:'zotero-mcp-synthetic-f4e9ddf1-'+suffix});
+  const live=encodeCredentialRequest({...common,namespace:'zotero-mcp-server-wangshang-one-'+suffix});
+  assert.equal(synthetic.subarray(0,4).toString(),'ZMC1');
+  assert.equal(live.subarray(0,4).toString(),'ZMC2');
   assert.equal(get[4], 2); assert.equal(get[5], 3);
   assert.equal(get.subarray(6).toString(), 'a'.repeat(32) + 'one');
   assert.equal(encodeCredentialRequest({ ...request, operation: 'put', entry: 'a'.repeat(40), value: 'b'.repeat(64) }).length, 142);

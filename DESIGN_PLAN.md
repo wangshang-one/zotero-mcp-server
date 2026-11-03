@@ -23,6 +23,8 @@ AI客户端 ↔ 本机stdio MCP ↔ 独立回环接口 ↔ Zotero配套插件
 
 产品入口为`plugin/live-bootstrap.js`和`src/live-cli.ts`。旧`src/cli.ts`、`src/main.ts --synthetic`与测试宿主保持隔离，维护规则见[旧协议参考](doc/LEGACY_PROTOCOLS.md)。不能将合成授权、候选包或可选能力改名后接真实数据。
 
+文件按Node适配、宿主/契约、Zotero资源、测试和编排归属，具体入口/产物及目录规则见[工作区说明](doc/WORKSPACE_LAYOUT.md)。产品Node导入图不加载src/gateway、src/pairing和socket-probe-client三个合成适配器；通用帧传输与错误类型独立。shared的宿主网关仍组合保留来源，不能将“产品不加载Node合成适配器”扩大为“所有保留协议均已物理拆除”。
+
 每次产品启动独占自己的来源、宿主、监听和设置资源。停止先撤回可访问接口，再等待在途初始化并释放晚到的设置注册；替换启动须等旧实例退出，构造或关闭失败也继续清理来源订阅和资源映射。startup本身不等待Zotero初始化，避免插件加载与宿主初始化相互等待。
 
 设置注册的资源映射、Chrome句柄、偏好页和窗口卸载器由同一个幂等清理函数管理；注册中途失败和单个卸载器异常也继续释放其余资源，不删除其他实例的设置入口。销毁后的入口不再接收窗口。

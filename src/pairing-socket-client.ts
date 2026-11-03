@@ -1,6 +1,6 @@
 import { z } from 'zod';
-import { PairingError } from './pairing.js';
-import { socketFrameRequest } from './socket-probe-client.js';
+import { PairingError } from '../shared/pairing-error.sys.mjs';
+import { socketFrameRequest } from './socket-transport.js';
 import type { PairingTransport } from './pairing-client.js';
 import { checkBridgeIdentity, remoteErrorCode } from '../shared/bridge-protocol.sys.mjs';
 import { syntheticPageSchema } from './page-schema.js';

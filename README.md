@@ -41,6 +41,8 @@ npm.cmd test
 
 当前产品路径为构建后的`dist/src/live-cli.js`与真实配套XPI，使用bridge/provider **4/5**、schema5读取授权和独立schema1笔记ledger。`src/main.ts --synthetic`、`src/cli.ts`及`plugin/socket-bootstrap.ts`属于保留的旧测试路径；不要将旧合成CLI或冻结候选作为产品安装入口。完整版本对应见[契约](PROVIDER_CONTRACT.md#协议与持久格式)。
 
+完整目录、文件系列归属、构建产物和迁移规则见[工作区说明](doc/WORKSPACE_LAYOUT.md)。`src`并非全部都是当前产品，`shared`也并非全部为环境无关代码；以产品导入图与打包白名单确定范围。通用Node帧传输在`src/socket-transport.ts`，共用配对错误在`shared/pairing-error.sys.mts`，产品客户端不经合成宿主/探针取得这些基础能力。
+
 ## 打包与验证
 
 先使用支持的Node完成`npm.cmd run build`和`npm.cmd run build:credentials`，再运行：

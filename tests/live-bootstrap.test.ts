@@ -8,13 +8,11 @@ function deferred() {
   const promise = new Promise<void>(done => { resolve = done; });
   return { promise, resolve };
 }
-async function flush() { for (let i = 0; i < 60; i++) await Promise.resolve(); }
-
 /** Execute the actual product bootstrap with generated native ports only.
  * No Zotero process, profile directory, socket, credential or library access. */
 async function fixture(options: { directoryGate?: Promise<void>; settingsGate?: Promise<void>; hostFailure?: boolean; closeFailure?: boolean } = {}) {
   const counters = { sources: 0, closedSources: 0, hosts: 0, closedHosts: 0, settings: 0, disposedSettings: 0, alerts: 0, starts: 0, stops: 0 };
-  const directoryEntered = deferred(), settingsEntered = deferred();
+  const directoryEntered = deferred(), settingsEntered = deferred(), ready = deferred(), failed = deferred();
   const mappings = new Map<string, unknown>(), notifications: string[] = [];
   const instance = '11111111-1111-4111-8111-111111111111';
   const files = new Map<string, string>([
@@ -55,8 +53,8 @@ async function fixture(options: { directoryGate?: Promise<void>; settingsGate?: 
     PathUtils: { join: (...parts: string[]) => parts.join('/') },
     Services: { tm: { currentThread: {} }, uuid: { generateUUID: () => '{' + instance + '}' }, dirsvc: { get: () => ({ path: 'profile' }) },
       prefs: { getIntPref: () => 23129 }, io: { getProtocolHandler: () => resource, newURI: (value: string) => value },
-      obs: { notifyObservers: (_subject: unknown, _topic: string, value: string) => { notifications.push(value); } },
-      prompt: { alert: () => { counters.alerts++; } } },
+      obs: { notifyObservers: (_subject: unknown, _topic: string, value: string) => { notifications.push(value); if (value === 'ready') ready.resolve(); } },
+      prompt: { alert: () => { counters.alerts++; failed.resolve(); } } },
     IOUtils: { async makeDirectory() { directoryEntered.resolve(); if (options.directoryGate) await options.directoryGate; },
       async stat(path: string) { const value = files.get(path); if (value === undefined) throw { name: 'NotFoundError' }; return { type: 'regular', size: value.length }; },
       async read(path: string) { return new TextEncoder().encode(files.get(path)); },
@@ -64,23 +62,23 @@ async function fixture(options: { directoryGate?: Promise<void>; settingsGate?: 
     ChromeUtils: { importESModule(uri: string) { const value = modules[uri.split('/').at(-1)!]; if (!value) throw new Error('Unexpected module: ' + uri); return value; } },
   });
   runInContext(await readFile(new URL('../../plugin/live-bootstrap.js', import.meta.url), 'utf8'), context);
-  return { counters, directoryEntered, settingsEntered, mappings, notifications, zotero,
-    start: () => context.startup({ rootURI: 'generated://addon/' }) as Promise<void> | undefined,
+  return { counters, directoryEntered, settingsEntered, ready: ready.promise, failed: failed.promise, mappings, notifications, zotero,
+    start: () => { context.startup({ rootURI: 'generated://addon/' }); },
     stop: () => context.shutdown() as Promise<void> };
 }
 
 test('stopping product startup during directory I/O prevents late source construction', { timeout: 3000 }, async () => {
   const gate = deferred(), f = await fixture({ directoryGate: gate.promise });
-  const starting = f.start(); await f.directoryEntered.promise;
-  const stopping = f.stop(); gate.resolve(); await stopping; await starting; await flush();
+  f.start(); await f.directoryEntered.promise;
+  const stopping = f.stop(); gate.resolve(); await stopping;
   assert.equal(f.counters.sources, 0); assert.equal(f.counters.hosts, 0); assert.equal(f.counters.settings, 0);
   assert.equal(f.zotero.MCPServer, undefined); assert.equal(f.mappings.size, 0); assert.equal(f.counters.alerts, 0);
 });
 
 test('late preferences registration is disposed without publishing a stopped product API', { timeout: 3000 }, async () => {
   const gate = deferred(), f = await fixture({ settingsGate: gate.promise });
-  const starting = f.start(); await f.settingsEntered.promise;
-  const stopping = f.stop(); gate.resolve(); await stopping; await starting; await flush();
+  f.start(); await f.settingsEntered.promise;
+  const stopping = f.stop(); gate.resolve(); await stopping;
   assert.equal(f.zotero.MCPServer, undefined); assert.equal(f.counters.disposedSettings, 1);
   assert.equal(f.counters.closedSources, 1); assert.equal(f.mappings.size, 0);
   assert.equal(f.notifications.includes('ready'), false); assert.equal(f.counters.alerts, 0);
@@ -88,22 +86,22 @@ test('late preferences registration is disposed without publishing a stopped pro
 
 test('product construction failure releases its already subscribed Library source', { timeout: 3000 }, async () => {
   const f = await fixture({ hostFailure: true });
-  await f.start(); await flush();
+  f.start(); await f.failed;
   assert.equal(f.counters.sources, 1); assert.equal(f.counters.closedSources, 1);
   assert.equal(f.mappings.size, 0); assert.equal(f.counters.alerts, 1); await f.stop();
 });
 
 test('a replacement startup waits for retired initialization and owns its final registrations', { timeout: 3000 }, async () => {
   const gate = deferred(), f = await fixture({ directoryGate: gate.promise });
-  const first = f.start(); await f.directoryEntered.promise;
-  const second = f.start(); gate.resolve(); await first; await second; await flush();
+  f.start(); await f.directoryEntered.promise;
+  f.start(); gate.resolve(); await f.ready;
   assert.equal(f.counters.sources, 1); assert.equal(f.counters.settings, 1);
   assert.ok(f.zotero.MCPServer); assert.equal(f.counters.alerts, 0);
   assert.equal(f.mappings.size, 1); await f.stop(); assert.equal(f.mappings.size, 0);
 });
 
 test('shutdown closes the source and removes mappings even when host cleanup fails', { timeout: 3000 }, async () => {
-  const f = await fixture({ closeFailure: true }); await f.start(); await flush();
-  await f.stop().catch(() => {}); await flush();
+  const f = await fixture({ closeFailure: true }); f.start(); await f.ready;
+  await f.stop().catch(() => {});
   assert.equal(f.counters.closedSources, 1); assert.equal(f.mappings.size, 0); assert.equal(f.zotero.MCPServer, undefined);
 });

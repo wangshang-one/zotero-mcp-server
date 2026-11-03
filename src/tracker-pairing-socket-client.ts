@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PairingSocketClient } from './pairing-socket-client.js';
-import { PairingError } from './pairing.js';
+import { PairingError } from '../shared/pairing-error.sys.mjs';
 import { checkTrackerBridgeIdentity, remoteErrorCode } from '../shared/bridge-protocol.sys.mjs';
 import { validateTrackerPage } from '../shared/tracker-records-contract.sys.mjs';
 import { trackerMCPOutputSchema } from './tracker-mcp.js';

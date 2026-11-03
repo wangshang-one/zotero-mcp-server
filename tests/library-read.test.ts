@@ -135,10 +135,8 @@ test('timeout/cancel preserve the shared physical read slot until an uncooperati
     }finally{release?.();f.close();}
   }
 });
-test('native directory and row budgets reject excess and never return truncated successful pages',async()=>{const f=libraryFixture({maxResultBytes:500});try{f.enable();
+test('native row budget rejects oversized output without returning a truncated success',async()=>{const f=libraryFixture({maxResultBytes:500});try{f.enable();
   await assert.rejects(f.gateway.libraryRead.query('one',{kind:'detail',item:item()},signal()),code('RESULT_TOO_LARGE'));
-  f.z.Items.getAllIDs=async()=>Array.from({length:10001},(_,i)=>i+1);
-  await assert.rejects(f.gateway.libraryRead.query('one',{kind:'items',libraryID:1,limit:2},signal()),code('RESULT_TOO_LARGE'));
 }finally{f.close();}});
 test('reused local library IDs cannot inherit old group consent, including restart, policy reselection and pending cursors',async()=>{
   const f=hostFixture();let restored:ReturnType<typeof createLibraryReadHost>|undefined;
@@ -161,4 +159,9 @@ test('reused local library IDs cannot inherit old group consent, including resta
     const current=await restored.gateway.libraryRead.query(newClaim.clientId,{kind:'libraries',limit:5},signal());assert.equal(current.data.state==='page'&&current.data.total,2);
     const invalid=structuredClone(f.pairingStore.value)as any;delete invalid.clients[0].bindings[0].identities;assert.throws(()=>validateLibraryPairingSnapshot(invalid,f.instanceId));
   }finally{await restored?.close();await f.host.close();}
+});
+
+test('source directory cap accepts 10000 IDs and refuses 10001 without projecting oversized content',async()=>{
+  const f=libraryFixture({timeoutMs:10000});f.items.clear();for(let id=1;id<=10000;id++)f.add(id);f.enable();
+  const page=await f.gateway.libraryRead.query('one',{kind:'items',libraryID:1,limit:50},signal());assert.equal(page.data.state,'page');if(page.data.state==='page'){assert.equal(page.data.total,10000);assert.equal(page.data.rows.length,50);}f.add(10001);f.notify();await assert.rejects(f.gateway.libraryRead.query('one',{kind:'items',libraryID:1,limit:50},signal()),/RESULT_TOO_LARGE/);assert.equal(f.calls.files,0);f.close();
 });

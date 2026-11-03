@@ -1,6 +1,8 @@
 import { bridgeIdentity, type BridgeIdentity } from './bridge-protocol.sys.mjs';
 import { validateProviderBinding, sameBinding } from './provider-contract.sys.mjs';
 import type { HostHistoryPlan } from './host-maintenance.sys.mjs';
+import { PairingError } from './pairing-error.sys.mjs';
+export { PairingError } from './pairing-error.sys.mjs';
 /** Shared pairing authority; each entry fixes its own schema and binding rules.
  * Trusted controls are never MCP tools. */
 export type Source = 'synthetic.alpha' | 'synthetic.beta';
@@ -18,7 +20,6 @@ export interface BoundPairingStore<S extends string, B, V extends 2 | 3 | 4 | 5>
 export type PairingStore = BoundPairingStore<Source, SyntheticBridge.ProviderBinding, 2>;
 export type PairingRuntime = { now(): number; id(): string; secret(): string; code(): string;
   hash(value: string): string; equal(first: string, second: string): boolean };
-export class PairingError extends Error { constructor(public readonly code: string) { super(code); } }
 export type Claim = { instanceId: string; clientId: string; token: string; expiresAt: number };
 export type OwnStatus = { instanceId: string; clientId: string; state: ClientState };
 type Session<S extends string, B> = { id: string; clientId: string; name: string; proofHash: string; code: string;

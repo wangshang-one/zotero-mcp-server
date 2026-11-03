@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { PairingSocketClient } from './pairing-socket-client.js';
-import { PairingError } from './pairing.js';
+import { PairingError } from '../shared/pairing-error.sys.mjs';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { checkLibraryBridgeIdentity, remoteErrorCode } from '../shared/bridge-protocol.sys.mjs';
 import { validateLibraryQuery, type LibraryQuery } from '../shared/library-read-contract.sys.mjs';

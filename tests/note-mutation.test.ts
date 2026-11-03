@@ -6,15 +6,7 @@ import { libraryBinding } from '../shared/library-read-contract.sys.mjs';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { NativeNoteAdapter } from '../shared/note-native.sys.mjs';
 import { createNoteReadHost } from '../shared/note-read-host.sys.mjs';
-import { hostFixture, libraryFixture } from './library-fixture.js';
-import { liveArguments } from '../src/live-cli.js';
-import { encodeCredentialRequest } from '../src/credential-helper.js';
-import { liveWorkspace } from '../src/live-workspace.js';
-import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
-import { assertProfileProtocol, validateClientProfile } from '../src/pairing-client.js';
-import { requireAvailableNativePort } from '../shared/native-port-probe.sys.mjs';
+import { hostFixture } from './library-fixture.js';
 const item={libraryID:1,key:'ABCDEFGH'},binding=libraryBinding({libraries:[1],notes:true,text:false},[{libraryID:1,type:'user',groupID:null}]);
 const signal=()=>new AbortController().signal;
 function fixture(){let saved:unknown,now=100,allowed=true,fail=false,attempts=0,after=async()=>{};
@@ -27,11 +19,7 @@ function fixture(){let saved:unknown,now=100,allowed=true,fail=false,attempts=0,
   return {client,other,engine,ports,ready,attempts:()=>attempts,clock:()=>{now+=121000;},deny:()=>{allowed=false;},fault:()=>{fail=true;},after:(fn:()=>Promise<void>)=>{after=fn;},snapshot:()=>saved};
 }
 const change={kind:'create',parent:item,text:'generated'};
-test('port preflight sends no bytes, rejects existing listeners and treats only refusal as available',async()=>{
-  for(const mode of ['connected','refused','other','timeout']){let closed=0,opened=0;const ports={connectedStatus:1,refusedStatus:2,thread:{},asyncOutput:{},schedule(fn:()=>void){const timer=setTimeout(fn,10);return()=>clearTimeout(timer);},connect(){return {setEventSink(sink:{onTransportStatus(a:unknown,b:number):void}){if(mode==='connected')queueMicrotask(()=>sink.onTransportStatus(null,1));},openOutputStream(){opened++;return {QueryInterface(){return this;},asyncWait(callback:{onOutputStreamReady():void}){if(mode==='refused'||mode==='other')queueMicrotask(()=>callback.onOutputStreamReady());},write(text:string,bytes:number){assert.equal(text,'');assert.equal(bytes,0);throw {result:mode==='refused'?2:3};},close(){closed++;}};},close(){closed++;}};}};
-    if(mode==='refused')await requireAvailableNativePort(ports,23129);else await assert.rejects(requireAvailableNativePort(ports,23129),new RegExp(mode==='connected'?'BUSY':mode==='timeout'?'PORT_CHECK_TIMEOUT':'PORT_CHECK_STATUS_FAILED'));assert.equal(opened,1);assert.equal(closed,2);
-  }
-});
+
 test('notes reject unknown fields, invalid identities and oversized Unicode before source access',()=>{
   for(const value of [{...change,confirmed:true},{...change,text:'汉'.repeat(834)},{kind:'delete',item,text:'x'},{...change,parent:{...item,path:'secret'}},{...change,text:'\0'}])assert.throws(()=>noteChange(value));
   assert.deepEqual(noteChange(change),change);
@@ -52,8 +40,7 @@ test('native adapter checks actual content/version and escapes HTML instead of e
   const z={Items:{getByLibraryAndKeyAsync:async()=>native},Libraries:{get:()=>({editable:true})},Utilities:{Internal:{md5:(value:string)=>value}},DB:{executeTransaction:async(fn:()=>Promise<void>)=>fn()}};
   const adapter=new NativeNoteAdapter(z,()=>revision),edit={kind:'edit' as const,item,text:'<script>&\nnext'},preview=await adapter.prepare(edit,()=>{});revision++;await assert.rejects(adapter.execute(edit,preview,()=>{}),/STATE_CHANGED/);assert.equal(saves,0);revision--;await adapter.execute(edit,preview,()=>{});assert.equal(saves,1);
 });
-test('new product CLI and helper namespaces cannot address synthetic profiles accidentally',()=>{assert.throws(()=>liveArguments(['serve','--synthetic-profile','a'.repeat(32)]));assert.throws(()=>liveArguments(['pair','--profile','a'.repeat(32),'--state-root','D:\\test','--instance',randomUUID(),'--port','23129','--token','secret']));
-  const common={entry:'c-generated',operation:'inspect' as const},suffix='a'.repeat(32),synthetic=encodeCredentialRequest({...common,namespace:'zotero-mcp-synthetic-f4e9ddf1-'+suffix}),live=encodeCredentialRequest({...common,namespace:'zotero-mcp-server-wangshang-one-'+suffix});assert.equal(synthetic.subarray(0,4).toString(),'ZMC1');assert.equal(live.subarray(0,4).toString(),'ZMC2');});
+
 test('creating a note loads its reserved native identity before parent/body setters',async()=>{
   const parent:any={id:1,libraryID:1,key:item.key,parentKey:null,parentID:null,dateModified:'now',version:0,isEditable:()=>true,isRegularItem:()=>true};let saved=0;
   class Note{libraryID=0;key='';private loaded=false;async loadPrimaryData(){this.loaded=true;}set parentID(id:number){assert.equal(id,1);assert.ok(this.loaded);}setNote(text:string){assert.ok(this.loaded);assert.equal(text,'<p>generated</p>');}async save(){assert.equal(this.key,'NOTE2345');saved++;}}
@@ -65,14 +52,4 @@ test('composed native pairing explicitly grants only the new connection, not ear
   await h.initialize();await h.backend.setServiceEnabled(true);await h.backend.setLibraryScope!({libraries:[1],notes:true,text:false});await h.backend.setSources(['zotero-library']);
   const pair=async()=>{await h.backend.openPairing();const session=await h.authority.request('generated');h.backend.confirmation();await h.backend.approve(session.sessionId);const claim=await h.authority.claim(session.sessionId,session.sessionSecret);await h.authority.activate(claim.token);return claim;};
   const old=await pair();await h.backend.setLibraryWriteEnabled(true);assert.equal(h.notes.granted(old.clientId),false);const current=await pair();assert.equal(h.notes.granted(current.clientId),true);assert.equal(h.notes.granted(old.clientId),false);await h.close();
-});
-test('source directory cap accepts 10000 IDs and refuses 10001 without projecting oversized content',async()=>{
-  const f=libraryFixture({timeoutMs:10000});f.items.clear();for(let id=1;id<=10000;id++)f.add(id);f.enable();
-  const page=await f.gateway.libraryRead.query('one',{kind:'items',libraryID:1,limit:50},signal());assert.equal(page.data.state,'page');if(page.data.state==='page'){assert.equal(page.data.total,10000);assert.equal(page.data.rows.length,50);}f.add(10001);f.notify();await assert.rejects(f.gateway.libraryRead.query('one',{kind:'items',libraryID:1,limit:50},signal()),/RESULT_TOO_LARGE/);assert.equal(f.calls.files,0);f.close();
-});
-test('live metadata workspace leases, preserves future files and isolates original read profiles',async()=>{
-  const parent=resolve(tmpdir()),root=await mkdtemp(join(parent,'zotero-mcp-live-test-')),id=randomUUID().replaceAll('-','');let one:Awaited<ReturnType<typeof liveWorkspace>>|undefined,two:Awaited<ReturnType<typeof liveWorkspace>>|undefined;
-  try{one=await liveWorkspace(root,id);await assert.rejects(liveWorkspace(root,id),/STATE_STORE_BUSY/);const path=join(one.directory,'connection.json'),future='{"schemaVersion":999,"original":"preserve"}';await writeFile(path,future);await assert.rejects(one.connections.load(),/INVALID_STATE_STORE/);await assert.rejects(one.connections.save({schemaVersion:1,protocol:'library-read-v5',instanceId:randomUUID(),host:'127.0.0.1',port:23129}),/INVALID_STATE_STORE/);assert.equal(await readFile(path,'utf8'),future);await one.close();one=undefined;two=await liveWorkspace(root,id);await two.close();two=undefined;
-    const client=randomUUID(),profile=validateClientProfile({schemaVersion:3,protocol:'library-read-v5',instanceId:randomUUID(),clientId:client,credentialRef:'c-'+client.replaceAll('-',''),state:'active'});assert.throws(()=>assertProfileProtocol(profile,'legacy-v2'));assert.throws(()=>assertProfileProtocol(profile,'tracker-generated-v3'));assertProfileProtocol(profile,'library-read-v5');
-  }finally{await one?.close();await two?.close();if(!resolve(root).startsWith(parent+'\\')||!root.includes('zotero-mcp-live-test-'))throw new Error('INVALID_TEST_CLEANUP');await rm(root,{recursive:true,force:true});}
 });

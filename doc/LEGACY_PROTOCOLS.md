@@ -31,7 +31,7 @@ Socket错误信封固定为单字段 `{error:CODE}`，只发布以下白名单�
 
 客户端收到结构正确但不认识的错误码（1–64字符ASCII大写字母/下划线）时返回本地REMOTE_ERROR；畸形错误码返回INVALID_RESPONSE，不转发原文。UNSUPPORTED_CAPABILITY、REMOTE_ERROR、INVALID_RESPONSE及连接/帧错误属于本地检查结果，不伪装成服务端已经声明的能力。CLI和Socket的错误层次不同，配对/文件/凭据本地错误继续由各适配器处理；此表不声称统一了所有CLI存储错误。
 
-MCP读取失败使用isError=true，仅给出固定错误码，没有成功data或空列表。正常无记录、未知远端错误及提供者失败保持不同语义；取消、超时、BUSY均不触发自动重试，尤其不能据此重放配对领取或激活。固定错误码不作为模型可调用的管理能力。普通回归通过真实SDK内存传输检查失败映射，真实宿主范围及证据由 [README](VALIDATION_RECORDS.md#合成契约兼容与错误处理)维护，不等同Copilot人工对话验收。
+MCP读取失败使用isError=true，仅给出固定错误码，没有成功data或空列表。正常无记录、未知远端错误及提供者失败保持不同语义；取消、超时、BUSY均不触发自动重试，尤其不能据此重放配对领取或激活。固定错误码不作为模型可调用的管理能力。普通回归通过真实SDK内存传输检查失败映射，真实宿主范围及证据由 [验证记录](VALIDATION_RECORDS.md#合成契约兼容与错误处理)维护，不等同Copilot人工对话验收。
 
 ## 已实现的合成提供者契约 v2
 
@@ -67,7 +67,7 @@ describe(client,source)先复核来源授权，再返回冻结描述；未授权
 
 coverage只描述本页，最后一页hasMore=false不证明调用者已读取前面全部页，也不表示覆盖整个Zotero/引用网络。当前只允许合成basis，真实Tracker将另行声明其“已收集数据”的覆盖范围。完整信封与游标均计入序列化字节预算，包括空data时的元数据；超限明确失败，不裁去warnings/coverage冒充成功。两个Socket客户端采用同一严格v2 Schema并复核returned/hasMore及ID唯一性，旧信封不能混用。
 
-当前v2格式亦已通过隔离VS Code实际工具API复验：逐页核对严格字段、请求UUID/能力/修订、coverage及ready/degraded警告；initializing在业务read前拒绝，恢复ready后不残留警告。驱动不注册替代工具，不调用模型；证据及未测边界由 [README](VALIDATION_RECORDS.md#vs-code-客户端合成验收)维护，不代表Copilot人工分析或真实来源覆盖验收。
+当前v2格式亦已通过隔离VS Code实际工具API复验：逐页核对严格字段、请求UUID/能力/修订、coverage及ready/degraded警告；initializing在业务read前拒绝，恢复ready后不残留警告。驱动不注册替代工具，不调用模型；证据及未测边界由 [验证记录](VALIDATION_RECORDS.md#vs-code-客户端合成验收)维护，不代表Copilot人工分析或真实来源覆盖验收。
 
 ## 本地 Tracker records 契约 v3：仅生成数据入口
 
@@ -89,7 +89,7 @@ Gateway.tracker.grant须显式传入完整v3绑定；旧grant中的来源字符�
 
 Tracker与synthetic共用原有读槽位和游标池：8/4/4并发、128/32游标、300秒期限。Tracker本地continuation只由中心持有，模型得到随机令牌，绑定客户端、授权修订、来源注册、完整state/monitoring/cache/runtime修订和limit。任何等待后复核授权/身份/修订，取消或超时丢弃结果；底层不合作任务在真正settle前仍占用共享槽位，不以内部读包装器已返回为释放依据。完整成功信封与nextCursor计入字节预算，超限归还游标保留额并失败。
 
-src/tracker-mcp.ts只静态注册已审查的tracker_records，不自动发布提供者Schema。createSyntheticServer的可信第二参数显式启用它；CLI仅在已保存的新协议连接/profile匹配并完成认证后提供该reader，旧模式不传。工具只接受1–50条limit及不透明cursor，客户端闭包不可由输入覆盖；严格输出结构另加语义校验。SOURCE_CORRUPT / SOURCE_RECOVERY_REQUIRED也可用于显式新Socket路径，没有加入旧Socket错误白名单。组合、普通及原生回归由 [README](VALIDATION_RECORDS.md#tracker-独立契约与-gatewaymcp-生成入口)维护；实际Tracker产品和完整阶段3未验收。
+src/tracker-mcp.ts只静态注册已审查的tracker_records，不自动发布提供者Schema。createSyntheticServer的可信第二参数显式启用它；CLI仅在已保存的新协议连接/profile匹配并完成认证后提供该reader，旧模式不传。工具只接受1–50条limit及不透明cursor，客户端闭包不可由输入覆盖；严格输出结构另加语义校验。SOURCE_CORRUPT / SOURCE_RECOVERY_REQUIRED也可用于显式新Socket路径，没有加入旧Socket错误白名单。组合、普通及原生回归由 [验证记录](VALIDATION_RECORDS.md#tracker-独立契约与-gatewaymcp-生成入口)维护；实际Tracker产品和完整阶段3未验收。
 
 ## 显式生成数据配对 v3 与 Socket 2/3
 
@@ -99,7 +99,7 @@ src/tracker-mcp.ts只静态注册已审查的tracker_records，不自动发布�
 
 `tracker.records`仅接受token及可选limit/cursor，没有provider/clientId/owner/授权参数。授权来自authority.authorize和Gateway绑定的双重检查；token不传给来源。TrackerPairingSocketClient每次读取先完成2/3握手再发送业务token，校验严格输出Schema和语义；trackerSocketReader只把可信闭包接到现有MCP第二reader参数。SOURCE_CORRUPT、SOURCE_RECOVERY_REQUIRED仅在显式新Router和客户端扩展白名单中识别，旧端仍按原错误规则处理。MCP另接收固定认证、暂停、兼容和传输错误码，失败保持isError且无成功数据，未知异常不转发原文。
 
-领取只交付一次；并发请求与重复领取继续串行约束，pending没有读取权限。领取响应丢失或本地凭据保存失败时，客户端取消并作废pending；激活响应丢失返回ACTIVATION_UNCERTAIN，保留凭据和pending profile，显式recover查询权威状态后才报告active，不把未知结果当成功。来源绑定在领取/激活写盘期间失效，持久记录立即改为invalid，恢复来源或重启均不复活；补写invalid失败则暂停并要求重新加载。所有保存异常继续失败关闭，重启作废剩余pending；关闭幂等，重复关闭不再次向已关闭Gateway发布许可。故障注入不是实际断电验收，原生生成Socket范围见 [README](VALIDATION_RECORDS.md#tracker-独立契约与-gatewaymcp-生成入口)。
+领取只交付一次；并发请求与重复领取继续串行约束，pending没有读取权限。领取响应丢失或本地凭据保存失败时，客户端取消并作废pending；激活响应丢失返回ACTIVATION_UNCERTAIN，保留凭据和pending profile，显式recover查询权威状态后才报告active，不把未知结果当成功。来源绑定在领取/激活写盘期间失效，持久记录立即改为invalid，恢复来源或重启均不复活；补写invalid失败则暂停并要求重新加载。所有保存异常继续失败关闭，重启作废剩余pending；关闭幂等，重复关闭不再次向已关闭Gateway发布许可。故障注入不是实际断电验收，原生生成Socket范围见 [验证记录](VALIDATION_RECORDS.md#tracker-独立契约与-gatewaymcp-生成入口)。
 
 ## schema2 到 schema3 的显式授权归档
 
@@ -111,7 +111,7 @@ Node离线维护复用原有系统租约、精确计划、create-only完整归�
 
 原生生成夹具在创建authority/listener之前执行恢复：使用固定tracker-socket-pairing.json，IOUtils有界读取及独有临时文件flush/noOverwrite发布tracker-socket-pairing.archive-<planId>.json。早期预览/取消/确认由本地生成控制文件驱动，同进程显式重建authority验证来源全关/客户端为空、新批准才能读取；不能把该证据算作进程重启。后续RecoveryUI已接原生确认并用独立宿主进程重启组合验证，见下节；两者均没有Socket/MCP管理接口，完成确认不自动启动读取。
 
-两种归档本身均不读写OS凭据，不修改客户端profile/connection，也不自动清理旧客户端。旧令牌不进入新授权；客户端另经下节显式本地迁移、reset及新的可信批准，不沿用旧凭据。进程强杀验证仅覆盖Node授权归档的两个已完成I/O停点；Gecko新归档的断电、随机I/O中断、宿主重启和实际产品来源未验收。使用命令及分层证据见 [README](VALIDATION_RECORDS.md#schema2-授权归档与重新批准)。
+两种归档本身均不读写OS凭据，不修改客户端profile/connection，也不自动清理旧客户端。旧令牌不进入新授权；客户端另经下节显式本地迁移、reset及新的可信批准，不沿用旧凭据。进程强杀验证仅覆盖Node授权归档的两个已完成I/O停点；Gecko新归档的断电、随机I/O中断、宿主重启和实际产品来源未验收。使用命令及分层证据见 [验证记录](VALIDATION_RECORDS.md#schema2-授权归档与重新批准)。
 
 ## 显式生成协议的客户端配置与清理
 
@@ -132,7 +132,7 @@ apply重新核对后按顺序执行：持久保存旧profile为invalid；确认�
 
 invalid写入抛错返回UPGRADE_COMMIT_UNCERTAIN，本次不删凭据；删除/读回失败返回CLIENT_CLEANUP_REQUIRED，不更新连接。连接归档/替换结果未知返回CONNECTION_UPGRADE_UNCERTAIN，此时旧profile已invalid且旧凭据已确认缺失，不能报告完成。旧连接仍在时重新预览/确认可继续；connection2已提交时返回CONNECTION_UPGRADE_NOT_NEEDED，应reset旧invalid profile，再新批准pair。默认recover不将协议错误当作凭据失效而自动删除；invalid清理/reset仍允许处理旧格式，但要求同一实例且凭据缺失才归档profile。新连接不复用旧active/pending profile。
 
-租约与读回约束合作的CLI写者，不是OS凭据原子比较删除或同账户攻击防护。客户端迁移的故障点为注入，不借用宿主授权归档的强杀记录来声称该流程已验证断电。原生生成宿主+实际Windows测试凭据+真实stdio MCP的范围、命令及清理证据由 [README](VALIDATION_RECORDS.md#新版生成协议的-cli-与旧连接清理)维护；持久服务、原生设置及恢复确认/进程恢复组合分别见下节，完整UI验收仍待。
+租约与读回约束合作的CLI写者，不是OS凭据原子比较删除或同账户攻击防护。客户端迁移的故障点为注入，不借用宿主授权归档的强杀记录来声称该流程已验证断电。原生生成宿主+实际Windows测试凭据+真实stdio MCP的范围、命令及清理证据由 [验证记录](VALIDATION_RECORDS.md#新版生成协议的-cli-与旧连接清理)维护；持久服务、原生设置及恢复确认/进程恢复组合分别见下节，完整UI验收仍待。
 
 ## 新版生成宿主的持久服务与恢复
 
@@ -140,7 +140,7 @@ invalid写入抛错返回UPGRADE_COMMIT_UNCERTAIN，本次不删凭据；删除/
 
 service-config-store仅接受宿主固定路径的read/replace端口：最多2048字节、严格UTF-8和结构，load后保存须原文未变；独有tmpPath、flush和原子替换由Gecko适配器完成，保存后精确读回。任何失败令ServiceControl停止监听及现有连接、暂停授权，要求显式重载；写入结果未知不从缓存resume。仅约束合作写者及本次profile，不是外部写者原子事务或同账户认证边界。
 
-关闭在保存前限制访问和作废未完成配对，保留active及原绑定/OS凭据；会话暂停不改持久意愿，resume不能越过关闭值。新进程先重新验证持久服务及授权才能恢复原批准，旧运行游标不能继承；退出不改服务意愿。生成控制文件仅属本次可信驱动，没有增加远程服务管理操作。默认旧宿主及设置未切换；同profile三进程、实际CLI/Windows测试凭据/stdio MCP及故障注入范围由 [README](VALIDATION_RECORDS.md#新版生成协议的持久服务与宿主重启)维护，不等同下节原生设置与重启组合、OS重启/断电或真实产品读取。
+关闭在保存前限制访问和作废未完成配对，保留active及原绑定/OS凭据；会话暂停不改持久意愿，resume不能越过关闭值。新进程先重新验证持久服务及授权才能恢复原批准，旧运行游标不能继承；退出不改服务意愿。生成控制文件仅属本次可信驱动，没有增加远程服务管理操作。默认旧宿主及设置未切换；同profile三进程、实际CLI/Windows测试凭据/stdio MCP及故障注入范围由 [验证记录](VALIDATION_RECORDS.md#新版生成协议的持久服务与宿主重启)维护，不等同下节原生设置与重启组合、OS重启/断电或真实产品读取。
 
 ## 新版生成模式的原生设置与确认
 
@@ -148,11 +148,11 @@ settings-ui的来源类型显式包含citation-tracker，由可信宿主传入tr
 
 独立面板沿用Zotero原生三组、宿主标题、Fluent及实际XUL确认，后端仅在进程内连接当前authority/service。新配对只取已选来源，确认快照绑定sessionId/截止/冻结范围；默认取消，拒绝及窗口关闭只针对原会话，不授予或批准下一会话。来源变化时后端拒绝旧确认，前端保留错误状态；名称通过textContent显示，不执行HTML。新增来源不会更新旧客户端许可。
 
-服务开关/会话暂停、来源选择、配对及确认撤销均通过可信后端；服务关闭时本地撤销仍可用。成功业务回调才更新最近访问，拒绝/握手不记成功。新版backend未提供maintainHistory，历史仍可见但按钮禁用并明确提示，不把源码有归档工具视为该页已接入。关闭面板/宿主会清理轮询、绑定、确认窗口及注册资源；无远程设置或管理工具。基础中英文原生、实际CLI/凭据/stdio、旧默认回归及视觉范围由 [README](VALIDATION_RECORDS.md#新版生成协议的原生设置与可信确认)维护，恢复确认与进程组合见下节。
+服务开关/会话暂停、来源选择、配对及确认撤销均通过可信后端；服务关闭时本地撤销仍可用。成功业务回调才更新最近访问，拒绝/握手不记成功。新版backend未提供maintainHistory，历史仍可见但按钮禁用并明确提示，不把源码有归档工具视为该页已接入。关闭面板/宿主会清理轮询、绑定、确认窗口及注册资源；无远程设置或管理工具。基础中英文原生、实际CLI/凭据/stdio、旧默认回归及视觉范围由 [验证记录](VALIDATION_RECORDS.md#新版生成协议的原生设置与可信确认)维护，恢复确认与进程组合见下节。
 
 SettingsView的可选availability为可信本地诊断，不写入持久授权或远程状态协议。新版生成宿主仅核对当前注册/绑定和同步revision，映射ready、unavailable、SOURCE_CORRUPT、SOURCE_RECOVERY_REQUIRED及未知失败；不调用rows/cache/query、自动重试业务请求或修改批准。没有诊断不推断ready；旧默认后端不提供该字段时隐藏来源健康文字。服务关闭、来源关闭、暂停及错误优先显示各自说明；客户端active只表示授权，读取仍检查当前策略、来源绑定/修订与游标。停用来源保留批准，相同绑定恢复后新请求可读，旧游标CURSOR_EXPIRED；不认可替换提供者的其他绑定。
 
-backend.view抛错时，界面将接口/最近访问/配对显示为未知，来源选择清空并锁定全部操作，隐藏旧客户端/历史列表但不显示“没有连接”。使用固定本地化错误，不暴露原异常，不记成功或改变后台监听/授权；下一次可信视图恢复控件与列表并清除本次视图错误。来源健康提示与错误布局、读拒绝/成功时间及授权不变的生成验收由 [README](VALIDATION_RECORDS.md#新版来源状态与错误视图)维护。任意持久化错误、完整辅助功能及长列表仍待。
+backend.view抛错时，界面将接口/最近访问/配对显示为未知，来源选择清空并锁定全部操作，隐藏旧客户端/历史列表但不显示“没有连接”。使用固定本地化错误，不暴露原异常，不记成功或改变后台监听/授权；下一次可信视图恢复控件与列表并清除本次视图错误。来源健康提示与错误布局、读拒绝/成功时间及授权不变的生成验收由 [验证记录](VALIDATION_RECORDS.md#新版来源状态与错误视图)维护。任意持久化错误、完整辅助功能及长列表仍待。
 
 设置控件的忙碌/确认焦点处理不改变后台授权：输入事件完成后才刷新忙碌禁用状态，重复命令仍由同步busy守卫拒绝；保存后仅恢复已丢失的原焦点，不抢占用户的新位置。新建chrome窗口可能先卸载初始about:blank，关闭绑定须在实际confirmation文档加载后注册；真正关闭后再核对当前列表，撤销移除原行时聚焦下一可用客户端操作。操作按钮以aria-describedby连接当前名称，名称仍为纯文本。上述都是本地UI语义，不成为远程身份、能力或scope证据。
 
@@ -162,7 +162,7 @@ RecoveryUI仅用于可信显式生成宿主。启动先有界读取固定tracker
 
 原生恢复页的upgrade确认区别于旧schema1缺绑定恢复：显示实例、条数、sourceHash、targetHash和完整archiveFile，默认取消；闭包只捕获本次planId，确认重新计算，文件变化令旧确认失效。错误终止恢复，确认/预览按钮禁用，页面不显示成功，须重新载入检查磁盘；本地化错误显示后用原生sizeToContent保持按钮可见。事务仍由原ArchiveRecovery执行完整create-only归档、源字节再核对、原子替换/flush和目标读回，未新建授权迁移算法。
 
-成功后仍只有恢复页，无服务开关或配对接口；当前运行不能切换为新authority。显式重载后读取空schema3、核对独立服务意愿，旧synthetic-service.json的开启值不启用新版；再分别操作原生服务、来源及新批准。归档不读写OS凭据/客户端配置，新批准不能复活旧许可。正常三组设置与恢复页复用独立注册/卸载机制，核心不增加Socket/MCP管理路由。五进程验证包括受控源文件空白变化后旧确认拒绝、新进程精确归档、正常设置/原客户端跨关闭和启用重启、旧游标拒绝与撤销清理；准确范围见 [README](VALIDATION_RECORDS.md#新版授权恢复确认与设置重启组合)。不是OS重启/断电、任意Gecko故障或真实来源验收；新模式历史记录回收适配器仍待。
+成功后仍只有恢复页，无服务开关或配对接口；当前运行不能切换为新authority。显式重载后读取空schema3、核对独立服务意愿，旧synthetic-service.json的开启值不启用新版；再分别操作原生服务、来源及新批准。归档不读写OS凭据/客户端配置，新批准不能复活旧许可。正常三组设置与恢复页复用独立注册/卸载机制，核心不增加Socket/MCP管理路由。五进程验证包括受控源文件空白变化后旧确认拒绝、新进程精确归档、正常设置/原客户端跨关闭和启用重启、旧游标拒绝与撤销清理；准确范围见 [验证记录](VALIDATION_RECORDS.md#新版授权恢复确认与设置重启组合)。不是OS重启/断电、任意Gecko故障或真实来源验收；新模式历史记录回收适配器仍待。
 
 ## 已实现的授权与来源恢复绑定
 
@@ -176,7 +176,7 @@ Gateway.grant(client,sources,bindings)会复制并冻结经过校验的绑定；
 
 凭据state=active只表示连接授权记录有效，不保证每个来源可读；ownStatus/doctor不把绑定错误自动写为revoked/invalid，也不删除凭据。source检查由Gateway执行，查询仍返回明确错误而非空列表。可信设置中的sources是获准上限而非实时可用性证明。界面展示第三方身份变化的细化提示仍未实现。
 
-schemaVersion=1缺少被批准身份的证据，即使当前插件看似相同也不自动补绑定、覆盖或迁移；读取服务仍拒绝缺绑定/未知将来格式，保留文件。完整匹配实例的旧格式可经显式离线操作或下述宿主恢复页归档，但不会恢复旧授权。此处只验证合成快照，不涉及真实Tracker/Library授权迁移。验证范围、独立进程错误owner拒绝与宿主证据由 [README](VALIDATION_RECORDS.md#授权与来源恢复绑定)维护。
+schemaVersion=1缺少被批准身份的证据，即使当前插件看似相同也不自动补绑定、覆盖或迁移；读取服务仍拒绝缺绑定/未知将来格式，保留文件。完整匹配实例的旧格式可经显式离线操作或下述宿主恢复页归档，但不会恢复旧授权。此处只验证合成快照，不涉及真实Tracker/Library授权迁移。验证范围、独立进程错误owner拒绝与宿主证据由 [验证记录](VALIDATION_RECORDS.md#授权与来源恢复绑定)维护。
 
 此合成入口不承载真实库/字段范围或写入，不开放任意第三方注册。产品的Tracker/Library身份、范围和有限笔记操作已在独立[现行契约](../PROVIDER_CONTRACT.md)中实现；这些能力不向旧合成批准扩展，也不能将合成子集的通过当作产品完整验收。
 
@@ -196,7 +196,7 @@ CLI分preview/apply。预览不写文件，只返回操作、实例、schema、�
 
 档案包含旧授权元数据（含摘要），并非新有效授权，也没有自动删除或恢复策略。维护操作从不读取/删除OS凭据，不修改客户端profile/connection；同协议内被移除记录的旧令牌将返回UNAUTHENTICATED。recover遇到该错误仍保留本地凭据并报ACTIVATION_UNCERTAIN；客户端须另经下节的显式修复。archive-v2还改变宿主协议，旧连接会先拒绝版本，需上节的显式客户端迁移；同协议修复不代替跨协议配置/凭据清理。旧格式宿主的恢复专用界面见后节。
 
-进程在归档/目标发布后被强制结束的重试已有Windows回归；不代表真实断电、OS崩溃、目录持久性或同账户非协作写入已验证。强杀可能留下本次唯一临时文件，不自动扫描删除未知文件。Node普通authority不调用旧格式维护入口，宿主只读识别旧格式不会自动执行归档；未知将来格式和已有旧锁仍原样拒绝。操作命令及准确验证范围见 [README](VALIDATION_RECORDS.md#合成授权离线维护)。
+进程在归档/目标发布后被强制结束的重试已有Windows回归；不代表真实断电、OS崩溃、目录持久性或同账户非协作写入已验证。强杀可能留下本次唯一临时文件，不自动扫描删除未知文件。Node普通authority不调用旧格式维护入口，宿主只读识别旧格式不会自动执行归档；未知将来格式和已有旧锁仍原样拒绝。操作命令及准确验证范围见 [验证记录](VALIDATION_RECORDS.md#合成授权离线维护)。
 
 ## 已实现的被拒绝客户端修复
 
@@ -208,7 +208,7 @@ CLI分preview/apply。预览不写文件，只返回操作、实例、schema、�
 
 apply先将本地profile保存为invalid，成功后才删除该确切凭据，并读回确认缺失；不会更改connection或宿主授权。保存抛错返回REPAIR_COMMIT_UNCERTAIN且本次不删凭据：若实际未提交，recover仍保留原凭据；若已提交，recover可按invalid状态继续清理。删除或读回失败返回CLIENT_CLEANUP_REQUIRED，invalid状态保留，供recover重试。既有recover清理也已增加缺失读回检查，不能仅凭remove返回就报清理完成。
 
-本地invalid且凭据确认缺失后，reset仅归档该profile，再经新的可信批准配对；不自动重配、激活或恢复旧授权。成功apply后再用同一计划返回REPAIR_NOT_NEEDED，应走reset；这与授权文件维护的alreadyApplied语义不同。操作只约束合作的CLI/profile租约，不提供OS凭据原子比较删除、同账户恶意写入防护或加密宿主身份认证。保存/删除故障使用注入回归，不等同真实断电验证。命令、原生凭据链路和Gecko未测边界见 [README](VALIDATION_RECORDS.md#被拒绝客户端的显式修复)。
+本地invalid且凭据确认缺失后，reset仅归档该profile，再经新的可信批准配对；不自动重配、激活或恢复旧授权。成功apply后再用同一计划返回REPAIR_NOT_NEEDED，应走reset；这与授权文件维护的alreadyApplied语义不同。操作只约束合作的CLI/profile租约，不提供OS凭据原子比较删除、同账户恶意写入防护或加密宿主身份认证。保存/删除故障使用注入回归，不等同真实断电验证。命令、原生凭据链路和Gecko未测边界见 [验证记录](VALIDATION_RECORDS.md#被拒绝客户端的显式修复)。
 
 ## 已实现的宿主历史记录回收
 
@@ -222,7 +222,7 @@ apply先将本地profile保存为invalid，成功后才删除该确切凭据，�
 
 只有确认返回的next通过严格校验、且等于当前快照删除所选终态记录的结果，才更新内存并清除这些ID的临时标记；来源、修订、其他客户端及绑定保持原值。回收后的正常授权保存基于新快照，不复活旧记录。预览读出差异/失败或执行出错时，存储标记faulted且继续暂停，禁止从缓存resume；须重新载入插件，以持久文件决定结果。若目标未提交，可重新预览并复用完全匹配的归档；若记录已消失，不自动恢复归档或重放。宿主接口没有离线CLI的alreadyApplied响应。
 
-归档和目标不是同一文件事务；未知写入结果及断电仍有边界。在线历史回收现已在实际授权队列中验证归档发布后、目标替换后强杀：前者保持原档并在新确认后复用归档，后者重启读取已提交目标，不恢复被删记录。两组均只选择一个invalid，并核对其他active及绑定/来源/修订不变，实际读取与磁盘一致；停点在内存更新之前，普通插件没有测试控制。任意I/O中断、磁盘满/权限失败仍仅有注入范围，不等同断电或所有终态选择验收。schema1不能进入此历史回收页，改由下节恢复专用模式处理；损坏/未知格式仍拒绝。跨用户、第三方身份和真实Tracker/Library继续未接入。正常回收/CLI修复范围见 [README](VALIDATION_RECORDS.md#宿主设置中的历史记录回收)，两停点的命令和证据见 [原生中断](VALIDATION_RECORDS.md#在线历史回收原生中断)。
+归档和目标不是同一文件事务；未知写入结果及断电仍有边界。在线历史回收现已在实际授权队列中验证归档发布后、目标替换后强杀：前者保持原档并在新确认后复用归档，后者重启读取已提交目标，不恢复被删记录。两组均只选择一个invalid，并核对其他active及绑定/来源/修订不变，实际读取与磁盘一致；停点在内存更新之前，普通插件没有测试控制。任意I/O中断、磁盘满/权限失败仍仅有注入范围，不等同断电或所有终态选择验收。schema1不能进入此历史回收页，改由下节恢复专用模式处理；损坏/未知格式仍拒绝。跨用户、第三方身份和真实Tracker/Library继续未接入。正常回收/CLI修复范围见 [验证记录](VALIDATION_RECORDS.md#宿主设置中的历史记录回收)，两停点的命令和证据见 [原生中断](VALIDATION_RECORDS.md#在线历史回收原生中断)。
 
 ## 已实现的旧授权恢复专用模式
 
@@ -236,13 +236,13 @@ apply先将本地profile保存为invalid，成功后才删除该确切凭据，�
 
 正常文件保存仍只接受schema2，旧格式恢复不是普通查询的自动迁移，也不是任意损坏文件修复器。原生宿主现已实测在归档发布后、目标替换后被强制终止：前者保留旧文件并在新进程重新确认后复用精确归档；后者读取已提交的全关空授权状态，不恢复旧记录。停止后和重启后都核对文件哈希，随后仍需显式修复旧客户端并重新批准配对。未来格式、外来实例和损坏JSON也已实测原生启动拒绝且字节不变。
 
-以上停点由隔离探针对原始控制器的文件适配器作包装，普通插件没有暂停/恢复控制或新增管理协议。停点位于已完成的原生I/O之后，证明的是这两个进程终止位置的恢复；不是随机写入中断、断电、OS崩溃或目录持久性保证。在线历史回收另有上节独立证据，不从旧格式测试推断；磁盘满/权限失败的原生场景、跨用户及正式升级包仍未验收。确切命令、文件与失败范围见 [README](VALIDATION_RECORDS.md#原生维护中断与异常格式验证)。
+以上停点由隔离探针对原始控制器的文件适配器作包装，普通插件没有暂停/恢复控制或新增管理协议。停点位于已完成的原生I/O之后，证明的是这两个进程终止位置的恢复；不是随机写入中断、断电、OS崩溃或目录持久性保证。在线历史回收另有上节独立证据，不从旧格式测试推断；磁盘满/权限失败的原生场景、跨用户及正式升级包仍未验收。确切命令、文件与失败范围见 [验证记录](VALIDATION_RECORDS.md#原生维护中断与异常格式验证)。
 
 ## 已实现的合成本地状态根
 
 本地profile/离线维护CLI可带synthetic-state-root，必须指向预先存在、名称与严格schema1合成标记一致的规范目录，不能由Socket/MCP传入或远程创建。候选包要求显式根且不得位于包内；源码探针旧默认路径保留，不自动迁移。文件存储只接受验证产生的根对象、每次访问重核标记，仍使用原系统租约和原子存储；标记不构成防同账户攻击的认证。
 
-显式根的合成Windows凭据命名空间由逻辑stateId及profileId派生，config和显式修复沿用该根；旧模式profile/connection仍1、授权快照仍2、桥接/提供者仍1/2，显式新模式版本见上表。这是客户端本地布局参数，不扩大来源/能力或新建远程管理工具。不同stateId隔离凭据，同一标记的复制不形成新身份；没有日常AppData或用户配置自动发现。目录、格式、命令与实际凭据/包只读验证见 [README](VALIDATION_RECORDS.md#合成状态目录与程序包分离)。
+显式根的合成Windows凭据命名空间由逻辑stateId及profileId派生，config和显式修复沿用该根；旧模式profile/connection仍1、授权快照仍2、桥接/提供者仍1/2，显式新模式版本见上表。这是客户端本地布局参数，不扩大来源/能力或新建远程管理工具。不同stateId隔离凭据，同一标记的复制不形成新身份；没有日常AppData或用户配置自动发现。目录、格式、命令与实际凭据/包只读验证见 [验证记录](VALIDATION_RECORDS.md#合成状态目录与程序包分离)。
 
 ## Tracker 只读接入审查与生成数据契约探针
 
