@@ -1196,3 +1196,5 @@ Validation: 独立Node24.19.0下重新通过三套类型检查、build与完整�
 本地提交范围仅为Markdown文档；`.gitignore`及两个导出/探针PowerShell脚本保持原本地修改且不暂存。前节导出流程及305项回归属于此前已记录的工作区验证，本次不将它们记作重跑或已提交代码的验证，也不将该导出包称为包含新方案文档。版本、依赖、安装XPI和原始交付摘要保持不变，未访问现有仪器应用、日常库或系统凭据，未安排推送或发布。
 
 Validation: 本次8份Markdown完成单一H1、代码围栏、UTF-8/换行、本地文件与标题锚点检查，151个本地链接通过；新方案在索引中单独归类，差异空白检查通过。非Markdown受控输入与本轮检查快照逐项核对，安装XPI SHA256仍与前节一致；未重跑生产build、普通测试或原生探针。检查与输入快照保存在本机`.scaffold/logs/docs-integration-20261110/`。
+
+后续交付：用户另行授权推送。核对wangshang-one/zotero-mcp-server为私有仓库、默认分支main，远端起点为`f36b9ac`；8份文档提交`fef9c768341707cfa5cf4a871a6dccc747a679b8`已正常推送到origin/main，ls-remote复核一致。未提交的`.gitignore`和两个PowerShell脚本未进入推送。本段与交接交付状态另作纯文档收尾同步，复用上段未受影响的链接/结构检查并核对暂存差异空白；没有代码、包、版本、tag或Release变更。
