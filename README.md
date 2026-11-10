@@ -52,7 +52,9 @@ powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/
 node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
 ```
 
-打包脚本生成独立本地交付目录、XPI、ZIP及全文件摘要。包根、bridge和XPI各保留项目LICENSE/NOTICE、第三方声明及许可原文；audit/source保存本次源码、测试、构建脚本、锁文件和文档，不复制本机状态或构建输出。源码中的第三方借鉴与宿主集成说明随包保留。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit/licenses树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
+安装文件统一导出到`.scaffold/build/zotero_mcp_server_yyyyMMddHHmm.xpi`，使用本地年月日时分，24小时制补零且不含版本号；同一分钟重复导出替换同名安装文件。独立内部交付目录及全文件摘要仍保留在`.artifacts/`，不作为用户安装路径。默认不生成ZIP；需要完整离线压缩包时为打包命令添加`-IncludeZip`。安装Zotero端只需XPI；AI客户端连接还需内部交付目录中的`bridge`程序，首次配置见[安装指南](LOCAL_INSTALL.md)。
+
+包根、bridge和XPI各保留项目LICENSE/NOTICE、第三方声明及许可原文；audit/source保存本次源码、测试、构建脚本、锁文件和文档，不复制本机状态或构建输出。源码中的第三方借鉴与宿主集成说明随包保留。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit/licenses树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
 
 上述PowerShell参数只为当前打包进程指定执行策略，不修改系统策略。
 
@@ -67,6 +69,8 @@ node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
 Tracker集成要求配套构建提供`tracker.read.api.v1`，已发布的0.20.1并不因本仓库新增代码而自动获得该API。相关Tracker改动仍在相邻工作树单独维护，不包含在本次MCP源码推送中；Library来源可以独立运行。
 
 ## 文档与验证边界
+
+已有仪器应用接入Zotero及扩展专业数据处理的讨论见[科研应用集成方向](doc/SCIENTIFIC_APP_INTEGRATION_PLAN.md)。这是客户端侧待评估方案，现有应用源码尚未审查，未改变本项目的本机通信与权限边界。
 
 [文档索引](doc/README.md)说明每份文档的职责及维护规则。恢复开发先读[交接](CODEX_HANDOFF.md)，行为设计见[设计方案](DESIGN_PLAN.md)，API见[接口契约](PROVIDER_CONTRACT.md)，阶段规格与未完成验收见[实施计划](IMPLEMENTATION_PLAN.md)。安装、配对、暂停、撤销及卸载由[安装指南](LOCAL_INSTALL.md)维护。
 

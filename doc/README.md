@@ -11,6 +11,7 @@
 - 核对一次验收或交付：从[验证记录导航](VALIDATION_RECORDS.md#记录导航)选择对应输入和本机证据；源码测试、已验包与实际安装分别解释，不从旧计数推断当前源码通过。
 - 维护旧入口：[合成与独立试验协议](LEGACY_PROTOCOLS.md)，不能将它当作live产品配置指南。
 - 查找文件、确定新增文件归属或迁移目录：[工作区结构与文件归属](WORKSPACE_LAYOUT.md)。
+- 讨论已有仪器应用接入Zotero及专业处理模块：[科研应用集成方向](SCIENTIFIC_APP_INTEGRATION_PLAN.md)，属于待评估方案。
 
 ## 根目录文档职责
 
@@ -41,6 +42,12 @@
 | 文档                                           | 职责                                                                            |
 | ---------------------------------------------- | ------------------------------------------------------------------------------- |
 | [VALIDATION_RECORDS.md](VALIDATION_RECORDS.md) | 按阶段/输入保存已有通过、失败、未测、性能和交付证据；新检查单独注明日期与范围。 |
+
+## Plans and deferred proposals
+
+| 文档 | 职责 |
+| ---- | ---- |
+| [SCIENTIFIC_APP_INTEGRATION_PLAN.md](SCIENTIFIC_APP_INTEGRATION_PLAN.md) | 已有科研应用的数据源、专业模块与MCP接入讨论；源码未审查，客户端与远程能力未实现。 |
 
 ## Frozen records
 

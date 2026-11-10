@@ -18,6 +18,7 @@ zotero-mcp-server/
 ├── dist/         本机构建输出，Git忽略
 ├── node_modules/ 本机安装依赖，Git忽略
 ├── .npm-cache/   本机npm缓存，Git忽略
+├── .scaffold/   用户安装导出build及本地检查日志，Git忽略
 └── .artifacts/   本机证据、生成profile、开发交付及独立Node运行时，Git忽略
 ```
 
@@ -32,7 +33,7 @@ zotero-mcp-server/
 | [plugin/live-settings.sys.mjs](../plugin/live-settings.sys.mjs)               | 产品偏好页/Chrome资源注册与销毁                      | 直接复制到XPI；调用shared/settings-ui的编译产物                                    |
 | [plugin/live-manifest.json](../plugin/live-manifest.json)                     | 产品插件身份和宿主版本                               | 打包后命名为addon/manifest.json                                                    |
 | [native/windows-credential-helper.cs](../native/windows-credential-helper.cs) | 独立Windows凭据助手源码                              | build:credentials生成dist/native的exe及源码/二进制哈希清单；运行时不编译           |
-| [scripts/package-local.ps1](../scripts/package-local.ps1)                     | 本地开发打包入口                                     | 调用package-local.mjs，输出独立.artifacts/local-delivery-*目录、XPI、ZIP和manifest |
+| [scripts/package-local.ps1](../scripts/package-local.ps1)                     | 本地开发打包入口                                     | 安装XPI输出到.scaffold/build；内部.artifacts/local-delivery-*保留完整交付及manifest；-IncludeZip另生成完整ZIP |
 | [scripts/verify-local.mjs](../scripts/verify-local.mjs)                       | 离线文件树与可信manifest摘要核验                     | 核验文件不等于实际安装或业务验收                                                   |
 
 根[tsconfig.json](../tsconfig.json)同时编译src、shared和tests，保持对应dist/src、dist/shared、dist/tests路径。普通回归只匹配dist/tests/*.test.js；其他tests文件不自动作为普通测试启动。
@@ -140,6 +141,8 @@ IDE中另列的“Reference - 54yyyu zotero-mcp”和Citation Tracker属于工�
 | dist                           | TypeScript输出可用npm build重建；native助手需另跑build:credentials | 不手改产物修源码；tsc不会自动删除改名前的旧产物，迁移时须核对残留        |
 | node_modules                   | 依赖可按lock用npm ci --ignore-scripts恢复                          | 不把已安装包改动当项目修复，不提交到Git                                  |
 | .npm-cache                     | 可重新获取缓存，离线可用性会受影响                                 | 不是源码或交付；无必要不做全盘删除                                       |
+| .scaffold/build                | package-local.ps1重新导出安装XPI                                  | 唯一用户安装导出目录，同分钟导出替换同名文件；完整交付/证据另存.artifacts |
+| .scaffold/logs                 | 本地导出与检查日志                                               | 按具体任务保留或经用户要求清理，不放入安装目录                           |
 | .artifacts/runtimes            | 独立已验Node由本机准备                                             | 不是普通可丢弃测试输出；某些脚本默认使用此路径                           |
 | .artifacts/local-delivery-*    | 每次打包创建新目录                                                 | 已验包按原摘要保持，不覆盖、就地更新或随意清理                           |
 | 其他.artifacts记录/生成profile | 依赖确切输入才能复现；有些含敏感预览和测试状态                     | 保留证据，清理前核对进程和精确凭据；不能把整个.artifacts视为缓存递归删除 |
