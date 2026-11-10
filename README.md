@@ -30,6 +30,8 @@ npm.cmd test
 
 `typecheck`覆盖源码、测试和两个插件编译配置；`test`先构建三套TypeScript项目，再运行普通Node回归。普通回归不编译原生凭据助手、不读取系统凭据、不启动Zotero或日常库。原生探针和打包前另运行`npm.cmd run build:credentials`；安装依赖不执行生命周期脚本。
 
+换电脑继续开发时，克隆或拉取本仓库main，先读[交接](CODEX_HANDOFF.md)，再按上述版本要求安装依赖并检查。`node_modules`、`dist`、`.artifacts`和`.scaffold`不随Git提供；需要安装XPI时重新运行build、build:credentials和下方打包命令，并显式指定新电脑的Node路径。旧电脑的凭据和客户端连接状态不能作为新电脑授权，使用时在新电脑重新配对；`.env`及本机Zotero配置分别准备。本文步骤不表示干净机器安装或新电脑环境已通过验收。
+
 | 位置                                                                                          | 职责                                                  |
 | --------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | `src/live-cli.ts`                                                                             | 产品CLI：pair、recover、doctor、config、serve、forget |
