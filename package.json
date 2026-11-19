@@ -9,11 +9,12 @@
     "node": ">=24.19 <25"
   },
   "scripts": {
-    "build:credentials": "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/build-credential-helper.ps1",
+    "build:credentials": "node scripts/local-build.mjs credentials",
     "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json --noEmit && tsc -p plugin/socket-tsconfig.json --noEmit",
     "build": "tsc && tsc -p plugin/tsconfig.json && tsc -p plugin/socket-tsconfig.json",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "start:synthetic": "node dist/src/main.js --synthetic"
+    "start:synthetic": "node dist/src/main.js --synthetic",
+    "export:local": "node scripts/local-build.mjs export"
   },
   "dependencies": {
     "@modelcontextprotocol/server": "2.4.0",

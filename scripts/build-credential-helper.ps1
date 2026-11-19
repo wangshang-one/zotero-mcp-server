@@ -1,5 +1,6 @@
 # Explicit developer/package build, never invoked by the runtime credential adapter.
 $ErrorActionPreference = 'Stop'
+. "$PSScriptRoot\build-environment.ps1"
 $projectRoot = Split-Path -Parent $PSScriptRoot
 $compilerRoot = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319'
 $compiler = Join-Path $compilerRoot 'csc.exe'

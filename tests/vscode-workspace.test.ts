@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { realpath, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,14 +17,15 @@ test('isolated editor cannot inherit editor IPC or caller-provided GitHub tokens
   assert.equal(env.COPILOT_HOME, join('owned','copilot-home')); assert.equal(source.COPILOT_HOME, 'daily');
 });
 test('manual editor configuration has only the intended synthetic CLI and preserves trust prompts', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'zmp-editor-'));
+  const parent = await realpath(tmpdir());
+  const directory = await mkdtemp(join(parent, 'zmp-editor-'));
   try {
     const launch = await prepareEditorWorkspace(directory, config());
     assert.deepEqual(JSON.parse(await readFile(join(directory,'workspace/.vscode/mcp.json'),'utf8')), config());
     assert.ok(!launch.args.some(arg => /extensionTest|extensionDevelopment|disable-workspace-trust/.test(arg)));
     assert.deepEqual(launch.environment, { COPILOT_HOME: join(directory,'copilot-home') });
   } finally {
-    assert.equal(dirname(resolve(directory)), resolve(tmpdir())); assert.match(basename(directory), /^zmp-editor-/);
+    assert.equal(dirname(resolve(directory)), parent); assert.match(basename(directory), /^zmp-editor-/);
     await rm(directory, { recursive: true, force: true });
   }
 });

@@ -30,7 +30,7 @@ npm.cmd test
 
 `typecheck`覆盖源码、测试和两个插件编译配置；`test`先构建三套TypeScript项目，再运行普通Node回归。普通回归不编译原生凭据助手、不读取系统凭据、不启动Zotero或日常库。原生探针和打包前另运行`npm.cmd run build:credentials`；安装依赖不执行生命周期脚本。
 
-换电脑继续开发时，克隆或拉取本仓库main，先读[交接](CODEX_HANDOFF.md)，再按上述版本要求安装依赖并检查。`node_modules`、`dist`、`.artifacts`和`.scaffold`不随Git提供；需要安装XPI时重新运行build、build:credentials和下方打包命令，并显式指定新电脑的Node路径。旧电脑的凭据和客户端连接状态不能作为新电脑授权，使用时在新电脑重新配对；`.env`及本机Zotero配置分别准备。本文步骤不表示干净机器安装或新电脑环境已通过验收。
+换电脑继续开发时，克隆或拉取本仓库main，先读[交接](CODEX_HANDOFF.md)，再按上述版本要求安装依赖并检查。`node_modules`、`dist`、`.artifacts`和`.scaffold`不随Git提供；需要安装XPI时，在支持的Node环境中运行 `npm.cmd run export:local`。旧电脑的凭据和客户端连接状态不能作为新电脑授权，使用时在新电脑重新配对；`.env`及本机Zotero配置分别准备。本文步骤不表示干净机器安装或新电脑环境已通过验收。
 
 | 位置                                                                                          | 职责                                                  |
 | --------------------------------------------------------------------------------------------- | ----------------------------------------------------- |
@@ -47,18 +47,23 @@ npm.cmd test
 
 ## 打包与验证
 
-先使用支持的Node完成`npm.cmd run build`和`npm.cmd run build:credentials`，再运行：
+使用支持的Node环境运行统一入口；它先检查Node版本、Windows PowerShell和.NET编译器，再执行三套类型检查/编译、原生助手构建和打包：
 
 ```powershell
-powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts/package-local.ps1 -NodeExe <node.exe绝对路径>
+npm.cmd run export:local
 node scripts/verify-local.mjs <交付目录> <可信manifestSHA256>
 ```
 
-安装文件统一导出到`.scaffold/build/zotero_mcp_server_yyyyMMddHHmm.xpi`，使用本地年月日时分，24小时制补零且不含版本号；同一分钟重复导出替换同名安装文件。独立内部交付目录及全文件摘要仍保留在`.artifacts/`，不作为用户安装路径。默认不生成ZIP；需要完整离线压缩包时为打包命令添加`-IncludeZip`。安装Zotero端只需XPI；AI客户端连接还需内部交付目录中的`bridge`程序，首次配置见[安装指南](LOCAL_INSTALL.md)。
+安装文件统一导出到`.scaffold/build/zotero-mcp-server_MMDDHHmm.xpi`，使用本地月日时分，24小时制补零且不含版本号；同一分钟重复导出替换同名安装文件。独立内部交付目录及全文件摘要仍保留在`.artifacts/`，不作为用户安装路径。默认不生成ZIP；需要完整离线压缩包时运行 `npm.cmd run export:local -- --include-zip`。安装Zotero端只需XPI；AI客户端连接还需内部交付目录中的`bridge`程序，首次配置见[安装指南](LOCAL_INSTALL.md)。
 
 包根、bridge和XPI各保留项目LICENSE/NOTICE、第三方声明及许可原文；audit/source保存本次源码、测试、构建脚本、锁文件和文档，不复制本机状态或构建输出。源码中的第三方借鉴与宿主集成说明随包保留。可信摘要应来自交付记录；核验脚本校验manifest列出的文件及bridge/addon/audit/licenses树，不从未信任的ZIP旁自证摘要。新打包会得到新文件和摘要，不覆盖已验旧包或继承其验收结论。
 
-上述PowerShell参数只为当前打包进程指定执行策略，不修改系统策略。
+入口沿用当前Node可执行文件，不安装或切换系统运行时。PowerShell使用系统绝对路径，
+按 `$PSHOME` 显式导入标准模块，不覆盖 `PSModulePath`，也不修改持久PATH或执行策略。
+测试使用 `realpath(tmpdir())` 规范临时父目录，创建和清理使用同一父目录；不需要手工
+设置TEMP/TMP。运行时的路径、目录隔离和链接拒绝规则保持不变。
+低层 `scripts/package-local.ps1 -NodeExe <绝对路径>` 仍供已完成构建的明确调用使用；
+普通导出优先使用上述npm入口。缺少环境时入口报错，不自动下载或启动Zotero。
 
 真实产品组合使用`scripts/probe-live-native.ps1`，Library/PDF与Tracker独立探针分别使用`probe-library-native.ps1`和`probe-tracker-read-native.ps1`。具体参数、准备、失败记录和资源清理见[验证记录](doc/VALIDATION_RECORDS.md)，仅在明确安排的隔离生成profile运行；不自动连接日常库或账号。需要Tracker XPI时遵守相邻Tracker仓库的记录/导出规则。
 

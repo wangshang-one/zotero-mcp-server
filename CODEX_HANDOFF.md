@@ -4,13 +4,25 @@
 
 ## 当前检查点
 
+构建环境问题已按项目方式修复：测试规范化临时父目录，PowerShell显式加载标准模块，
+新增 `npm.cmd run export:local` 一次完成环境检查、类型检查、编译、助手构建及打包。
+默认TEMP/PSModulePath下306项回归及端到端导出通过，不再需要前次手工环境补丁。
+详见[构建环境修复](doc/VALIDATION_RECORDS.md#构建环境规范化修复2026-11-10)。修改未提交。
+
+
+本轮按用户要求将导出名称与Tracker统一为 `zotero-mcp-server_MMDDHHmm.xpi`，
+已重新构建导出；类型检查、305项回归及安装包检查通过。包路径、摘要和环境问题
+记录在[本轮导出验证](doc/VALIDATION_RECORDS.md#与tracker统一导出命名2026-11-10)。
+尚未安装到用户Zotero，命名脚本及说明修改未提交。
+
+
 阶段5「只读整体验收与本地交付」及阶段6有限笔记新增/编辑，已完成当前Windows本地开发范围。产品使用live-cli、真实配套XPI、Tracker/Library只读以及每次原生确认的有限笔记操作。当前不需要重做已记录通过的生成环境工作。阶段规格与仍未验收范围见[实施计划](IMPLEMENTATION_PLAN.md)。
 
 工作区梳理、结构复核、测试整理与文档审查均已完成，其完整修改从main/`4001fa3`提交并推送。运行代码提取通用帧传输和配对错误模块，测试整理调整用例归属、等待方式与响应边界；文档精简交接、修正证据导航/链接和审查流程说明。具体发现留在验证记录，没有版本或依赖变更。
 
 按用户2026-11-03授权，24个文件已提交为`d1a8ed2`并推送到私有仓库main；推送后确认远端与该实现提交一致、isPrivate=true及默认分支main。本次交接与交付结果补充另作纯文档提交同步，精确提交和收尾结果由[私有交付记录](doc/VALIDATION_RECORDS.md#审查修改私有交付2026-11-03)维护。项目许可及第三方来源由[第三方声明](THIRD_PARTY_NOTICES.md)维护，相邻Tracker工作树单独保留。本次未改版本或发布安装包。
 
-2026-11-10按用户要求，安装文件统一导出到`.scaffold/build/zotero_mcp_server_yyyyMMddHHmm.xpi`，使用本地年月日时分；默认不生成ZIP，完整离线压缩包改为显式`-IncludeZip`。同分钟重复导出替换同名安装文件，内部完整交付另存`.artifacts/`。版本仍为0.0.0，未安装到用户Zotero；当前导出及清理范围见[本地插件导出](doc/VALIDATION_RECORDS.md#本地插件导出2026-11-10)。XPI安装Zotero端，AI连接另需内部交付目录的bridge程序。
+2026-11-10按用户要求，安装文件统一导出到`.scaffold/build/zotero-mcp-server_MMDDHHmm.xpi`，使用本地月日时分；默认不生成ZIP，完整离线压缩包改为显式`-IncludeZip`。同分钟重复导出替换同名安装文件，内部完整交付另存`.artifacts/`。版本仍为0.0.0，未安装到用户Zotero；当前导出及清理范围见[本地插件导出](doc/VALIDATION_RECORDS.md#本地插件导出2026-11-10)。XPI安装Zotero端，AI连接另需内部交付目录的bridge程序。
 
 本轮8份文档已提交为`fef9c76`，推送记录为`7192629`，两者已同步到私有仓库origin/main。用户随后提出换电脑继续项目，本轮交付范围扩为将已验证的`.gitignore`、`scripts/package-local.ps1`和`scripts/probe-live-native.ps1`与交接、换机说明一起提交并推送，不再依赖旧电脑未提交的导出补丁。验证范围见[导出源码同步](doc/VALIDATION_RECORDS.md#导出源码同步与换机说明2026-11-10)；未重新打包，现有安装导出字节保持不变。
 

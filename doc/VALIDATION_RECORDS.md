@@ -1204,3 +1204,40 @@ Validation: 本次8份Markdown完成单一H1、代码围栏、UTF-8/换行、本
 用户需要在新电脑继续项目，本轮从`7192629`将此前保留的三个导出相关修改纳入源码交付：忽略.scaffold、固定目录/日期命名XPI与按需ZIP、原生探针选择新旧唯一文件名。README补充克隆后的环境准备、重新构建和重新配对边界，交接撤销三个文件仍待提交的当前状态。目标为正常提交并推送到私有origin/main；不包含XPI、日志、原生二进制、凭据、Zotero profile或其他本机状态。版本和依赖不变，未发布安装包。
 
 Validation: 三个源码/配置文件与本机docs-integration-20261110/non-markdown.json中记录的已验证输入逐字节一致，复用[本地插件导出](#本地插件导出2026-11-10)的三套类型检查、build、305/305普通回归和默认导出/XPI核验；本次不记作重跑。重新检查文档链接/结构、PowerShell语法和提交范围，安装XPI摘要保持不变。没有重新打包或执行原生探针，新电脑和干净机器验收仍未运行。
+
+## 与Tracker统一导出命名2026-11-10
+
+按用户要求，当前导出改为 `.scaffold/build/zotero-mcp-server_MMDDHHmm.xpi`，
+与 Tracker 的项目名、连字符和月日时分规则一致。同步打包脚本、安装说明及原生
+探针识别；冻结交付旧文件名仍可被明确指定的探针识别，没有修改产品运行逻辑或版本。
+
+本轮 Node 24.19.0：三套 typecheck、build、305/305 Node 回归、原生助手编译与
+XPI ZIP/manifest 检查通过。初次默认 TEMP 的短路径导致4项路径校验失败；项目内
+TEMP重跑304/305，剩余用例要求源码外目录。改用系统 TEMP 的规范长路径后305/305。
+未放宽校验或修改测试。原生助手首次因子进程模块路径缺失 Get-FileHash 失败；仅本次
+进程使用 Windows PowerShell 标准模块目录后构建成功。没有修改持久环境变量。
+
+安装包：`.scaffold/build/zotero-mcp-server_11101750.xpi`。
+SHA256：`a453635d44c163a8501b52979908f99a3d65501d6365e1c208ec9b938d6324e4`。
+完整内部交付及bridge：`.artifacts/local-delivery-a51748950dc84e149d9c0e68bc7bb1db/`。
+测试日志保留在 `.artifacts/export-test.log`、`export-test-canonical.log` 和
+`export-test-final.log`，导出结果为 `.artifacts/export-result.json`。
+未启动用户Zotero、安装插件、配对、读取凭据或进行原生/真实库验收；未提交或推送。
+
+## 构建环境规范化修复2026-11-10
+
+测试夹具对系统临时父目录调用 realpath，创建/清理复用该路径；运行时规范路径检查
+不变。构建明确选择Windows PowerShell，按PSHOME导入Management/Utility模块，不覆盖
+模块环境。新增Node入口验证.node-version所指定的最低版本及同一major、编译器和工具，
+以当前Node执行typecheck/build，串联原生助手和导出，任何失败均停止后续步骤。
+
+默认TEMP（含Windows短路径）、默认PSModulePath下三套类型检查及306/306测试通过；
+新增真实PowerShell空模块路径回归，不编译助手、不接触凭据。日志为
+`.artifacts/tooling-regression-final.log`。单命令导出在未覆盖环境下通过，日志为
+`.artifacts/tooling-export-final.log`。前次原始路径失败记录保留，不放宽保护逻辑。
+
+新XPI：`.scaffold/build/zotero-mcp-server_11101758.xpi`，SHA256
+`5967584cc04c88889d5fffe062737a516200517ffc307d5b736c02509f2468c3`。
+交付：`.artifacts/local-delivery-51205ca747624d1b98cdbaadd8ba7f9e`，manifest SHA256
+`cfaf478b9ec3e0158cb9a25acbf954f811d81057d37aafb032904305fc5eaedb`。
+未安装到用户Zotero，未配对或进行原生/真实库验收，版本与依赖不变。

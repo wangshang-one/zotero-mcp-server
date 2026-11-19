@@ -1,5 +1,6 @@
 param([Parameter(Mandatory=$true)][string]$NodeExe,[switch]$IncludeZip)
 $ErrorActionPreference='Stop'
+. "$PSScriptRoot\build-environment.ps1"
 $root=Split-Path -Parent $PSScriptRoot
 $result=(& $NodeExe (Join-Path $PSScriptRoot 'package-local.mjs'))|ConvertFrom-Json
 if($LASTEXITCODE -ne 0 -or -not $result.destination){throw 'Local package failed'}
@@ -12,7 +13,7 @@ function Zip-Forward($source,$target){
   $archive=[IO.Compression.ZipFile]::OpenRead($target)
   try{if(@($archive.Entries|Where-Object{$_.FullName.Contains('\') -or $_.FullName.Contains('..')}).Count){throw 'Invalid ZIP paths'}}finally{$archive.Dispose()}
 }
-$xpiName='zotero_mcp_server_'+(Get-Date -Format 'yyyyMMddHHmm')+'.xpi'
+$xpiName='zotero-mcp-server_'+(Get-Date -Format 'MMddHHmm')+'.xpi'
 $xpi=Join-Path $result.destination $xpiName
 Zip-Forward (Join-Path $result.destination 'addon') $xpi
 $archive=$null

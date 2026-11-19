@@ -5,7 +5,7 @@
 ## 安装
 
 1. 仅安装或更新Zotero端插件时使用XPI即可。首次连接AI客户端还需要外部MCP桥接程序：将本地交付目录（包含`bridge`）长期保留；若收到可选完整ZIP，则先解压到独立目录。运行时不下载依赖、不编译凭据助手，不需要全局 npm 安装。
-2. 在 Zotero 插件管理器使用“从文件安装”选择`.scaffold/build/`中的 `zotero_mcp_server_yyyyMMddHHmm.xpi`（本地年月日时分，24小时制补零）。若收到完整离线包则选择解压目录中的同名XPI。插件 ID 为 `zotero-mcp-server@wangshang-one`，不会替代 Citation Tracker。需要 Tracker 来源时，另外安装本地 Citation Tracker XPI。旧交付中的`zotero-mcp-server-local.xpi`仍是同一插件。
+2. 在 Zotero 插件管理器使用“从文件安装”选择`.scaffold/build/`中的 `zotero-mcp-server_MMDDHHmm.xpi`（本地月日时分，24小时制补零）。若收到完整离线包则选择解压目录中的同名XPI。插件 ID 为 `zotero-mcp-server@wangshang-one`，不会替代 Citation Tracker。需要 Tracker 来源时，另外安装本地 Citation Tracker XPI。旧交付中的`zotero-mcp-server-local.xpi`仍是同一插件。
 3. 打开 Zotero MCP Server 设置。服务及来源初始关闭；启用服务，选择各来源的访问级别。Library 默认仅个人库、无笔记或附件正文；群组及内容须明确选择。首次连接建议只读。
 4. 设置页显示实例 UUID 与固定回环地址。默认端口 23129；开启前探测已有监听，不发送应用数据或凭据，冲突不自动换端口。Windows Gecko允许地址复用，探测与绑定之间不构成原子OS租约；不要同时启动两个使用同端口的profile。通过 Zotero 高级配置编辑器将 `extensions.zotero-mcp-server-wangshang-one.port` 设为未占用的 1024–65535 整数并重新加载插件；客户端需使用新端口和新连接 profile。
 

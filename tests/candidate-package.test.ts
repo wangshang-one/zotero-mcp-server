@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, unlink } from 'node:fs/promises';
+import { realpath, mkdtemp, mkdir, writeFile, readFile, rm, unlink } from 'node:fs/promises';
 import { join, dirname, basename, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -10,7 +10,8 @@ import { prepareEditorWorkspace } from './vscode-workspace.js';
 
 const hash = (value: Uint8Array) => createHash('sha256').update(value).digest('hex');
 async function fixture(action: (root: string, output: string) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'zmp-package-')), root = join(directory, 'source');
+  const parent = await realpath(tmpdir());
+  const directory = await mkdtemp(join(parent, 'zmp-package-')), root = join(directory, 'source');
   const put = async (name: string, value: string | Buffer) => { await mkdir(dirname(join(root, name)), { recursive: true }); await writeFile(join(root, name), value); };
   try {
     const dependencies = { '@modelcontextprotocol/server': '2.4.0', zod: '4.2.0' };
@@ -38,7 +39,7 @@ async function fixture(action: (root: string, output: string) => Promise<void>) 
     await put('dist/tests/private.js', 'must never enter candidate'); await put('dist/src/unreachable.js', 'must never enter candidate');
     await action(root, directory);
   } finally {
-    assert.equal(dirname(resolve(directory)), resolve(tmpdir())); assert.match(basename(directory), /^zmp-package-/);
+    assert.equal(dirname(resolve(directory)), parent); assert.match(basename(directory), /^zmp-package-/);
     await rm(directory, { recursive: true, force: true });
   }
 }

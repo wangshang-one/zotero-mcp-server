@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, unlink, readdir } from 'node:fs/promises';
+import { realpath, mkdtemp, mkdir, writeFile, readFile, rm, symlink, unlink, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, resolve } from 'node:path';
 import { randomUUID } from 'node:crypto';
@@ -11,11 +11,12 @@ import { profileWorkspace, validateConnection } from '../src/profile-workspace.j
 import { prepareEditorWorkspace } from './vscode-workspace.js';
 
 async function fixture(action: (directory: string, root: SyntheticStateRoot) => Promise<void>) {
-  const directory = await mkdtemp(join(tmpdir(), 'zmp-state-')), stateId = randomUUID().replace(/-/g, ''), root = join(directory, 'state-' + stateId);
+  const parent = await realpath(tmpdir());
+  const directory = await mkdtemp(join(parent, 'zmp-state-')), stateId = randomUUID().replace(/-/g, ''), root = join(directory, 'state-' + stateId);
   await mkdir(root); await writeFile(join(root, 'synthetic-state.json'), JSON.stringify({ schemaVersion: 1, syntheticOnly: true, stateId }));
   try { await action(directory, await readSyntheticStateRoot(root)); }
   finally {
-    assert.equal(dirname(resolve(directory)), resolve(tmpdir())); assert.match(basename(directory), /^zmp-state-/);
+    assert.equal(dirname(resolve(directory)), parent); assert.match(basename(directory), /^zmp-state-/);
     await rm(directory, { recursive: true, force: true });
   }
 }
