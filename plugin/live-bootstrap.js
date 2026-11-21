@@ -149,6 +149,7 @@ function createRun(rootURI, previous) {
     const runtime = {
       now: Date.now,
       createId: id,
+      sha256: hash,
       schedule(callback, ms) {
         const timer = component('@mozilla.org/timer;1', 'nsITimer');
         timer.initWithCallback(callback, ms, 0);

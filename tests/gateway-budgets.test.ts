@@ -1,11 +1,11 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { Gateway, type GatewayLimits } from '../shared/gateway-core.sys.mjs';
 import { NativeLibraryReader } from '../shared/library-read-native.sys.mjs';
-import { libraryBinding } from '../shared/library-read-contract.sys.mjs';
+import { libraryBinding, NOTEBOOK_DIRECTORY_MAX_IDS } from '../shared/library-read-contract.sys.mjs';
 import { trackerReadBinding, type TrackerReadAPI } from '../shared/tracker-read-contract.sys.mjs';
-import { libraryFixture } from './library-fixture.js';
+import { libraryFixture, runtime } from './library-fixture.js';
 
 const signal = () => new AbortController().signal;
 const code = (expected: string) => (error: unknown) =>
@@ -26,14 +26,7 @@ function budgetFixture(limits: GatewayLimits) {
   const source = new NativeLibraryReader(generated.z, generated.io),
     instanceId = randomUUID();
   const gateway = new Gateway(
-    {
-      now: () => now,
-      createId: randomUUID,
-      schedule(callback, ms) {
-        const timer = setTimeout(callback, ms);
-        return () => clearTimeout(timer);
-      },
-    },
+    { ...runtime, now: () => now },
     { timeoutMs: 5000, ...limits },
     () => instanceId,
   );
@@ -197,6 +190,71 @@ test('cursors expire after five minutes and expired cursors free their pool slot
     await assert.rejects(f.tracker('one', cursors[0]), code('CURSOR_EXPIRED'));
   } finally {
     f.close();
+  }
+});
+
+test('the shared 32-cursor client cap frees the first slot when the oldest cursor expires', async (t) => {
+  const f = budgetFixture({});
+  t.after(() => f.close());
+  const oldest = (await f.library('one')).nextCursor;
+  assert.ok(oldest);
+  f.advance(1);
+  const newer = (await f.tracker('one')).nextCursor;
+  assert.ok(newer);
+  for (let i = 0; i < 30; i++) assert.ok((await f.tracker('one')).nextCursor);
+  await assert.rejects(f.library('one'), code('CURSOR_LIMIT'));
+
+  f.advance(299_999);
+  await assert.rejects(f.library('one', oldest), code('CURSOR_EXPIRED'));
+  assert.ok((await f.tracker('one', newer)).nextCursor);
+  await assert.rejects(f.library('one'), code('CURSOR_LIMIT'));
+});
+
+test('Library queue cursors store a fixed-size digest and reject changed selections', async (t) => {
+  const instanceId = randomUUID();
+  const gateway = new Gateway(runtime, {}, () => instanceId);
+  t.after(() => gateway.close());
+  const read = gateway.libraryRead;
+  const identity = { libraryID: 1, type: 'user', groupID: null } as const;
+  const scope = { libraries: [1], notes: true, text: false };
+  read.register({
+    identity: () => identity,
+    revision: () => 1,
+    async read(query) {
+      assert.equal(query.kind, 'notebook-queue');
+      const items = query.items!;
+      const end = query.offset + query.limit;
+      return {
+        state: 'page',
+        rows: items.slice(query.offset, end).map((item) => ({ type: 'notebook-queue', item })),
+        hasMore: end < items.length,
+        total: items.length,
+      };
+    },
+    close() {},
+  });
+  read.setPolicy(true, scope);
+  read.grant('one', libraryBinding(scope, [identity]));
+
+  for (const count of [2, NOTEBOOK_DIRECTORY_MAX_IDS]) {
+    const items = Array.from({ length: count }, (_, i) => row(i).item);
+    const query = { kind: 'notebook-queue', limit: 1, items } as const;
+    const { nextCursor: cursor } = await read.query('one', query, signal());
+    assert.ok(cursor);
+    const stored = read['cursors'].get(cursor);
+    assert.ok(stored);
+    assert.equal(stored.queryDigest, createHash('sha256').update(JSON.stringify(query)).digest('hex'));
+    assert.equal(stored.queryDigest.length, 64);
+    assert.ok(!Object.hasOwn(stored, 'query'));
+
+    const changed = [{ libraryID: 1, key: 'AAAAAAAA' }, ...items.slice(1)];
+    await assert.rejects(
+      read.query('one', { ...query, items: changed, cursor }, signal()),
+      code('CURSOR_EXPIRED'),
+    );
+    const next = await read.query('one', { ...query, cursor }, signal());
+    assert.equal(next.data.state, 'page');
+    assert.deepEqual(next.data.rows, [{ type: 'notebook-queue', item: items[1] }]);
   }
 });
 

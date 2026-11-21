@@ -27,7 +27,7 @@ import {
   notebookHTML,
   result,
 } from './notebook-fixture.js';
-import { noteEtag } from '../shared/library-read-contract.sys.mjs';
+import { NOTEBOOK_DIRECTORY_MAX_IDS, noteEtag } from '../shared/library-read-contract.sys.mjs';
 import { NativeNotebook } from '../shared/notebook-native.sys.mjs';
 import { registerNotebookUI } from '../shared/notebook-ui.sys.mjs';
 
@@ -154,6 +154,34 @@ test('notebook codec refuses malformed tables and ambiguous headings or identifi
     notebookHTML().replace('<h2>Key Parameters</h2>', '<p>AI Notebook · v1</p><h2>Key Parameters</h2>'),
   ])
     assert.deepEqual(parseNotebook(invalid).issues, [{ code: 'invalid-sections' }]);
+});
+
+test('notebook free text round-trips across scripts and preserves My notes on write', () => {
+  const text = '输出功率・測定結果・μέτρηση・échelle・µm² × Ø';
+  const { definitions, issues } = parseDictionary(
+    dictionaryHTML
+      .replace('<td>comment</td>', '<td>備考</td>')
+      .replace('<td>Context</td>', `<td>${text}</td>`),
+  );
+  assert.deepEqual(issues, []);
+  assert.equal(definitions.find(({ name }) => name === '備考')?.description, text);
+
+  const original = parseNotebook(notebookHTML(undefined, `<p>${text}</p>`)).note!;
+  const row = result('測定α');
+  const draft = {
+    results: metricResultsInput([
+      { ...row, fields: { ...row.fields, quote: text, Basis: text, 備考: text } },
+    ]),
+    sections: notebookBulletsInput({ innovations: [text] }),
+  };
+  const plan = planNotebook(draft, definitions, original);
+  assert.deepEqual(plan.issues, []);
+  const { note } = parseNotebook(plan.html!);
+  const read = readMetricResults(note!.table!, definitions);
+  assert.deepEqual(read.issues, []);
+  assert.deepEqual(read.results[0]?.fields, draft.results[0]!.fields);
+  assert.deepEqual(note?.sections.innovations.bullets, [text]);
+  assert.equal(note?.myNotes, `<h2>My notes</h2><p>${text}</p>`);
 });
 
 test('only the first visible line identifies a notebook', () => {
@@ -524,9 +552,10 @@ test('notebook reads filter recursive collections once per paper and queue only 
   };
   configure(1, false, [1, 2, 9, 10], [2, 3, 4]);
   configure(2, 1, [1, 3, 5], []);
-  configure(3, 1, [4, 6], []);
+  configure(3, 1, [6], [6]);
   configure(4, 1, [7], [5], true);
   configure(5, 4, [7], []);
+  configure(6, 3, [4], []);
   const collection = { libraryID: 1, key: 'COLL0001' };
   const save = () => assert.fail('a notebook read cannot write');
   for (const id of [1, 2, 3, 4, 5, 6, 8])
@@ -606,6 +635,38 @@ test('notebook reads filter recursive collections once per paper and queue only 
   const queued = await query(queue);
   assert.equal(queued.data.state, 'page');
   assert.deepEqual(queued.data.rows, [{ type: 'notebook-queue', item: item(4) }]);
+  const explicitItems = [item(7), item(4), item(4), item(3), item(5), item(9), item(10), item(11)];
+  const explicit = await query({ kind: 'notebook-queue', items: explicitItems, limit: 50 });
+  assert.deepEqual(explicit.data, {
+    state: 'page',
+    rows: [4, 7].map((id) => ({ type: 'notebook-queue', item: item(id) })),
+    hasMore: false,
+    total: 2,
+  });
+  const combined = { ...queue, items: [item(7), item(4), item(7)], limit: 1 };
+  const firstQueued = await query(combined);
+  assert.deepEqual(firstQueued.data, {
+    state: 'page',
+    rows: [{ type: 'notebook-queue', item: item(4) }],
+    hasMore: true,
+    total: 2,
+  });
+  assert.ok(firstQueued.nextCursor);
+  const lastQueued = await query({ ...combined, items: [item(7), item(4)], cursor: firstQueued.nextCursor });
+  assert.deepEqual(lastQueued.data, {
+    state: 'page',
+    rows: [{ type: 'notebook-queue', item: item(7) }],
+    hasMore: false,
+    total: 2,
+  });
+  await assert.rejects(query({ ...combined, items: [item(7)], cursor: firstQueued.nextCursor }), {
+    code: 'CURSOR_EXPIRED',
+  });
+  await assert.rejects(query({ ...combined, items: [item(7), item(8)] }), { code: 'FORBIDDEN' });
+  await assert.rejects(query({ kind: 'notebook-queue', limit: 50 }), { code: 'INVALID_INPUT' });
+  await assert.rejects(query({ ...queue, items: Array(NOTEBOOK_DIRECTORY_MAX_IDS + 1).fill(item(4)) }), {
+    code: 'INVALID_INPUT',
+  });
   marker.getNote = () => notebookHTML('<p><br></p>', '<p>Keep these notes</p>');
   f.notify('modify', 'item', [marker.id]);
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -624,7 +685,7 @@ test('notebook reads filter recursive collections once per paper and queue only 
     afterTrash.data.rows.map((row) => 'item' in row && row.item),
     [item(3), item(4)],
   );
-  f.collections.get(3).getChildItems = () => [6];
+  f.collections.get(6).getChildItems = () => [];
   f.notify('remove', 'collection-item');
   const afterMembership = await query(queue);
   assert.equal(afterMembership.data.state, 'page');

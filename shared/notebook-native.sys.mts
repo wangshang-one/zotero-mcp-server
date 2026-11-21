@@ -2,6 +2,7 @@ import { BridgeError } from './gateway-error.sys.mjs';
 import {
   libraryRowKey,
   matchesNotebookFilter,
+  NOTEBOOK_DIRECTORY_MAX_IDS as MAX_IDS,
   noteEtag,
   type LibraryItem,
   type LibraryResult,
@@ -66,7 +67,6 @@ export type NotebookDictionaryGuard = {
   etag: string;
   definitions: Dictionary['definitions'];
 };
-const MAX_IDS = 10000;
 const READ_CHUNK = 32;
 const METADATA_CHUNK = 256;
 const FILE_DELAY = 3000;
@@ -749,20 +749,20 @@ export class NativeNotebook {
 
   private async collectionItems(target: LibraryItem, check: Check) {
     const manager = this.zotero.Collections;
+    const ids = new Set<number>();
     const root = await manager.getByLibraryAndKeyAsync(target.libraryID, target.key);
     check();
     const ancestors = new Set<number>();
     let current = root;
     for (;;) {
       if (!current || current.deleted || current.libraryID !== target.libraryID || ancestors.has(current.id))
-        return [];
+        return ids;
       if (!current.parentID) break;
       if (ancestors.size >= 256) throw new BridgeError('RESULT_TOO_LARGE');
       ancestors.add(current.id);
       current = await manager.getAsync(current.parentID);
       check();
     }
-    const ids = new Set<number>();
     const queue = [root];
     const visited = new Set([root.id]);
     for (const collection of queue) {
@@ -783,7 +783,7 @@ export class NativeNotebook {
         queue.push(child);
       }
     }
-    return [...ids];
+    return ids;
   }
 
   private async notebookRow(
@@ -840,14 +840,32 @@ export class NativeNotebook {
     scope: LibraryScope,
     check: Check,
   ) {
-    const libraries = query.collection ? [query.collection.libraryID] : scope.libraries;
+    const libraries = new Set(query.collection ? [query.collection.libraryID] : []);
+    if (query.kind === 'notebook-queue') {
+      for (const item of query.items ?? []) libraries.add(item.libraryID);
+    } else if (!query.collection) {
+      for (const id of scope.libraries) libraries.add(id);
+    }
+    if ([...libraries].some((id) => !scope.libraries.includes(id))) throw new BridgeError('FORBIDDEN');
     for (const libraryID of libraries) {
       await this.ensureLibrary(libraryID);
       check();
     }
     const ids = query.collection
       ? await this.collectionItems(query.collection, check)
-      : [...this.byParent.keys()];
+      : new Set(query.kind === 'notebook-list' ? this.byParent.keys() : []);
+    if (query.kind === 'notebook-queue') {
+      for (const [index, { libraryID, key }] of (query.items ?? []).entries()) {
+        if (index % READ_CHUNK === 0) {
+          await this.yieldRead();
+          check();
+        }
+        const item = await this.zotero.Items.getByLibraryAndKeyAsync(libraryID, key);
+        check();
+        if (item?.libraryID === libraryID && item.key === key) ids.add(item.id);
+        if (ids.size > MAX_IDS) throw new BridgeError('RESULT_TOO_LARGE');
+      }
+    }
     const reports = new Map<number, Promise<Dictionary>>();
     const report = (libraryID: number) => {
       const existing = reports.get(libraryID);
@@ -859,19 +877,15 @@ export class NativeNotebook {
     const hasResultFilters =
       query.kind === 'notebook-list' && !!(query.sourceType || query.category || query.fieldPresent);
     const candidates: { parent: any; indexed?: IndexedNote; content?: NotebookContent }[] = [];
-    for (const [index, id] of ids.entries()) {
-      if (index % 32 === 0) {
+    let index = 0;
+    for (const id of ids) {
+      if (index++ % READ_CHUNK === 0) {
         await this.yieldRead();
         check();
       }
       const parent = await this.zotero.Items.getAsync(id);
       check();
-      if (
-        !parent?.isRegularItem() ||
-        parent.deleted ||
-        parent.parentID ||
-        !libraries.includes(parent.libraryID)
-      )
+      if (!parent?.isRegularItem() || parent.deleted || parent.parentID || !libraries.has(parent.libraryID))
         continue;
       const entries = this.indexed(id).filter(
         ({ row }) => row[0] === parent.libraryID && row[4] === parent.key,

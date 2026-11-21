@@ -22,3 +22,4 @@
 - 2026-11-21: Fixed native AI Notebook review refresh and preserved indexed status on failure, added alert and debug details, and removed duplicate Fluent IDs.
 - 2026-11-21: Decision 23 gives each AI Notebook one review status, resets it after AI content changes, migrates legacy statuses on write and rebuilds the review index.
 - 2026-11-21: Decision 24 adds unit-aware AI Notebook number cells, base-unit read values and a paste-ready dictionary generator.
+- 2026-11-21: Decision 25 defaults AI Notebook writing to English while accepting any language in free text, and limits extraction to user-selected collection trees or papers, deduplicated and with no timed marker rechecks.

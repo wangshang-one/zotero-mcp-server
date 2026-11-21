@@ -3,9 +3,11 @@ import { NativeLibraryReader } from '../shared/library-read-native.sys.mjs';
 import { Gateway, type GatewayLimits } from '../shared/gateway-core.sys.mjs';
 import { createLibraryReadHost } from '../shared/library-read-host.sys.mjs';
 import { libraryBinding, type LibraryScope } from '../shared/library-read-contract.sys.mjs';
+const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 export const runtime = {
   now: Date.now,
   createId: randomUUID,
+  sha256,
   schedule(callback: () => void, ms: number) {
     const timer = setTimeout(callback, ms);
     return () => clearTimeout(timer);
@@ -16,7 +18,7 @@ export const pairingRuntime = {
   id: randomUUID,
   secret: () => randomBytes(32).toString('hex'),
   code: () => '123456',
-  hash: (value: string) => createHash('sha256').update(value).digest('hex'),
+  hash: sha256,
   equal: (a: string, b: string) => a === b,
 };
 export function memoryStore(initial?: unknown) {

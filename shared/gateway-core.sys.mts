@@ -6,6 +6,7 @@ export { BridgeError } from './gateway-error.sys.mjs';
 export type GatewayRuntime = {
   now(): number;
   createId(): string;
+  sha256(text: string): string;
   schedule(callback: () => void, milliseconds: number): () => void;
 };
 export type GatewayLimits = {

@@ -20,7 +20,7 @@ type Grant = { binding: LibraryBinding };
 type Cursor = {
   client: string;
   grant: Grant;
-  query: string;
+  queryDigest: string;
   scope: string;
   revision: number;
   policy: object;
@@ -129,7 +129,7 @@ export class LibraryReadGateway {
     this.api?.close();
     this.api = undefined;
   }
-  private access(client: string, query: LibraryQuery) {
+  private access(client: string, query: LibraryQuery, queueLibraries: readonly number[] = []) {
     if (this.closed) throw new BridgeError('PROVIDER_UNAVAILABLE');
     const grant = this.grants.get(client);
     if (!grant || !this.enabled) throw new BridgeError('FORBIDDEN');
@@ -150,7 +150,10 @@ export class LibraryReadGateway {
             ? query.collection?.libraryID
             : undefined;
     // Out-of-scope identity and nonexistent identity have the same remote result.
-    if (libraryID !== undefined && !scope.libraries.includes(libraryID))
+    if (
+      (libraryID !== undefined && !scope.libraries.includes(libraryID)) ||
+      queueLibraries.some((id) => !scope.libraries.includes(id))
+    )
       return { unavailable: true as const };
     if (
       (query.kind === 'children' && query.content !== 'attachments' && !scope.notes) ||
@@ -176,7 +179,9 @@ export class LibraryReadGateway {
   }
   async query(client: string, input: LibraryQuery, signal: AbortSignal): Promise<LibraryEnvelope> {
     const query = validateLibraryQuery(input),
-      access = this.access(client, query);
+      queueLibraries =
+        query.kind === 'notebook-queue' ? [...new Set(query.items?.map(({ libraryID }) => libraryID))] : [],
+      access = this.access(client, query, queueLibraries);
     if (access.unavailable) {
       if (signal.aborted) throw new BridgeError('CANCELLED');
       if ('item' in query)
@@ -197,7 +202,7 @@ export class LibraryReadGateway {
       revision = api.revision();
     if (!Number.isSafeInteger(revision) || revision < 0) throw new BridgeError('PROVIDER_FAILED');
     const { cursor: cursorID, ...base } = query as LibraryQuery & { cursor?: string },
-      key = JSON.stringify(base);
+      queryDigest = this.host.runtime.sha256(JSON.stringify(base));
     this.host.expire();
     let offset = 0,
       after: string | undefined;
@@ -208,7 +213,7 @@ export class LibraryReadGateway {
         cursor.client !== client ||
         cursor.api !== api ||
         cursor.grant !== grant ||
-        cursor.query !== key ||
+        cursor.queryDigest !== queryDigest ||
         cursor.scope !== scopeKey ||
         cursor.revision !== revision ||
         cursor.policy !== policy
@@ -218,7 +223,7 @@ export class LibraryReadGateway {
       after = cursor.after;
     }
     const check = () => {
-      const current = this.access(client, query);
+      const current = this.access(client, query, queueLibraries);
       if (
         current.unavailable ||
         current.api !== api ||
@@ -286,11 +291,16 @@ export class LibraryReadGateway {
     if ('hasMore' in data && data.hasMore) {
       next = this.host.runtime.createId();
       const id = next;
-      this.host.reserve(client, id, this.host.runtime.now() + 300000, () => this.cursors.delete(id));
+      this.host.reserve(
+        client,
+        id,
+        this.host.runtime.now() + 300000,
+        this.cursors.delete.bind(this.cursors, id),
+      );
       this.cursors.set(id, {
         client,
         grant,
-        query: key,
+        queryDigest,
         scope: scopeKey,
         revision,
         policy,

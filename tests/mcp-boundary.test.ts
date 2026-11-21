@@ -395,6 +395,12 @@ test('notebook read tools map strict model arguments and project typed responses
     revision: 1,
     coverage: { basis: 'authorized-local-library', network: false },
   };
+  const queuePage = {
+    state: 'page',
+    total: 1,
+    hasMore: false,
+    rows: [{ type: 'notebook-queue', item: parent }],
+  };
   const outputs = [
     {
       state: 'notebook-dictionary',
@@ -421,12 +427,9 @@ test('notebook read tools map strict model arguments and project typed responses
         },
       ],
     },
-    {
-      state: 'page',
-      total: 1,
-      hasMore: false,
-      rows: [{ type: 'notebook-queue', item: parent }],
-    },
+    queuePage,
+    queuePage,
+    queuePage,
     { state: 'notebook-validation', issues: [], results: [powerResult] },
     { state: 'notebook-validation', issues: [], results: [powerResult] },
     { state: 'notebook-validation', issues: [{ code: 'unknown-field', leaked: 'private' }] },
@@ -435,6 +438,7 @@ test('notebook read tools map strict model arguments and project typed responses
       issues: [],
       results: [{ ...powerResult, numberCells: { power: { text: '12500mW', baseValue: 12500 } } }],
     },
+    queuePage,
   ];
   const server = createLibraryReadServer({
     async read(query) {
@@ -452,6 +456,8 @@ test('notebook read tools map strict model arguments and project typed responses
         ['notebook_dictionary', { libraryID: 1 }],
         ['notebook_list', { category: 'performance', collection: parent }],
         ['notebook_queue', { collection: parent }],
+        ['notebook_queue', { items: [parent] }],
+        ['notebook_queue', { collection: parent, items: [parent, parent] }],
         ['notebook_validate', { note }],
         ['notebook_validate', { libraryID: 1, results: [result()], sections: {} }],
       ] as const
@@ -463,10 +469,15 @@ test('notebook read tools map strict model arguments and project typed responses
       const badOutput = await client.callTool({ name: 'notebook_validate', arguments: { note } });
       assert.deepEqual(badOutput.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
     }
+    const unselected = await client.callTool({ name: 'notebook_queue', arguments: { items: [note] } });
+    assert.deepEqual(unselected.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
     for (const [name, args] of [
       ['notebook_dictionary', { libraryID: 1, libraries: [1] }],
       ['notebook_list', { category: 'performance', collection: 'ABCDEFGH' }],
       ['notebook_list', { category: '', limit: 51 }],
+      ['notebook_queue', {}],
+      ['notebook_queue', { items: [] }],
+      ['notebook_queue', { items: [parent.key] }],
       ['notebook_validate', { note, libraryID: 1, results: [result()], sections: {} }],
       ['notebook_validate', { libraryID: 1, results: [powerResult], sections: {} }],
       ['notebook_validate', { libraryID: 1, html: '<table></table>' }],
@@ -479,10 +490,13 @@ test('notebook read tools map strict model arguments and project typed responses
       { kind: 'notebook-dictionary', libraryID: 1 },
       { kind: 'notebook-list', category: 'performance', collection: parent, limit: 50 },
       { kind: 'notebook-queue', collection: parent, limit: 50 },
+      { kind: 'notebook-queue', items: [parent], limit: 50 },
+      { kind: 'notebook-queue', collection: parent, items: [parent, parent], limit: 50 },
       { kind: 'notebook-validate', item: note },
       { kind: 'notebook-validate', libraryID: 1, results: [result()], sections: {} },
       { kind: 'notebook-validate', item: note },
       { kind: 'notebook-validate', item: note },
+      { kind: 'notebook-queue', items: [note], limit: 50 },
     ]);
   } finally {
     await client.close();

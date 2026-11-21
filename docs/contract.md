@@ -63,7 +63,7 @@ The bridge registers the four operation tools when `client.status` reports an en
 | `notebook_dictionary` | `notebook-dictionary` | `libraryID` |
 | `notebook_list` | `notebook-list` | Optional `collection` (identity), `status`, `sourceType`, `category`, `fieldPresent`, `marker`, `cursor`, `limit` (default 50) |
 | `notebook_validate` | `notebook-validate` | Either `note` (wire query field `item`) or `libraryID`, `results`, `sections`, optional `append` and `marker` |
-| `notebook_queue` | `notebook-queue` | `collection` (identity), optional `cursor`, `limit` (default 50) |
+| `notebook_queue` | `notebook-queue` | `collection` (identity), `items` (1 to 10000 item identities), or both. Optional `cursor`, `limit` (default 50) |
 | `tracker_records` | `records` | `limit`, optional `cursor` |
 | `tracker_details` | `detail` | `item` |
 | `tracker_relations` | `relations` | `item`, `direction` = citations or references, `limit`, optional `cursor` |
@@ -94,13 +94,19 @@ The Key Parameters table starts with `Field` and one column per unique result ID
 
 Each AI text section may contain bullet lists. Breakthroughs record the kind (`claim`, `record` or `award`), authors' claim, quote and location. A record requires an ISO calendar date at the reported precision (`YYYY`, `YYYY-MM` or `YYYY-MM-DD`). An award requires an external HTTP or HTTPS source. The server checks evidence format. Extra paragraphs and nested lists stay in the note and are excluded from AI bullets. Appends insert bullets at the end of the AI list. My notes belongs to the user.
 
+AI writers use English by default. Free text accepts any language in text cells, bullets, Basis, quotes, My notes, and dictionary descriptions and text values. Fixed section titles, dictionary enum choices, and status words and aliases use their defined forms.
+
 Number cells accept decimal and e-notation. A bare number uses the dictionary unit. The cell can include that exact suffix, with an optional space before it. For `s`, `J`, `W`, `Hz` and `m`, the suffix can include one case-sensitive prefix from `f`, `p`, `n`, `µ` (also `μ` or `u`), `m`, `k`, `M` or `G`. For example, `5 mW` reads as `0.005` W and `5 MW` reads as `5000000` W. Other units, including `%`, `at.%` and `dB/m`, accept their exact suffix. A dimensionless field uses a bare number. Invalid number cells report `invalid-value` with the field and result. The note retains the written text, and its row label uses the dictionary unit.
 
 `notebook_list` returns `{ type: 'notebook', item, note, etag, marker, status, sections, results, issues }` rows sorted by library and paper key. A collection includes active subcollections and each paper appears once. A sibling conflict returns one issue row with a null note and etag. The `status` filter matches the whole notebook, including notes with a marker. Result filters combine on a single result and return only matching results. Field presence includes zero. The `sourceType` filter uses `abstract`, displayed as `abstract only`. Sections return `{ bullets }` for `innovations`, `breakthroughs` and `limitations`. The dictionary supplies result types. Invalid unreviewed fields report issues. Reviewed historical values outside the current definitions retain their text. With an unusable dictionary, structurally valid results carry text or null and report an issue.
 
 Each result retains `id` and `fields`. Valid number cells appear as numbers in `fields` and also appear in the optional `numberCells` map, keyed by field name. Each entry is `{ text: string, baseValue: number }`. The `text` is the written cell text. The `baseValue` is the same number as in `fields`, in the dictionary unit.
 
-`notebook_validate` returns `{ state: 'notebook-validation', issues, results? }` or `not-found` for an unavailable note. It includes results from a readable table or a valid draft with a table. Issues have a code and optional field and result labels. `notebook_queue` returns `{ type: 'notebook-queue', item }` for papers without an active AI Notebook in the selected collection tree. Removing a marker leaves the note discoverable by `notebook_list` for reuse with its etag.
+`notebook_validate` returns `{ state: 'notebook-validation', issues, results? }` or `not-found` for an unavailable note. It includes results from a readable table or a valid draft with a table. Issues have a code and optional field and result labels.
+
+`notebook_queue` returns `{ type: 'notebook-queue', item }` for top-level papers without an active AI Notebook in the selected collection tree, the explicit `items` list, or both. Collection traversal includes all active subcollections recursively. Repeated papers count once, including in `total`, and rows are ordered by library and paper key. Clients handling several selected collections page each tree and merge by item identity. A selection that references a library outside the approved scope returns `FORBIDDEN`. Missing, trashed and non-paper items are skipped. The 10000-ID directory limit and the usual page and cursor budgets apply.
+
+Z5b extraction runs on demand from user selections. A paper with `No source available` or `No applicable parameters` becomes eligible for extraction again only when the marker is cleared or a better source supersedes it. Markers have no timed recheck. Use `notebook_list` to get the active note and its etag when following up on a marker, including after clearing it.
 
 The review column loads `notebook-index.json` from the add-on's profile state directory. Its header stores format 2, parsing-rules version 3, profile and library identities, and a UTC `clientDateModified` scan watermark. Each entry records the paper and note IDs and keys, the note's modification timestamp and Zotero version, and one review value (`unreviewed`, `reviewed` or `!` for a parse issue). A rebuild replaces the format 1 file after the scan completes and the new cache saves successfully. The file limit is 4 MiB. Metadata query errors trigger a Zotero Search rebuild. Failed saves retry with exponential backoff up to five minutes.
 
@@ -212,7 +218,7 @@ The schema-2 log is partitioned by client. Each partition holds the write grant,
 | Page size | 1 to 50 rows |
 | Gateway read timeout (product host) | 10 s |
 | In-flight reads: global / per client / per source | 8 / 4 / 4 |
-| Cursor pool: global / per client, lifetime | 128 / 32, 5 min |
+| Cursor pool: global / per client, lifetime | 128 / 32, 5 min. Expired cursors are pruned before admission. A full pool returns `CURSOR_LIMIT`. |
 | Directory per library or parent | 10000 IDs |
 | Index file / PDF file | 1 MiB / 32 MiB |
 | Index chunk or page text | 8192 UTF-16 code units |
@@ -227,6 +233,8 @@ The schema-2 log is partitioned by client. Each partition holds the write grant,
 | Tracker titles / DOIs | 512 / 256 characters |
 
 The whole envelope and cursor count toward the response budget. JSON escaping counts toward the 1 MiB request.
+
+Library cursors retain a 64-character SHA-256 digest of the validated query arguments, excluding the cursor itself. Changing the query expires the cursor.
 
 ## Errors
 

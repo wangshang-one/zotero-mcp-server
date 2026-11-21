@@ -10,7 +10,7 @@
 
 1. **Native acceptance (2026-11-21, test profile).** Editing every status to `reviewed` turns the column from yellow to green. Refresh cleared the dots because the rebuild used `performance.now()` in a Zotero system module. The rebuild now uses `Date.now()` and a failed refresh preserves the index. This fix also adds clearer failure alerts and removes the duplicate Fluent IDs. It is committed after Codex checks (export + verify ok, `zotero-mcp-server_11212047.xpi`), an independent Claude review with no high or medium findings, and Claude's `npm test` outside the sandbox (318/318). The startup scan used the same rebuild, which is why the dots stayed blank after a restart. Next, the user installs `zotero-mcp-server_11212136.xpi` (step 2, which replaced the earlier xpi) in the test profile and rechecks **Refresh review state**, then check **Mark all reviewed**, restart, upgrade, and `clientDateModified` for notes synced while the add-on was disabled. Daily-library checks require the user's permission and presence.
 2. **Single review status (decision 23).** Committed on 2026-11-21. It adds one overall `Status:` line, legacy migration on write, an automatic reset after AI content changes, and a format-2 index rebuild. Reviewed parts stay protected after a reset through the profile-local `notebook-protection.json`, which has a confirmation-gated **Reset review protection** in settings. Three Claude review rounds left no high or medium findings. Outside the sandbox Claude ran `format:check`, `typecheck` and `npm test` (332/332), plus `export:local` (`zotero-mcp-server_11212136.xpi`, which contains `notebook-protection.sys.mjs`). The full check found the new module missing from `nativeEntries` in `scripts/package-local.mjs`, and Claude fixed that. Next is native acceptance with this xpi, which also carries the step 1 fix. Check the single status line and column, the reset after an AI write, protected parts being refused, Mark all reviewed on several items with undo, legacy notes, the index upgrade after a restart, and Reset review protection.
-3. **Z5b details.** Discuss extraction scope and other details with the user.
+3. **Z5b extraction (decision 25).** Scope is on demand from user-selected collection trees or individual papers, counting each paper once. Markers have no timed recheck. Laser Craft's L2 job still needs to implement extraction.
 4. **AI Notebook dictionary (decision 24).** Unit-aware number cells and the paste-ready dictionary note are implemented, pending Claude's review. Run `npm.cmd run dictionary:html` to generate `.artifacts/ai-notebook-dictionary.html` from [notebook-dictionary.md](notebook-dictionary.md) for the test profile.
 
 Use Node 24.19 per process as described in AGENTS.md.
@@ -52,3 +52,16 @@ Use Node 24.19 per process as described in AGENTS.md.
 - A failed prune is swallowed without a log. The stale entry is harmless because reads filter by present parts. Log it.
 - Identical duplicate bullets share one fingerprint, so deleting one copy keeps the other protected. This errs on the safe side.
 - Codex fix rounds ran focused tests only, and the packaging test caught the missing `nativeEntries` entry only in Claude's full run. Briefs that add a `shared/` module loaded from `plugin/` should name `tests/workspace-boundaries.test.ts`.
+
+### Decision 24 follow-ups (low)
+
+- `src/notebook-schema.ts` (around lines 28–31) accepts `numberCells: {}`, which the codec rejects. Add a non-empty refinement.
+- In the reviewed branch of `readMetricResults` (around lines 705–712 of `shared/notebook-codec.sys.mts`), drop invalid number cells from `fields` as the pending branch does. The reviewed branch currently leaves the raw string.
+- Writes preserve the raw text of number cells, so new rows for `1e-3` and `1.50` differ byte for byte from earlier writes. This is intended. Add a note to the CHANGELOG.
+
+### Decision 25 follow-ups (low)
+
+- The `collection` or `items` refinement in `src/library-read-mcp.ts` is absent from the advertised JSON schema. Use a union of two strict objects or state the requirement in the tool description.
+- `projectLibraryResult` in `shared/library-read-contract.sys.mts` accepts any row from the selected collection's library. The native reader restricts collection results to the selected tree. Require result rows to belong to the explicit items or the collection tree in the validator too.
+- `shared/notebook-native.sys.mts` looks up explicit items individually, up to 10000 per page request. Batch these lookups.
+- Reordering `items` changes the cursor key. The stricter match is safe, and order-independent matching would allow reordered requests.

@@ -5,6 +5,7 @@ import { isMetadataField, metadataNamePattern } from '../shared/item-metadata.sy
 import {
   metadataFields,
   libraryRowKey,
+  NOTEBOOK_DIRECTORY_MAX_IDS,
   projectLibraryResult,
   validateLibraryQuery,
   type LibraryQuery,
@@ -327,7 +328,8 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
   server.registerTool(
     'notebook_validate',
     {
-      description: 'Check an existing AI Notebook or a structured draft against the library dictionary.',
+      description:
+        'Check an existing AI Notebook or a structured draft against the library dictionary. Write AI Notebook text in English by default. Free text accepts any language.',
       inputSchema: z.union([
         z.strictObject({ note: identity }),
         z.strictObject({
@@ -353,8 +355,14 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'notebook_queue',
     {
       description:
-        'Page papers without an AI Notebook in a collection and its subcollections, once per paper.',
-      inputSchema: z.strictObject({ ...page, collection: identity }),
+        'Page papers without an AI Notebook from the user’s selected collection (including all subcollections), explicit item identities, or both. Each paper appears once.',
+      inputSchema: z
+        .strictObject({
+          ...page,
+          collection: identity.optional(),
+          items: z.array(identity).min(1).max(NOTEBOOK_DIRECTORY_MAX_IDS).optional(),
+        })
+        .refine(({ collection, items }) => collection !== undefined || items !== undefined),
       outputSchema: libraryOutputSchema,
       annotations,
     },

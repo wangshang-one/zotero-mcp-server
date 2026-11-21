@@ -27,6 +27,7 @@ import {
   type NotebookStatus,
 } from './notebook-codec.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
+export const NOTEBOOK_DIRECTORY_MAX_IDS = 10000;
 export function noteEtag(
   item: LibraryItem & { dateModified: string },
   html: string,
@@ -146,7 +147,7 @@ export type LibraryQuery =
   | { kind: 'detail'; item: LibraryItem; editable?: boolean }
   | ({ kind: 'children'; item: LibraryItem; content: 'attachments' | 'notes' | 'annotations' } & Page)
   | ({ kind: 'notebook-list'; collection?: LibraryItem } & NotebookFilters & Page)
-  | ({ kind: 'notebook-queue'; collection: LibraryItem } & Page)
+  | ({ kind: 'notebook-queue'; collection?: LibraryItem; items?: LibraryItem[] } & Page)
   | { kind: 'notebook-dictionary'; libraryID: number }
   | { kind: 'notebook-validate'; item: LibraryItem }
   | ({ kind: 'notebook-validate'; libraryID: number } & NotebookDraft)
@@ -177,7 +178,7 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
     const raw = exact(
       value,
       'kind',
-      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable,results,sections,append,marker,status,sourceType,category,fieldPresent',
+      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable,results,sections,append,marker,status,sourceType,category,fieldPresent,items',
     );
     if (
       raw.kind === 'notebook-dictionary' ||
@@ -211,7 +212,7 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
           ...('marker' in raw ? { marker: raw.marker as NotebookMarker } : {}),
         };
       }
-      if (raw.kind === 'notebook-queue') exact(raw, 'kind,limit,collection', 'cursor');
+      if (raw.kind === 'notebook-queue') exact(raw, 'kind,limit', 'collection,items,cursor');
       else exact(raw, 'kind,limit', 'collection,cursor,status,sourceType,category,fieldPresent,marker');
       if (
         !positive(raw.limit) ||
@@ -223,8 +224,25 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
         limit: raw.limit,
         ...('cursor' in raw ? { cursor: raw.cursor as string } : {}),
       };
-      if (raw.kind === 'notebook-queue')
-        return { kind: raw.kind, ...page, collection: libraryItem(raw.collection) };
+      if (raw.kind === 'notebook-queue') {
+        const collection = 'collection' in raw ? libraryItem(raw.collection) : undefined;
+        const items = new Map<string, LibraryItem>();
+        if ('items' in raw) {
+          if (!Array.isArray(raw.items) || !raw.items.length || raw.items.length > NOTEBOOK_DIRECTORY_MAX_IDS)
+            throw new Error();
+          for (const value of raw.items) {
+            const item = libraryItem(value);
+            items.set(libraryRowKey({ type: raw.kind, item }), item);
+          }
+        }
+        if (!collection && !items.size) throw new Error();
+        return {
+          kind: raw.kind,
+          ...page,
+          ...(collection && { collection }),
+          ...(items.size && { items: [...items.values()] }),
+        };
+      }
       const filters: NotebookFilters = {};
       for (const [key, allowed] of [
         ['status', notebookStatuses],
@@ -616,13 +634,21 @@ export function projectLibraryResult(
                     : query.kind === 'notebook-queue'
                       ? 'notebook-queue'
                       : '';
+      const selectedItems =
+        query.kind === 'notebook-queue'
+          ? new Set(query.items?.map((item) => libraryRowKey({ type: query.kind, item })))
+          : undefined;
       if (
+        (query.kind === 'notebook-queue' &&
+          (raw.total as number) >
+            (query.collection ? NOTEBOOK_DIRECTORY_MAX_IDS : (selectedItems?.size ?? 0))) ||
         rows.some(
           (row) =>
             row.type !== expected ||
             (row.type === 'notebook-queue' &&
               query.kind === 'notebook-queue' &&
-              row.item.libraryID !== query.collection.libraryID) ||
+              row.item.libraryID !== query.collection?.libraryID &&
+              !selectedItems?.has(libraryRowKey(row))) ||
             (row.type === 'notebook' &&
               query.kind === 'notebook-list' &&
               ((query.collection && row.item.libraryID !== query.collection.libraryID) ||
