@@ -20,3 +20,15 @@ Short, numbered and dated. A later decision may supersede an earlier one; the ea
 16. **2026-11-21: Save authority, Library scope and the note ledger atomically (Z1a).** Retain the pre-write compare-and-swap and drop post-save readback for these stores. This supersedes that part of decision 7.
 17. **2026-11-21: Manage note writes per client (Z1a).** Writes start off. A native switch grants note access within the client's effective Library scope, and later pauses or resumes that saved grant. MCP registers the note tools at connection startup using the current grant.
 18. **2026-11-21: Append-only notes run on native approval (Z1b).** Create a child note or append escaped plain-text paragraphs to an existing body. The per-note SHA-256 etag guards the append inside the transaction. The native approval starts the transaction immediately. Status reconciles uncertain outcomes from the target content, and the schema-1 ledger retains hashes and sizes with bounded terminal history. This supersedes the replacement and separate execution flow in decision 10.
+19. **2026-11-21: Open Zotero to AI clients by risk tier.** The user asked for broader permissions. Every limit so far was this project's own choice; Zotero's internal API supports far more. Capabilities are tiered by whether they can be undone:
+    - **Tier 0, read:** all metadata, notes, annotations, full text, PDF pages, attachment lists and Tracker data, within the client's approved scope. Approved once.
+    - **Tier 1, reversible writes:** create or append notes; write and update metrics notes; add and remove tags; add items to or remove them from collections; create and rename collections; edit metadata fields, keeping the old values; add items by DOI, ISBN or URL through Zotero's translators. The user approved network access for this on 2026-11-21. One native confirmation per batch, or automatic for clients the user enables.
+    - **Tier 2, confirmed every time:** modify or replace notes the AI did not write; move items or notes to the Zotero trash; merge duplicates; delete collections (the items stay).
+    - **Reserved, never available to AI clients:** emptying the trash or permanent deletion; plugin permissions, grants and credentials; Zotero sync and account settings.
+
+    Supporting rules:
+    - Every write is recorded in an operation log with its before-values, and can be undone per batch or per entry. This is what makes tier 1 safe to automate.
+    - Automatic execution is off by default and is enabled per client and per tier in Zotero settings. Tier 2 can never run automatically.
+    - Each client has rate and batch limits.
+    - This supersedes the append-only limit of decision 18 for tier 2 note edits and the no-tags, no-batch, no-metadata limits of the base version.
+
