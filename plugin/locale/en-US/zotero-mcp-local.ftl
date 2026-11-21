@@ -228,8 +228,8 @@ zmp-change-raw-after = Stored after
 zmp-change-item = Item
 zmp-change-tag = Tag
 zmp-change-path = Collection path
-zmp-change-from = Previous name
-zmp-change-to = New name
+zmp-change-from = Before
+zmp-change-to = After
 zmp-change-value-unavailable = Unavailable
 zmp-change-metrics-create = Create metrics note
 zmp-operation-auto-metrics-write =
@@ -239,3 +239,28 @@ zmp-change-metrics-topic = Topic
 zmp-change-tags-added = Tags added
 zmp-change-tags-removed = Tags removed
 zmp-change-metrics-rows-removed = Metrics rows and results removed
+zmp-change-trash-item = Move item to Zotero Trash
+zmp-change-item-restore = Restore item from Zotero Trash
+zmp-change-item-trash-children = Child notes and attachments go to Trash with their parent.
+zmp-change-collection-restore = Restore collection from Zotero Trash
+zmp-change-trash-collection = Move collection and subcollections to Zotero Trash
+zmp-change-collection-item-count = Items that stay in the library
+zmp-change-collection-descendant-count = Subcollections
+zmp-change-collection-descendants = Subcollection names
+zmp-change-item-merge = Merge duplicate items
+zmp-change-item-undo-merge = Undo duplicate merge
+zmp-change-merge-master = Master item
+zmp-change-merge-trash-items = Items moved to Zotero Trash
+zmp-change-merge-restore-items = Items restored from Zotero Trash
+zmp-change-merge-tags = Tags on the master: { $kept } kept, { $added } added.
+zmp-change-merge-collections = Collection memberships on the master: { $kept } kept, { $added } added.
+zmp-change-merge-relations = Relations: { $kept } kept on the master, { $moved } redirected to it, { $added } added to it.
+zmp-change-merge-discarded = Fields that will be discarded
+zmp-change-merge-discarded-empty = No differing non-empty fields.
+zmp-operation-trash-retention =
+    { $days ->
+        [0] Zotero’s automatic Trash emptying is off. Undo becomes unavailable once the required entries are removed from Trash.
+        [one] Zotero empties Trash after one day. After that, this cannot be undone.
+       *[other] Zotero empties Trash after { $days } days. After that, this cannot be undone.
+    }
+zmp-operation-target-gone = An item or collection needed for undo has been permanently removed. Zotero may have emptied Trash automatically, or a user may have removed the entry.

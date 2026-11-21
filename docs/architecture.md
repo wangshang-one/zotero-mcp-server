@@ -23,7 +23,7 @@ The add-on does not start an MCP server, a system service or a login item. Model
 | Path | Contents |
 | --- | --- |
 | `src/` | Bridge: CLI and state workspace, socket clients, MCP tool registration (`library-read-mcp`, `tracker-read-mcp`, `note-mcp`), credential file store, ZMP1 transport |
-| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, capability catalog, operation log and coordinator, native note and tag/collection adapters, metrics table codec and native metrics read/write adapters, service control, settings UI, settings link |
+| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, capability catalog, operation log and coordinator, native note, tag, collection, trash and merge adapters, metrics table codec and native metrics read/write adapters, service control, settings UI, settings link |
 | `plugin/` | `live-bootstrap.js`, `live-settings.sys.mjs`, `live-manifest.json`, `ui/` (preferences and dialogs), `locale/*/zotero-mcp-local.ftl`, `tsconfig.json` and `globals.d.ts` (checkJs for the two scripts) |
 | `scripts/` | `local-build.mjs`, `package-local.*`, `verify-local.mjs`; product probe `probe-live-*` with `live-native-driver.js` and `vscode-driver/`; Library probe `probe-library-native.ps1`, `prepare-library-native.mjs`, `library-native-*.js` |
 | `tests/` | `*.test.ts` regression suites, fixtures (`library-fixture`, `pairing-fixture`) and probe clients |

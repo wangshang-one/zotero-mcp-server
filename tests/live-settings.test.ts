@@ -6,6 +6,7 @@ import { parsers } from 'prettier/plugins/html';
 import {
   mountPreferences,
   operationField,
+  renderMetadataChanges,
   renderOperationChange,
   type SettingsBackend,
   type SettingsWindow,
@@ -294,6 +295,7 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
   const text = '<script>literal text</script>\nAdditional line';
   const unsafeTitle = '<paper & \u202Etitle>';
   const unsafeTag = '<tag & value>';
+  const discardedValue = '<discarded & value>';
   for (const action of ['cancel', 'accept', 'extra1']) {
     let focused: unknown,
       closed = 0,
@@ -344,14 +346,31 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
       items: [1, 2, 2, 2].map((tier, index) => ({
         id: String(index),
         tier,
-        capability: tier === 1 ? 'note.append' : index === 3 ? 'item.tag.add' : 'fixture.edit',
+        capability: ['note.append', 'fixture.edit', 'item.merge', 'item.tag.add'][index],
         target: { libraryID: 1, key: 'NOTE234' + index },
         parentTitle: unsafeTitle,
         beforeHTML: tier === 1 ? htmlPreview : null,
         afterHTML: null,
-        text: index === 3 ? null : text,
+        text: index >= 2 ? null : text,
         reverses: null,
         undoable: index !== 2,
+        ...(index === 2
+          ? {
+              details: { merge: [{ libraryID: 1, key: 'OTHER234' }], preview: null },
+              trashAutoEmptyDays: 17,
+              mergeImpact: {
+                discarded: [
+                  {
+                    item: unsafeTitle,
+                    fields: [{ field: 'title', before: discardedValue, after: 'Master title' }],
+                  },
+                ],
+                tags: { kept: 1, added: 2 },
+                collections: { kept: 3, added: 4 },
+                relations: { kept: 5, moved: 6, added: 7 },
+              },
+            }
+          : {}),
         ...(index === 3 ? { details: { tag: unsafeTag }, labels: { itemTitle: unsafeTitle } } : {}),
       })),
     };
@@ -394,7 +413,13 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
           },
         },
         ChromeUtils: {
-          importESModule: () => ({ ...preview, describeChange, operationField, renderOperationChange }),
+          importESModule: () => ({
+            ...preview,
+            describeChange,
+            operationField,
+            renderMetadataChanges,
+            renderOperationChange,
+          }),
         },
       }),
     );
@@ -420,7 +445,16 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
     });
     assert.equal(parent.children[2]!.textContent, unsafeTitle);
     assert.equal(localizations.get(pause)?.key, 'zmp-note-pause-client');
-    assert.equal(localizations.get(sections[2]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
+    const merge = sections[2]!.children;
+    assert.equal(localizations.get(merge[2])?.key, 'zmp-operation-cannot-undo');
+    assert.ok(merge[2]!.classList.has('zmp-operation-cannot-undo'));
+    assert.equal(localizations.get(merge[3])?.key, 'zmp-operation-trash-retention');
+    assert.equal((localizations.get(merge[3])?.values as { days: number }).days, 17);
+    assert.equal(localizations.get(merge[6])?.key, 'zmp-change-merge-relations');
+    assert.equal((localizations.get(merge[6])?.values as { moved: number }).moved, 6);
+    assert.equal(localizations.get(merge[7])?.key, 'zmp-change-merge-discarded');
+    assert.equal(merge[8]!.textContent, unsafeTitle);
+    assert.equal(merge[9]!.children[1]!.children[0]!.children[0]!.children[2]!.textContent, discardedValue);
     assert.notEqual(localizations.get(sections[1]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
     const change = sections[3]!.children[0]!.children[0]!.children[1]!;
     assert.deepEqual(localizations.get(change.children[0]), {

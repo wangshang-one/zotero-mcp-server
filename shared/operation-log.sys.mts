@@ -7,6 +7,7 @@ import {
   type Identifier,
 } from './item-identifier.sys.mjs';
 import {
+  isCreator,
   isMetadataField,
   METADATA_PREVIEW_LENGTH,
   NOTE_HISTORY_LENGTH,
@@ -16,6 +17,7 @@ import {
 import {
   allowsAutomatic,
   etag,
+  MAX_MERGE_OTHERS,
   operationName,
   utf8Bytes,
   writeCapability,
@@ -83,6 +85,7 @@ export const lookupFailures = ['NOT_FOUND', 'LOOKUP_FAILED', 'TIMEOUT', 'DUPLICA
 export type LookupFailure = (typeof lookupFailures)[number];
 export const failures = [
   'STATE_CHANGED',
+  'TARGET_GONE',
   'FORBIDDEN',
   'CANCELLED',
   'NATIVE_FAILED',
@@ -112,8 +115,18 @@ export type MetricsWriteDetails = {
     preview: MetricsPreview | null;
   };
 };
+export type DestructiveDetails =
+  | { trash: true }
+  | { collectionTrash: { itemCount: number; subcollectionCount: number }; preview: string[] | null }
+  | { merge: LibraryItem[]; preview: { titles: string[]; fields: MetadataPreview[] } | null };
+
+export function isDestructiveDetails(details: WriteDetails | null): details is DestructiveDetails {
+  return details !== null && ('trash' in details || 'collectionTrash' in details || 'merge' in details);
+}
+
 export type WriteDetails =
   | LibraryChangeDetails
+  | DestructiveDetails
   | IdentifierDetails
   | MetricsWriteDetails
   | { metadata: (MetadataPreview | { field: string })[] }
@@ -122,6 +135,7 @@ export const BATCH_PREVIEW_BYTES = 64 * 1024;
 export function isLibraryChangeDetails(details: WriteDetails | null): details is LibraryChangeDetails {
   return (
     details !== null &&
+    !isDestructiveDetails(details) &&
     !('metadata' in details || 'replacement' in details || 'identifier' in details || 'metrics' in details)
   );
 }
@@ -146,6 +160,7 @@ export function targetsItem(details: WriteDetails | null) {
   return details !== null && ('tag' in details || 'collection' in details);
 }
 export function copyDetails(details: WriteDetails): WriteDetails {
+  if (isDestructiveDetails(details)) return structuredClone(details);
   if ('metrics' in details) return { metrics: structuredClone(details.metrics) };
   if ('identifier' in details)
     return {
@@ -246,14 +261,32 @@ export const capabilityIds = (items: readonly OperationItem[]) => [
 export const itemKey = (item: LibraryItem) => item.libraryID + ':' + item.key;
 export function mutationKey({ details, target }: Pick<OperationItem, 'details' | 'target'>) {
   const key = itemKey(target);
+  if (details && 'collectionTrash' in details) return 'collection:' + key;
   if (!isLibraryChangeDetails(details)) return 'item:' + key;
   if ('tag' in details) return 'tag:' + key + ':' + details.tag;
   if ('collection' in details) return 'membership:' + itemKey(details.collection) + ':' + key;
   return 'collection:' + key;
 }
 export function independentTargets(items: readonly OperationItem[]) {
+  if (items.length > 1 && items.some(({ capability }) => capability === 'item.merge')) return false;
   items = items.filter((item) => !identifierRefusal(item));
   if (new Set(items.map(mutationKey)).size !== items.length) return false;
+  const destructiveKeys = new Set(
+    items.flatMap(({ details, target }) => (details && 'trash' in details ? [itemKey(target)] : [])),
+  );
+  if (
+    items.some(({ details, target, subject }) => {
+      if (isDestructiveDetails(details)) return false;
+      if (isLibraryChangeDetails(details))
+        return targetsItem(details) && destructiveKeys.has(itemKey(target));
+      return (
+        destructiveKeys.has(itemKey(target)) ||
+        destructiveKeys.has(itemKey(subject)) ||
+        (details && 'metrics' in details && destructiveKeys.has(itemKey(details.metrics.parent)))
+      );
+    })
+  )
+    return false;
   const addedTags = items.flatMap(({ capability, target, details, reverses }) =>
     details && 'tag' in details && (capability === 'item.tag.add') !== !!reverses
       ? [itemKey(target) + ':' + details.tag.normalize()]
@@ -277,7 +310,10 @@ export function independentTargets(items: readonly OperationItem[]) {
     return false;
   const trashedCollections = new Set(
     items
-      .filter((row) => row.capability === 'collection.create' && row.reverses)
+      .filter(
+        (row) =>
+          row.capability === 'collection.delete' || (row.capability === 'collection.create' && row.reverses),
+      )
       .map((row) => itemKey(row.target)),
   );
   const trashedItems = new Set(
@@ -303,6 +339,8 @@ const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 export const beforeBytes = (value: string) => bytes(value);
 export const batchBytes = (batch: Batch) => bytes(batch);
 export function withoutHistoryPreview(details: WriteDetails | null): WriteDetails | null {
+  if (details && ('merge' in details || 'collectionTrash' in details) && details.preview)
+    return { ...details, preview: null };
   if (details && 'metrics' in details && details.metrics.preview)
     return { metrics: { ...details.metrics, preview: null } };
   if (details && 'metadata' in details && details.metadata.some((entry) => 'before' in entry))
@@ -314,6 +352,99 @@ export function withoutHistoryPreview(details: WriteDetails | null): WriteDetail
 
 export function historyPreviewBytes(details: WriteDetails | null, minimal = withoutHistoryPreview(details)) {
   return details === minimal ? 0 : bytes(details) - bytes(minimal);
+}
+
+type Relations = Record<string, string[]>;
+export type MergeBefore = {
+  master: Record<string, unknown>;
+  affected: {
+    key: string;
+    parent: string | null;
+    deleted: boolean;
+    note: string | null;
+    relations: Relations;
+  }[];
+};
+
+export function parseCollectionTrashBefore(value: string, key: string) {
+  const keys: unknown = JSON.parse(value);
+  if (!Array.isArray(keys) || keys[0] !== key || new Set(keys).size !== keys.length) invalid();
+  return keys.map((key) => libraryItem({ libraryID: 1, key }).key);
+}
+
+export function parseMergeBefore(value: string, target: LibraryItem, others: LibraryItem[]): MergeBefore {
+  const { master, affected } = exact(JSON.parse(value), 'master,affected');
+  const relations = (value: unknown) => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) invalid();
+    for (const [predicate, uris] of Object.entries(value))
+      if (
+        !/^[a-z]+:[a-z]+$/i.test(predicate) ||
+        !Array.isArray(uris) ||
+        !uris.every((uri) => typeof uri === 'string')
+      )
+        invalid();
+    return value as Relations;
+  };
+  if (!master || typeof master !== 'object' || Array.isArray(master) || !Array.isArray(affected)) invalid();
+  const json = master as Record<string, unknown>;
+  if (
+    json.key !== target.key ||
+    typeof json.itemType !== 'string' ||
+    !/^[A-Za-z][A-Za-z0-9]*$/.test(json.itemType) ||
+    typeof json.version !== 'number' ||
+    !Number.isSafeInteger(json.version) ||
+    json.version < 0 ||
+    !Array.isArray(json.creators) ||
+    !json.creators.every((creator) => isCreator(creator, false)) ||
+    !Array.isArray(json.tags) ||
+    !Array.isArray(json.collections) ||
+    (json.deleted !== undefined && json.deleted !== false) ||
+    (json.inPublications !== undefined && typeof json.inPublications !== 'boolean') ||
+    ['dateAdded', 'dateModified'].some(
+      (field) => json[field] !== undefined && typeof json[field] !== 'string',
+    ) ||
+    ['parentItem', 'note', 'linkMode', 'path', 'filename'].some((field) => Object.hasOwn(json, field))
+  )
+    invalid();
+  const properties = new Set([
+    'key',
+    'itemType',
+    'version',
+    'creators',
+    'tags',
+    'collections',
+    'relations',
+    'deleted',
+    'inPublications',
+    'dateAdded',
+    'dateModified',
+  ]);
+  for (const [field, value] of Object.entries(json))
+    if (!properties.has(field) && (!isMetadataField(field) || typeof value !== 'string')) invalid();
+  for (const tag of json.tags) {
+    const { tag: name, type } = exact(tag, 'tag', 'type');
+    if (typeof name !== 'string' || (type !== undefined && type !== 0 && type !== 1)) invalid();
+  }
+  relations(json.relations);
+  json.collections.forEach((key) => libraryItem({ libraryID: target.libraryID, key }));
+  const keys = new Set([target.key]);
+  const rows = affected.map((entry) => {
+    const row = exact(entry, 'key,parent,deleted,note,relations');
+    const { key } = libraryItem({ libraryID: target.libraryID, key: row.key });
+    const parent =
+      row.parent === null ? null : libraryItem({ libraryID: target.libraryID, key: row.parent }).key;
+    if (
+      keys.has(key) ||
+      typeof row.deleted !== 'boolean' ||
+      (row.note !== null && typeof row.note !== 'string')
+    )
+      invalid();
+    keys.add(key);
+    return { key, parent, deleted: row.deleted, note: row.note, relations: relations(row.relations) };
+  });
+  if (others.some(({ key }) => !rows.some((row) => row.key === key && row.parent === null && !row.deleted)))
+    invalid();
+  return { master: json, affected: rows };
 }
 export function reservedBytes(log: ClientLog) {
   // Reserve room to seal an after-guard, settle a failure and flip grant flags.
@@ -417,6 +548,61 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
     return identity;
   };
   switch (capability) {
+    case 'item.trash': {
+      if (exact(value, 'trash').trash !== true) invalid();
+      return { trash: true };
+    }
+    case 'collection.delete': {
+      const { collectionTrash, preview } = exact(value, 'collectionTrash,preview');
+      const { itemCount, subcollectionCount } = exact(collectionTrash, 'itemCount,subcollectionCount');
+      if (
+        typeof itemCount !== 'number' ||
+        !Number.isSafeInteger(itemCount) ||
+        itemCount < 0 ||
+        typeof subcollectionCount !== 'number' ||
+        !Number.isSafeInteger(subcollectionCount) ||
+        subcollectionCount < 0
+      )
+        invalid();
+      if (
+        preview !== null &&
+        (!Array.isArray(preview) ||
+          preview.length > Math.min(subcollectionCount, BATCH_ITEMS) ||
+          !preview.every(
+            (entry) => typeof entry === 'string' && validPreview(entry, METADATA_PREVIEW_LENGTH),
+          ))
+      )
+        invalid();
+      return { collectionTrash: { itemCount, subcollectionCount }, preview };
+    }
+    case 'item.merge': {
+      const { merge, preview } = exact(value, 'merge,preview');
+      if (!Array.isArray(merge) || !merge.length || merge.length > MAX_MERGE_OTHERS) invalid();
+      const others = merge.map(collection);
+      if (new Set(others.map(({ key }) => key)).size !== others.length) invalid();
+      if (preview === null) return { merge: others, preview };
+      const { titles, fields } = exact(preview, 'titles,fields');
+      if (
+        !Array.isArray(titles) ||
+        titles.length !== others.length ||
+        !titles.every((title) => typeof title === 'string' && validPreview(title, METADATA_PREVIEW_LENGTH)) ||
+        !Array.isArray(fields) ||
+        fields.length > BATCH_ITEMS
+      )
+        invalid();
+      const values = fields.map((entry) => {
+        const { field, before, after } = exact(entry, 'field,before,after');
+        if (
+          typeof field !== 'string' ||
+          field.length > METADATA_PREVIEW_LENGTH ||
+          !validPreview(before, METADATA_PREVIEW_LENGTH) ||
+          !validPreview(after, METADATA_PREVIEW_LENGTH)
+        )
+          invalid();
+        return { field, before, after };
+      });
+      return { merge: others, preview: { titles, fields: values } };
+    }
     case METRICS_WRITE:
       return validateMetricsDetails(value, libraryID);
     case ADD_BY_IDENTIFIER: {
@@ -544,7 +730,11 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     ((row.state === 'pending' || row.state === 'conflict') && row.afterGuard !== null) ||
     (row.state === 'committed' && row.afterGuard === null) ||
     (row.failureCode !== null && !failures.includes(row.failureCode as Failure)) ||
-    (row.state === 'conflict' && row.failureCode !== 'STATE_CHANGED' && row.failureCode !== 'DUPLICATE') ||
+    (row.state === 'conflict' &&
+      row.failureCode !== 'STATE_CHANGED' &&
+      row.failureCode !== 'DUPLICATE' &&
+      !(inverse && isDestructiveDetails(details) && row.failureCode === 'TARGET_GONE')) ||
+    (row.failureCode === 'TARGET_GONE' && row.state !== 'conflict') ||
     (row.state !== 'conflict' && row.state !== 'failed' && row.failureCode !== null)
   )
     invalid();
@@ -564,6 +754,12 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
       row.before,
       details.metadata.map(({ field }) => field),
     );
+  if (details && 'merge' in details) {
+    if (details.merge.some(({ key }) => key === target.key)) invalid();
+    if (typeof row.before === 'string') parseMergeBefore(row.before, target, details.merge);
+  }
+  if (details && 'collectionTrash' in details && typeof row.before === 'string')
+    parseCollectionTrashBefore(row.before, target.key);
   const subject = libraryItem(row.subject),
     identity = libraryIdentity(row.identity);
   if (

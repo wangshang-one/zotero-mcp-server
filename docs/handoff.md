@@ -3,15 +3,17 @@
 ## Current state (2026-11-21)
 
 - Z1 through Z3c are committed at `d8c9bc9`. Z3c adds metadata-only Zotero search translator imports by DOI, ISBN, PMID and arXiv ID, with duplicate refusal and guarded trash undo. URL adds are deferred.
-- Z4 is implemented and awaits Claude's independent review and commit. It adds the `Metrics v1` and definitions codecs, scoped reads and validated writes, protected review statuses, parent tags and guarded undo.
+- Z4 is committed at `0196022`. It adds the `Metrics v1` and definitions codecs, scoped reads and validated writes, protected review statuses, parent tags and guarded undo.
+- Z5a review fixes are done and await Claude's re-review and commit. Item trash, collection deletion and standalone merge require tier 2 native confirmation.
 - Regression tests use generated data. Claude owns `export:local`, `verify-local` and native acceptance on a generated Zotero profile.
 - Z3c limits. Aborting stops waiting, and Zotero may finish translator requests already in flight. Duplicate detection scans library DOI, ISBN and Extra values several times per add, including once inside the write transaction. This is acceptable for typical libraries and a candidate for a future index.
 
 ## Next steps
 
-1. **Z5 tier 2 and automation.** Add explicitly confirmed user-note edits, trash, merge and collection deletion, plus Citation Tracker-triggered extraction. Reuse Z2's tier policy and review.
-2. **Z4 native acceptance.** In a generated profile, create definitions and verify a Zotero editor save round trip of a metrics note, including a multi-line reviewed cell. Verify typing, paging, native review and history, automatic own-note writes, tier 2 after user review, reviewed cells and surrounding HTML preserved, parent tags and undo of create and replace.
-3. **Z3 native acceptance.** Verify real DOI and ISBN lookups, duplicate refusal during preparation and approval, metadata-only creation, undo and real `fromJSON` behavior with invalid-for-type fields. Retain metadata normalization, creator modes, review, conflicts, citation refresh in Word and LibreOffice, note replacement and editor behavior, tag types, membership, collection trash, rollback cache recovery, tag re-add and dateModified. The user's daily Zotero requires separate approval.
+1. **Z5a native acceptance.** In a generated profile, trash and restore items and a collection tree with memberships and an already trashed descendant. Verify `Items.merge` runs in its own transaction and verify note-only undo with tags, collections and relations. Check attachment consolidation, moved annotations and embedded attachment notes against the no-undo review. Check configured Trash auto-empty and missing-target results, plus review, history and outside changes.
+2. **Z5b awaits the user's decision** on Citation Tracker-triggered extraction.
+3. **Z4 native acceptance.** Verify definitions and editor round trips, including a multiline reviewed cell. Check paging, native review and history, provenance, preservation of reviewed cells and surrounding HTML, parent tags and undo.
+4. **Z3 native acceptance.** Verify real DOI and ISBN lookups and duplicate refusal, metadata-only creation and undo, native `fromJSON` and value normalization, citation refresh, note editing, membership and rollback cache recovery. The user's daily Zotero requires separate approval.
 
 Use Node 24.19 per process as described in AGENTS.md.
 

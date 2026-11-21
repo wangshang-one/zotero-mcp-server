@@ -118,7 +118,7 @@ export function renderOperationChange(
   for (const field of fields) {
     const text = field.html && field.text !== null ? (renderNoteHTML?.(field.text) ?? null) : field.text;
     const value = operationField(doc, localize, field.label, text);
-    if (field.html) value.classList.add('zmp-operation-value');
+    if (field.html || text?.includes('\n')) value.classList.add('zmp-operation-value');
     target.append(' · ', value);
   }
   if (previewMissing) {
@@ -637,7 +637,11 @@ export function mountPreferences(
                   );
                 }
                 row.append(change, ' · ', status, ' · ', availability);
-                if (lookupFailures.includes(item.failureCode as LookupFailure)) {
+                if (item.failureCode === 'TARGET_GONE') {
+                  const failure = doc.createElementNS(html, 'span');
+                  localize(failure, 'zmp-operation-target-gone');
+                  row.append(' · ', failure);
+                } else if (lookupFailures.includes(item.failureCode as LookupFailure)) {
                   const failure = doc.createElementNS(html, 'span');
                   localize(
                     failure,
@@ -719,6 +723,7 @@ export function mountPreferences(
       );
       if (code === 'NOTE_WRITE_GRANT_LIMIT') localize(get('feedback'), 'zmp-client-write-limit');
       else if (code === 'NOTHING_TO_UNDO') localize(get('feedback'), 'zmp-operation-nothing-to-undo');
+      else if (code === 'TARGET_GONE') localize(get('feedback'), 'zmp-operation-target-gone');
       else message(code === 'PAIRING_INVALID' ? 'expired' : 'error');
     } finally {
       busy = false;

@@ -199,8 +199,8 @@ zmp-change-raw-after = 更改后的存储值
 zmp-change-item = 条目
 zmp-change-tag = 标签
 zmp-change-path = 分类路径
-zmp-change-from = 原名称
-zmp-change-to = 新名称
+zmp-change-from = 更改前
+zmp-change-to = 更改后
 zmp-change-value-unavailable = 无法显示
 zmp-operation-tier2-allow =
     .label = 允许二级操作
@@ -239,3 +239,27 @@ zmp-change-metrics-topic = 主题
 zmp-change-tags-added = 添加的标签
 zmp-change-tags-removed = 移除的标签
 zmp-change-metrics-rows-removed = 移除的指标行和结果
+zmp-change-trash-item = 将条目移至 Zotero 回收站
+zmp-change-item-restore = 从 Zotero 回收站还原条目
+zmp-change-item-trash-children = 子笔记和附件随父条目一同移至回收站。
+zmp-change-collection-restore = 从 Zotero 回收站还原分类
+zmp-change-trash-collection = 将分类及其子分类移至 Zotero 回收站
+zmp-change-collection-item-count = 保留在文献库中的条目
+zmp-change-collection-descendant-count = 子分类数
+zmp-change-collection-descendants = 子分类名称
+zmp-change-item-merge = 合并重复条目
+zmp-change-item-undo-merge = 撤销重复条目合并
+zmp-change-merge-master = 主条目
+zmp-change-merge-trash-items = 移至 Zotero 回收站的条目
+zmp-change-merge-restore-items = 从 Zotero 回收站还原的条目
+zmp-change-merge-tags = 主条目的标签：保留 { $kept } 个，新增 { $added } 个。
+zmp-change-merge-collections = 主条目所属的分类：保留 { $kept } 个，新增 { $added } 个。
+zmp-change-merge-relations = 关联：主条目保留 { $kept } 个，有 { $moved } 个重定向至主条目，另向主条目新增 { $added } 个。
+zmp-change-merge-discarded = 将舍弃的字段
+zmp-change-merge-discarded-empty = 没有值不同的非空字段。
+zmp-operation-trash-retention =
+    { $days ->
+        [0] Zotero 已关闭自动清空回收站。所需条目从回收站移除后，无法撤销此操作。
+       *[other] Zotero 会在 { $days } 天后清空回收站。之后将无法撤销此操作。
+    }
+zmp-operation-target-gone = 撤销所需的条目或分类已被永久删除。Zotero 可能已自动清空回收站，也可能是用户移除了该条目。

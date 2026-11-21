@@ -62,6 +62,7 @@ import {
   type Batch,
   type ClientLog,
   type Failure,
+  type DestructiveDetails,
   type LookupFailure,
   type IdentifierPreview,
   type OperationItem,
@@ -91,6 +92,14 @@ export type ChangePreview = {
   identifierPreview?: IdentifierPreview;
   identifierOmissions?: string;
   metrics?: MetricsPreview;
+  destructive?: DestructiveDetails;
+  trashAutoEmptyDays?: number;
+  mergeImpact?: {
+    discarded: { item: string; fields: MetadataPreview[] }[];
+    tags: { kept: number; added: number };
+    collections: { kept: number; added: number };
+    relations: { kept: number; moved: number; added: number };
+  };
 };
 export type OperationLabels = { itemTitle?: string; collectionPath?: string; previousName?: string };
 export function describeChange(
@@ -103,10 +112,57 @@ export function describeChange(
   identifierPreview?: IdentifierPreview,
   identifierOmissions?: string,
   metricsPreview?: MetricsPreview,
+  destructivePreview?: DestructiveDetails,
 ) {
   const title = labels?.itemTitle || (target && itemKey(target));
   const add = capability.endsWith('.add') !== !!reverses;
   const field = (label: string, text: string | null, html = false) => ({ label, text, html });
+  if ('trash' in details)
+    return {
+      key: reverses ? 'zmp-change-item-restore' : 'zmp-change-trash-item',
+      fields: [
+        field('zmp-change-item', title),
+        ...(!reverses ? [field('zmp-change-item-trash-children', '')] : []),
+      ],
+    };
+  if ('collectionTrash' in details) {
+    const { itemCount, subcollectionCount } = details.collectionTrash;
+    const names =
+      destructivePreview && 'collectionTrash' in destructivePreview
+        ? destructivePreview.preview
+        : details.preview;
+    return {
+      key: reverses ? 'zmp-change-collection-restore' : 'zmp-change-trash-collection',
+      fields: [
+        field('zmp-change-path', labels?.collectionPath || (target && itemKey(target))),
+        field('zmp-change-collection-item-count', String(itemCount)),
+        field('zmp-change-collection-descendant-count', String(subcollectionCount)),
+        ...(names?.length ? [field('zmp-change-collection-descendants', names.join('\n'))] : []),
+      ],
+      previewMissing: subcollectionCount > 0 && names === null && !reverses,
+    };
+  }
+  if ('merge' in details) {
+    const preview =
+      destructivePreview && 'merge' in destructivePreview ? destructivePreview.preview : details.preview;
+    return {
+      key: reverses ? 'zmp-change-item-undo-merge' : 'zmp-change-item-merge',
+      fields: [
+        field('zmp-change-merge-master', title),
+        field(
+          reverses ? 'zmp-change-merge-restore-items' : 'zmp-change-merge-trash-items',
+          details.merge
+            .map((item, index) => {
+              const title = preview?.titles[index];
+              return title ? title + ' (' + itemKey(item) + ')' : itemKey(item);
+            })
+            .join('\n'),
+        ),
+      ],
+      metadata: preview?.fields,
+      previewMissing: !preview && !reverses,
+    };
+  }
   if ('metrics' in details) {
     const { parent, topic, created, beforeTags, afterTags, preview } = details.metrics;
     const added = afterTags.filter(([tag]) => !beforeTags.some(([previous]) => previous === tag));
@@ -234,7 +290,12 @@ type Work = {
   identifierMetadata?: IdentifierMetadata;
   metricsDefinitionGuard?: MetricsDefinitionGuard;
 };
-export type AppliedChange = { afterHash: string; afterGuard: string; noteTransition?: NoteTransition };
+export type AppliedChange = {
+  afterHash: string;
+  afterGuard: string;
+  noteTransition?: NoteTransition;
+  before?: null;
+};
 export interface OperationAdapter {
   prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange>;
   lookupIdentifier?(identifier: Identifier, signal: AbortSignal): Promise<IdentifierLookup>;
@@ -245,13 +306,17 @@ export interface OperationAdapter {
     saveStarted: () => void,
     seal: (after: readonly AppliedChange[]) => Promise<void>,
   ): Promise<void>;
-  reconcile(rows: readonly OperationItem[], check: () => void): Promise<'committed' | 'failed' | 'unknown'>;
+  reconcile(
+    rows: readonly OperationItem[],
+    check: () => void,
+  ): Promise<'committed' | 'failed' | 'unknown' | AppliedChange>;
   describe?(row: OperationItem, check: () => void): Promise<OperationLabels>;
 }
 export class BatchConflict extends Error {
   constructor(
     readonly ids: readonly string[],
     readonly duplicates: ReadonlyMap<string, string> = new Map(),
+    readonly gone: ReadonlySet<string> = new Set(),
   ) {
     super('STATE_CHANGED');
   }
@@ -348,7 +413,8 @@ export class LibraryOperations {
       if (state === 'committed' && item.reverses) reversed.add(item.reverses);
       const undoable = state === 'committed' && this.canUndo(item);
       const duplicateKey = conflict?.duplicates.get(item.id);
-      const matched = duplicateKey || conflict?.ids.includes(item.id);
+      const gone = conflict?.gone.has(item.id);
+      const matched = duplicateKey || gone || conflict?.ids.includes(item.id);
       return {
         ...item,
         details:
@@ -360,9 +426,11 @@ export class LibraryOperations {
           state === 'conflict'
             ? duplicateKey
               ? 'DUPLICATE'
-              : matched
-                ? 'STATE_CHANGED'
-                : 'CANCELLED'
+              : gone
+                ? 'TARGET_GONE'
+                : matched
+                  ? 'STATE_CHANGED'
+                  : 'CANCELLED'
             : failureCode,
         before: undoable ? item.before : null,
         undoState: undoable ? 'available' : 'unavailable',
@@ -864,6 +932,7 @@ export class LibraryOperations {
       const note = rows.find(effect);
       const auxiliary = rows.filter((item) => targetsItem(item.details));
       if (note?.state === 'unknown' || auxiliary.some((item) => item.state === 'unknown')) return undefined;
+      if (rows.some((item) => item.capability === 'item.trash')) return undefined;
       const recorded = auxiliary.flatMap((item) => (item.noteTransition ? [item.noteTransition] : []));
       const transition = note ? { before: note.baseGuard, after: note.afterGuard } : recorded[0];
       if (!transition) continue;
@@ -914,6 +983,8 @@ export class LibraryOperations {
     expectedBinding?: LibraryBinding,
     lookups?: ReadonlyMap<number, IdentifierLookup>,
   ) {
+    if (commands.length > 1 && commands.some(({ capability }) => capability === 'item.merge'))
+      throw new BridgeError('INVALID_INPUT');
     const log = this.log(client)!;
     const policies = commands.map((command) => writeCapability(this.catalog, command.capability));
     const subjects = commands.map(({ subject, source }, i) => ({
@@ -1329,7 +1400,8 @@ export class LibraryOperations {
             items: current.items.map((item) => ({ ...item, ...fingerprints.get(item.id) })),
           };
           this.updateBatch(current);
-          // Capture the native, possibly normalized etags while COMMIT is still gated.
+          // Record the native etags before a bridge-managed transaction commits,
+          // or immediately after verifying a standalone merge.
           await this.persist();
         },
       );
@@ -1428,9 +1500,13 @@ export class LibraryOperations {
                       }
                     : 'identifier' in details
                       ? { identifier: { ...details.identifier }, duplicateKey: details.duplicateKey }
-                      : 'previousName' in details
-                        ? { name: details.name }
-                        : copyDetails(details),
+                      : 'merge' in details
+                        ? { others: details.merge.map((item) => ({ ...item })) }
+                        : 'collectionTrash' in details
+                          ? { ...details.collectionTrash }
+                          : 'previousName' in details
+                            ? { name: details.name }
+                            : copyDetails(details),
               }),
         }),
       ),
@@ -1455,7 +1531,16 @@ export class LibraryOperations {
       }
       check();
       if (state === 'unknown') return this.result(batch);
-      const result = this.finish(batch, state);
+      let observed = batch;
+      if (typeof state === 'object') {
+        const open = batch.items.filter((item) => item.state === 'unknown');
+        if (open.length !== 1) return this.result(batch);
+        observed = {
+          ...batch,
+          items: batch.items.map((item) => (item === open[0] ? { ...item, ...state } : item)),
+        };
+      }
+      const result = this.finish(observed, typeof state === 'object' ? 'committed' : state);
       await this.persist();
       check();
       return this.result(result);

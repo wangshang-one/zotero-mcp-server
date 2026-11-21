@@ -14,3 +14,4 @@
 - 2026-11-21: Z3b added reviewed metadata and creator edits, note replacement with provenance-based approval, and guarded undo and history previews for both.
 - 2026-11-21: Z3c added metadata-only DOI, ISBN, PMID and arXiv imports with DOI and ISBN duplicate refusal and guarded trash undo.
 - 2026-11-21: Z4 added scoped literature metrics reads, topic definitions, structured table writes with user-controlled review, atomic tag updates and guarded undo.
+- 2026-11-21: Z5a added individually confirmed item trash, collection trash and duplicate merge with guarded restoration and bounded undo history.

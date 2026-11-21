@@ -52,6 +52,7 @@ export function operationName(value: unknown): string {
 
 type InputField =
   | 'item'
+  | 'mergeItems'
   | 'optionalCollection'
   | 'library'
   | 'name'
@@ -65,6 +66,7 @@ type InputField =
   | 'optionalMetricsNote';
 type FieldValue = {
   item: LibraryItem;
+  mergeItems: LibraryItem[];
   optionalCollection: LibraryItem | undefined;
   library: number;
   name: string;
@@ -227,6 +229,38 @@ const libraryChanges = [
   },
 ] as const satisfies readonly Capability[];
 
+const destructiveChanges = [
+  {
+    id: 'item.trash',
+    tier: 2,
+    autoAllowed: false,
+    inputSchema: { item: 'item' },
+    objects: ['regular-item', 'note', 'attachment'],
+    undo: { action: 'restore-trashed-item', storesBefore: false },
+    targetField: 'item',
+  },
+  {
+    id: 'collection.delete',
+    tier: 2,
+    autoAllowed: false,
+    inputSchema: { collection: 'item' },
+    objects: ['collection'],
+    undo: { action: 'restore-trashed-collections', storesBefore: true },
+    targetField: 'collection',
+  },
+  {
+    id: 'item.merge',
+    tier: 2,
+    autoAllowed: false,
+    inputSchema: { master: 'item', others: 'mergeItems' },
+    objects: ['regular-item'],
+    undo: { action: 'reverse-item-merge', storesBefore: true },
+    targetField: 'master',
+  },
+] as const satisfies readonly Capability[];
+
+export const MAX_MERGE_OTHERS = 9;
+
 export const capabilityCatalog = [
   {
     id: 'library.read',
@@ -246,6 +280,7 @@ export const capabilityCatalog = [
   },
   ...noteCapabilities,
   ...libraryChanges,
+  ...destructiveChanges,
   metadataEdit,
   identifierAdd,
   metricsWrite,
@@ -338,6 +373,11 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
   if (raw.capability !== capability.id) throw new BridgeError('INVALID_INPUT');
   const validators = {
     item: libraryItem,
+    mergeItems(value: unknown) {
+      if (!Array.isArray(value) || !value.length || value.length > MAX_MERGE_OTHERS)
+        throw new BridgeError('INVALID_INPUT');
+      return Array.from(value, libraryItem);
+    },
     optionalCollection: libraryItem,
     library(value: unknown) {
       if (!positive(value)) throw new BridgeError('INVALID_INPUT');
@@ -384,12 +424,23 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     !input.creators
   )
     throw new BridgeError('INVALID_INPUT');
+  if (capability.id === 'item.merge') {
+    const master = input.master as LibraryItem;
+    const others = input.others as LibraryItem[];
+    if (others.some((item) => item.libraryID !== master.libraryID)) throw new BridgeError('FORBIDDEN');
+    if (new Set([master.key, ...others.map(({ key }) => key)]).size !== others.length + 1)
+      throw new BridgeError('INVALID_INPUT');
+  }
   return input;
 }
 
 type NoteCapability = (typeof noteCapabilities)[number];
 type LibraryCapability = (typeof libraryChanges)[number];
-type Change<C extends NoteCapability | LibraryCapability> = C extends NoteCapability | LibraryCapability
+type DestructiveCapability = (typeof destructiveChanges)[number];
+type Change<C extends NoteCapability | LibraryCapability | DestructiveCapability> = C extends
+  | NoteCapability
+  | LibraryCapability
+  | DestructiveCapability
   ? { capability: C['id'] } & Input<C['inputSchema']>
   : never;
 export type NoteChange = Change<NoteCapability>;
@@ -421,4 +472,10 @@ export const libraryChangeIds = libraryChanges.map(({ id }) => id);
 export function libraryChange(value: unknown): LibraryChange {
   const id = (value as { capability?: unknown })?.capability;
   return validateWrite(value, writeCapability(libraryChanges, id)) as LibraryChange;
+}
+
+export const destructiveChangeIds = destructiveChanges.map(({ id }) => id);
+export function destructiveChange(value: unknown): Change<DestructiveCapability> {
+  const id = (value as { capability?: unknown })?.capability;
+  return validateWrite(value, writeCapability(destructiveChanges, id)) as Change<DestructiveCapability>;
 }

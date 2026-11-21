@@ -1,6 +1,12 @@
 /** Executes Library operation batches and their inverses through Zotero. */
 import { BridgeError } from './gateway-error.sys.mjs';
-import { libraryChangeIds, noteChange, type LibraryChange } from './capability-catalog.sys.mjs';
+import {
+  destructiveChangeIds,
+  libraryChangeIds,
+  noteChange,
+  type LibraryChange,
+} from './capability-catalog.sys.mjs';
+import { NativeDestructiveChanges } from './destructive-native.sys.mjs';
 import { NativeLibraryChanges } from './library-change-native.sys.mjs';
 import { NativeIdentifierAdds } from './item-identifier-native.sys.mjs';
 import { ADD_BY_IDENTIFIER, type Identifier, type IdentifierLookup } from './item-identifier.sys.mjs';
@@ -20,7 +26,9 @@ import { noteEtag, type LibraryItem } from './library-read-contract.sys.mjs';
 import {
   BEFORE_BYTES,
   beforeBytes,
+  isDestructiveDetails,
   isLibraryChangeDetails,
+  type DestructiveDetails,
   type OperationItem,
 } from './operation-log.sys.mjs';
 
@@ -51,6 +59,7 @@ function mismatch(): never {
 
 export class NativeNoteAdapter implements OperationAdapter {
   private readonly libraryChanges: NativeLibraryChanges;
+  private readonly destructive: NativeDestructiveChanges;
   private readonly metadata: NativeItemMetadata;
   private readonly identifierAdds: NativeIdentifierAdds;
   private readonly metricsWrites: NativeMetricsWrites;
@@ -60,6 +69,7 @@ export class NativeNoteAdapter implements OperationAdapter {
     schedule?: ConstructorParameters<typeof NativeIdentifierAdds>[3],
   ) {
     this.libraryChanges = new NativeLibraryChanges(zotero, hash);
+    this.destructive = new NativeDestructiveChanges(zotero, hash);
     this.metadata = new NativeItemMetadata(zotero, hash);
     this.identifierAdds = new NativeIdentifierAdds(zotero, hash, this.libraryChanges, schedule);
     this.metricsWrites = new NativeMetricsWrites(zotero, hash);
@@ -112,6 +122,8 @@ export class NativeNoteAdapter implements OperationAdapter {
   async prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange> {
     check();
     if (command.capability === ADD_BY_IDENTIFIER) return this.identifierAdds.prepare(command, check, lookup);
+    if (destructiveChangeIds.some((id) => id === command.capability))
+      return this.destructive.prepare(command, check);
     if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
       return this.libraryChanges.prepare(command, check);
     if (command.capability === 'metadata.edit') return this.metadata.prepare(command, check);
@@ -221,6 +233,8 @@ export class NativeNoteAdapter implements OperationAdapter {
   }
 
   async describe(row: OperationItem, check: () => void) {
+    if (isDestructiveDetails(row.details))
+      return this.destructive.describe({ ...row, details: row.details }, check);
     if (row.details && 'metrics' in row.details)
       return this.metricsWrites.describe({ ...row, details: row.details }, check);
     if (isLibraryChangeDetails(row.details))
@@ -244,6 +258,46 @@ export class NativeNoteAdapter implements OperationAdapter {
         touched.set(object, fields);
       }
     };
+    const reloadTouched = () =>
+      Promise.allSettled(
+        [...touched].map(async ([object, types]) => {
+          await object.reload([...types], true);
+        }),
+      );
+    const destructiveConflict = (id: string, error: unknown): never => {
+      if (error instanceof BridgeError && error.code === 'TARGET_GONE')
+        throw new BatchConflict([], new Map(), new Set([id]));
+      if (error instanceof BridgeError && error.code === 'STATE_CHANGED') throw new BatchConflict([id]);
+      throw error;
+    };
+    const merge = work.find(({ row }) => row.capability === 'item.merge');
+    if (merge && work.length !== 1) throw new BridgeError('INVALID_INPUT');
+    if (merge && !merge.row.reverses) {
+      const { row } = merge;
+      if (!row.details || !('merge' in row.details)) throw new BridgeError('NATIVE_FAILED');
+      const target = { ...row, details: row.details };
+      await this.destructive.preflight(target, check).catch((error) => destructiveConflict(row.id, error));
+      await arm();
+      let started = false;
+      try {
+        const after = await this.destructive.merge(
+          target,
+          check,
+          () => {
+            started = true;
+            saveStarted();
+          },
+          track,
+        );
+        await seal([after]);
+      } catch (error) {
+        if (!started) destructiveConflict(row.id, error);
+        // A merge can leave dirty objects even when its transaction rolls back.
+        await reloadTouched();
+        throw new BridgeError('NATIVE_FAILED');
+      }
+      return;
+    }
     let rolledBack = false;
     const mutate = async () => {
       this.zotero.DB.addCurrentCallback('rollback', () => {
@@ -252,9 +306,15 @@ export class NativeNoteAdapter implements OperationAdapter {
       const preflight = async () => {
         const conflicts: string[] = [];
         const duplicates = new Map<string, string>();
+        const gone = new Set<string>();
         const items = [];
         for (const { command, row, identifierMetadata, metricsDefinitionGuard } of work) {
           try {
+            if (isDestructiveDetails(row.details)) {
+              await this.destructive.preflight({ ...row, details: row.details }, check);
+              items.push(null);
+              continue;
+            }
             if (row.details && 'identifier' in row.details) {
               const state = await this.identifierAdds.preflight(
                 command,
@@ -285,11 +345,13 @@ export class NativeNoteAdapter implements OperationAdapter {
                   : await this.checkTarget(row, check),
             );
           } catch (error) {
-            if (!(error instanceof BridgeError) || error.code !== 'STATE_CHANGED') throw error;
-            conflicts.push(row.id);
+            if (error instanceof BridgeError && error.code === 'STATE_CHANGED') conflicts.push(row.id);
+            else if (error instanceof BridgeError && error.code === 'TARGET_GONE') gone.add(row.id);
+            else throw error;
           }
         }
-        if (conflicts.length || duplicates.size) throw new BatchConflict(conflicts, duplicates);
+        if (conflicts.length || duplicates.size || gone.size)
+          throw new BatchConflict(conflicts, duplicates, gone);
         return items;
       };
       await preflight();
@@ -298,7 +360,7 @@ export class NativeNoteAdapter implements OperationAdapter {
       const items = await preflight();
       const auxiliaryNotes = new Map<any, { before: string; indexes: number[] }>();
       for (const [index, state] of items.entries()) {
-        if (!('collection' in state) || !state.item?.isNote()) continue;
+        if (!state || !('collection' in state) || !state.item?.isNote()) continue;
         const note = state.item;
         let entry = auxiliaryNotes.get(note);
         if (!entry) {
@@ -312,8 +374,19 @@ export class NativeNoteAdapter implements OperationAdapter {
       }
       const noteRows = new Map<any, number>();
       const after: AppliedChange[] = [];
+      const destructiveRows: { row: OperationItem & { details: DestructiveDetails }; index: number }[] = [];
       for (const [index, { command, row, identifierMetadata }] of work.entries()) {
         check();
+        if (isDestructiveDetails(row.details)) {
+          const target = { ...row, details: row.details };
+          after.push(
+            await this.destructive
+              .apply(command, target, check, saveStarted, track)
+              .catch((error) => destructiveConflict(row.id, error)),
+          );
+          destructiveRows.push({ row: target, index });
+          continue;
+        }
         const state = items[index]!;
         if ('identifierAdd' in state && row.details && 'identifier' in row.details) {
           after.push(
@@ -397,6 +470,14 @@ export class NativeNoteAdapter implements OperationAdapter {
         if (noteIndex !== undefined) after[noteIndex] = fingerprint;
         for (const index of indexes) after[index]!.noteTransition = { before, after: fingerprint.afterGuard };
       }
+      // A later selected operation must not invalidate a destructive inverse
+      // within the same transaction (for example by touching a child or member).
+      for (const { row, index } of destructiveRows) {
+        const state = await this.destructive
+          .reconcile({ ...row, afterGuard: after[index]!.afterGuard }, check)
+          .catch((error) => destructiveConflict(row.id, error));
+        if (state !== 'committed') throw new BatchConflict([row.id]);
+      }
       await seal(after);
       check();
     };
@@ -416,11 +497,7 @@ export class NativeNoteAdapter implements OperationAdapter {
             if (id) manager.unload(id);
           }),
         );
-        await Promise.allSettled(
-          [...touched].map(async ([object, types]) => {
-            await object.reload([...types], true);
-          }),
-        );
+        await reloadTouched();
       }
       // A late conflict can follow an earlier save in this transaction. Only report a
       // definite conflict after the native rollback callback confirms it.
@@ -438,6 +515,10 @@ export class NativeNoteAdapter implements OperationAdapter {
       const observations = [];
       for (const row of rows) {
         check();
+        if (isDestructiveDetails(row.details)) {
+          observations.push(await this.destructive.reconcile({ ...row, details: row.details }, check));
+          continue;
+        }
         if (row.capability === ADD_BY_IDENTIFIER) {
           observations.push(await this.identifierAdds.reconcile(row, check));
           continue;
@@ -478,6 +559,7 @@ export class NativeNoteAdapter implements OperationAdapter {
       }
       if (observations.every((value) => value === 'committed')) return 'committed';
       if (observations.every((value) => value === 'failed')) return 'failed';
+      if (observations.length === 1 && typeof observations[0] === 'object') return observations[0];
       return 'unknown';
     });
   }

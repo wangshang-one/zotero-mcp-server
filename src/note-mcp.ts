@@ -14,6 +14,7 @@ import {
 import {
   capabilityCatalog,
   hashPattern,
+  MAX_MERGE_OTHERS,
   NOTE_TEXT_BYTES,
   operationName,
   utf8Bytes,
@@ -75,6 +76,7 @@ const identifier = z
   }, 'Expected a valid DOI, ISBN, PMID or arXiv identifier.');
 const inputFields = {
   item,
+  mergeItems: z.array(item).min(1).max(MAX_MERGE_OTHERS),
   identifier,
   optionalCollection: item.optional(),
   library: z.number().int().positive().safe(),
@@ -120,7 +122,18 @@ const changeInput = z
       value.capability !== 'metadata.edit' ||
       ('creators' in value && !!value.creators) ||
       ('fields' in value && Object.keys(value.fields as object).length > 0),
-  );
+  )
+  .refine((value) => {
+    if (value.capability !== 'item.merge') return true;
+    const { master, others } = value as unknown as {
+      master: z.infer<typeof item>;
+      others: z.infer<typeof inputFields.mergeItems>;
+    };
+    return (
+      others.every((other) => other.libraryID === master.libraryID) &&
+      new Set([master.key, ...others.map(({ key }) => key)]).size === others.length + 1
+    );
+  }, 'Expected distinct merge targets in the same library.');
 const uuid = z.string().uuid();
 const capabilityId = z.enum(writeCapabilities.map((capability) => capability.id));
 const size = z.number().int().min(1).max(BATCH_ITEMS);
@@ -153,15 +166,22 @@ const detailsSchemas = {
   'collection.item.remove': z.strictObject({ collection: item }),
   'collection.create': z.strictObject({ name, parent: item.nullable() }),
   'collection.rename': z.strictObject({ name }),
+  'item.trash': z.strictObject({ trash: z.literal(true) }),
+  'collection.delete': z.strictObject({
+    itemCount: z.number().int().nonnegative().safe(),
+    subcollectionCount: z.number().int().nonnegative().safe(),
+  }),
+  'item.merge': z.strictObject({ others: inputFields.mergeItems }),
   'metadata.edit': z.strictObject({
     fields: z.array(z.string().regex(metadataNamePattern).refine(isMetadataField)),
     creators: z.boolean(),
   }),
 };
-const resultItems = writeCapabilities.map(({ id }) => {
+const resultItems = writeCapabilities.map(({ id, tier }) => {
   const details = detailsSchemas[id as keyof typeof detailsSchemas];
   return z.strictObject({
     ...itemResult,
+    ...(tier === 2 ? { tier: z.literal(2) } : {}),
     ...(id === ADD_BY_IDENTIFIER ? { target: item.nullable() } : {}),
     capability: z.literal(id),
     ...(details ? { details } : {}),
@@ -233,7 +253,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse matching DOIs or ISBNs as DUPLICATE. Use metrics_definitions and metrics_list before proposing structured metrics.write changes. Get collection identities from library_collections and other edit etags from library_details (editable: true for metadata). Metadata edits always open native review. Other tier 1 writes can run automatically with per-capability opt-in and available undo. Group writes and edits to notes without intact client provenance require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
+        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse DOI or ISBN duplicates. Use metrics_definitions and metrics_list for metrics.write. Get collection identities from library_collections and edit etags from library_details (editable: true for metadata). Metadata edits always open review. Eligible tier 1 writes can run automatically with opt-in and undo. Group writes, edits to user notes, item trash, collection deletion and duplicate merge require Tier 2 allowed and an individual tick in Zotero. Poll library_result for the outcome.',
       inputSchema: z.strictObject({
         items: z
           .array(changeInput)
@@ -245,7 +265,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
           ),
       }),
       outputSchema: operationBatchSchema,
-      annotations: { ...annotations, openWorldHint: true },
+      annotations: { ...annotations, openWorldHint: true, destructiveHint: true },
     },
     (args, context) => invoke('operation.prepare', args, context.mcpReq.signal),
   );
@@ -264,7 +284,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_undo',
     {
       description:
-        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before trashing an item added by identifier, restoring notes or metadata or reversing tag, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
+        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before reversing changes, restoring from Trash or undoing a duplicate merge. TARGET_GONE means that an item or collection needed for undo has been permanently removed. Tier 2 undo also needs Tier 2 allowed.',
       inputSchema: undoInput,
       outputSchema: operationBatchSchema,
       annotations: { ...annotations, destructiveHint: true },

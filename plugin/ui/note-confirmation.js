@@ -55,6 +55,7 @@ window.addEventListener(
           box = create('input'),
           parent = create('p');
         section.dataset.itemId = item.id;
+        let destructiveFields;
         box.type = 'checkbox';
         box.checked = item.tier === 1;
         box.addEventListener('change', () => setBusy(false));
@@ -66,22 +67,20 @@ window.addEventListener(
         }[item.capability];
         if (noteKind) localize(kind, noteKind);
         else if (item.details) {
-          renderOperationChange(
-            document,
-            localize,
-            kind,
-            describeChange(
-              item.target,
-              item.capability,
-              item.reverses,
-              item.details,
-              item.labels,
-              item.metadata,
-              item.identifierPreview,
-              item.identifierOmissions,
-              item.metrics,
-            ),
+          const description = describeChange(
+            item.target,
+            item.capability,
+            item.reverses,
+            item.details,
+            item.labels,
+            item.metadata,
+            item.identifierPreview,
+            item.identifierOmissions,
+            item.metrics,
+            item.destructive,
           );
+          if (item.destructive) destructiveFields = description.metadata;
+          renderOperationChange(document, localize, kind, description);
         } else kind.textContent = item.capability;
         label.append(box, kind);
         if (item.tier === 2) {
@@ -101,8 +100,14 @@ window.addEventListener(
         section.append(target);
         if (!item.undoable) {
           const warning = create('p');
+          warning.classList.add('zmp-operation-cannot-undo');
           localize(warning, 'zmp-operation-cannot-undo');
           section.append(warning);
+        }
+        if (item.trashAutoEmptyDays !== undefined) {
+          const retention = create('p');
+          localize(retention, 'zmp-operation-trash-retention', { days: item.trashAutoEmptyDays });
+          section.append(retention);
         }
         if (item.beforeHTML !== null)
           addText(section, 'zmp-note-existing-label', renderHTML(item.beforeHTML));
@@ -113,7 +118,34 @@ window.addEventListener(
             renderHTML(item.afterHTML),
             true,
           );
-        if (item.metadata) renderMetadataChanges(document, localize, section, item.metadata);
+        const metadata = destructiveFields ?? item.metadata;
+        if (metadata) renderMetadataChanges(document, localize, section, metadata);
+        if (item.mergeImpact) {
+          const { discarded, tags, collections, relations } = item.mergeImpact;
+          for (const [key, counts] of [
+            ['zmp-change-merge-tags', tags],
+            ['zmp-change-merge-collections', collections],
+            ['zmp-change-merge-relations', relations],
+          ]) {
+            const summary = create('p');
+            localize(summary, key, counts);
+            section.append(summary);
+          }
+          const heading = create('h3');
+          localize(heading, 'zmp-change-merge-discarded');
+          section.append(heading);
+          for (const { item, fields } of discarded) {
+            const title = create('h4');
+            title.textContent = item;
+            section.append(title);
+            if (fields.length) renderMetadataChanges(document, localize, section, fields);
+            else {
+              const empty = create('p');
+              localize(empty, 'zmp-change-merge-discarded-empty');
+              section.append(empty);
+            }
+          }
+        }
         if (item.metrics) renderMetricsChanges(document, localize, section, item.metrics);
         if (item.text !== null)
           addText(section, 'zmp-note-addition-label', item.text, item.beforeHTML !== null);
@@ -141,6 +173,8 @@ window.addEventListener(
             localize(get('error'), 'zmp-change-duplicate-result', {
               keys: [...new Set(duplicateKeys)].join(', '),
             });
+          else if (result.items.some((item) => item.failureCode === 'TARGET_GONE'))
+            localize(get('error'), 'zmp-operation-target-gone');
           else localize(get('error'), 'zmp-note-result-' + result.state);
         }
       } catch {

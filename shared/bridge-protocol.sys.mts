@@ -76,6 +76,7 @@ export const wireErrorCodes = [
   'FORBIDDEN',
   'PROVIDER_UNAVAILABLE',
   'STATE_CHANGED',
+  'TARGET_GONE',
   'TAG_ALREADY_PRESENT',
   'TAG_ABSENT',
   'TAG_NOT_MANUAL',

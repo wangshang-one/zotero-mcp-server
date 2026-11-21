@@ -119,6 +119,10 @@ test('operation tools validate the discriminated batch and send only their fixed
     itemId = randomUUID();
   const item = { capability: 'note.create', parent: target, text: 'draft' };
   const collection = { libraryID: 1, key: 'COLL0001' };
+  const duplicate = { libraryID: 1, key: 'DUPL0001' };
+  const trash = { capability: 'item.trash', item: target };
+  const deleteCollection = { capability: 'collection.delete', collection };
+  const merge = { capability: 'item.merge', master: target, others: [duplicate] };
   const replace = { capability: 'note.replace', item: target, baseEtag: 'a'.repeat(64), text: 'replacement' };
   const metadata = {
     capability: 'metadata.edit',
@@ -162,6 +166,9 @@ test('operation tools validate the discriminated batch and send only their fixed
     identifier,
     { ...identifier, identifier: { type: 'isbn', value: '0-306-40615-2' } },
     metrics,
+    trash,
+    deleteCollection,
+    merge,
   ];
   const outputs = [
     { capability: 'note.create', target },
@@ -198,6 +205,14 @@ test('operation tools validate the discriminated batch and send only their fixed
       details: { identifier: { type: 'isbn', value: '9780306406157' }, duplicateKey: target.key },
     },
     { capability: metrics.capability, target },
+    { capability: trash.capability, target, tier: 2, details: { trash: true } },
+    {
+      capability: deleteCollection.capability,
+      target: collection,
+      tier: 2,
+      details: { itemCount: 1, subcollectionCount: 2 },
+    },
+    { capability: merge.capability, target, tier: 2, details: { others: [duplicate] } },
   ];
   const batch = {
     schema: 'library.operation.batch.v1',
@@ -248,6 +263,15 @@ test('operation tools validate the discriminated batch and send only their fixed
     ]);
     for (const [name, args] of [
       ['library_prepare', { items: [{ capability: 'trash.empty' }] }],
+      ['library_prepare', { items: [{ capability: 'item.delete-permanently', item: target }] }],
+      ['library_prepare', { items: [{ ...trash, recursive: true }] }],
+      ['library_prepare', { items: [{ ...deleteCollection, deleteItems: true }] }],
+      ['library_prepare', { items: [{ ...merge, others: [] }] }],
+      ['library_prepare', { items: [{ ...merge, others: Array.from({ length: 10 }, () => duplicate) }] }],
+      ['library_prepare', { items: [{ ...merge, others: [target] }] }],
+      ['library_prepare', { items: [{ ...merge, others: [duplicate, duplicate] }] }],
+      ['library_prepare', { items: [{ ...merge, others: [{ ...duplicate, libraryID: 2 }] }] }],
+      ['library_prepare', { items: [{ ...merge, chosenFields: { title: 'untrusted' } }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
       ['library_prepare', { items: [{ ...metrics, html: '<table></table>' }] }],
       ['library_prepare', { items: [{ ...metrics, tags: ['metrics/reviewed'] }] }],
