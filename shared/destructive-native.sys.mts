@@ -144,11 +144,9 @@ function protectNote(item: any, merge: boolean) {
     merge ||
     !note ||
     note.hasUserContent ||
-    Object.values(note.sections).some(({ status }) => status === 'reviewed') ||
-    note.table?.rows
-      .find(([field]) => field === 'status')
-      ?.slice(1)
-      .some((status) => status !== 'unreviewed')
+    note.status === 'reviewed' ||
+    note.sectionParts.some(({ reviewed }) => reviewed) ||
+    note.table?.legacyStatus?.values.some((status) => status !== 'unreviewed')
   )
     throw new BridgeError('FORBIDDEN');
 }

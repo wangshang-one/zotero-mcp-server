@@ -1,16 +1,20 @@
 import { notebookChange } from './capability-catalog.sys.mjs';
 import { BridgeError } from './gateway-error.sys.mjs';
-import { noteEtag, type LibraryItem } from './library-read-contract.sys.mjs';
+import { noteEtag, type LibraryIdentity, type LibraryItem } from './library-read-contract.sys.mjs';
 import {
   metricGrid,
   markNotebookReviewed,
   notebookBaseline,
+  notebookFingerprints,
   notebookPreviewText,
   parseNotebook,
   planNotebook,
+  planNotebookReview,
+  replacesNotebookParts,
   type NotebookPreview,
   type NotebookBaseline,
 } from './notebook-codec.sys.mjs';
+import { notebookProtectionKey, type NotebookProtectionStore } from './notebook-protection.sys.mjs';
 import { NativeNotebook, type NotebookDictionaryGuard } from './notebook-native.sys.mjs';
 import { type Command, type PreparedChange } from './note-mutation.sys.mjs';
 import { type NotebookWriteDetails, type OperationItem } from './operation-log.sys.mjs';
@@ -25,6 +29,7 @@ export class NativeNotebookWrites {
   constructor(
     private readonly zotero: any,
     private readonly hash: (text: string) => string,
+    private readonly protection: NotebookProtectionStore,
   ) {
     this.notebook = new NativeNotebook(zotero, hash);
   }
@@ -70,21 +75,40 @@ export class NativeNotebookWrites {
     if (notes.some(({ note }) => note.key !== target.key)) throw mismatch();
   }
 
-  private plan(
+  private async plan(
     input: ReturnType<typeof notebookChange>,
     definitions: NotebookDictionaryGuard['definitions'],
     before: string | null,
-    baseline?: NotebookBaseline,
+    baseline: NotebookBaseline | undefined,
+    target: LibraryItem,
+    identity?: LibraryIdentity,
   ) {
     const prior = before === null ? undefined : parseNotebook(before).note;
     if (before !== null && !prior) throw new BridgeError('INVALID_INPUT');
-    const plan = planNotebook(input, definitions, prior, baseline);
+    if (prior && !identity) throw new BridgeError('FORBIDDEN');
+    const key = identity && notebookProtectionKey(identity, target.key, this.hash);
+    const read = async () => {
+      const stored = await this.protection.read(key!);
+      const present = notebookFingerprints(prior!, this.hash);
+      return new Set([...stored].filter((part) => present.has(part)));
+    };
+    const parts = prior && replacesNotebookParts(input, prior) ? await read() : undefined;
+    const plan = planNotebook(input, definitions, prior, baseline, parts && { hash: this.hash, parts });
     if (!plan.note)
       throw new BridgeError(
         plan.issues.some(({ code }) => code === 'too-large') ? 'RESULT_TOO_LARGE' : 'INVALID_INPUT',
       );
-    const preview = this.preview(prior, plan.note);
-    return { ...plan, preview };
+    const reviewed = prior && plan.reviewReset && notebookFingerprints(prior, this.hash, true);
+    let protection;
+    if (reviewed && reviewed.size) {
+      const stored = parts ?? (await read());
+      const next = notebookFingerprints(plan.note, this.hash);
+      protection = {
+        key: key!,
+        parts: [...next].filter((part) => stored.has(part) || reviewed.has(part)).sort(),
+      };
+    }
+    return { ...plan, preview: this.preview(prior, plan.note), protection };
   }
 
   private preview(
@@ -148,9 +172,9 @@ export class NativeNotebookWrites {
       if (!item || item.deleted) throw mismatch();
       const before = await this.body(item, parent, check, true);
       await this.assertUnique(parent, target, check);
-      const html = markNotebookReviewed(before);
+      const { html, before: prior, note, baseline } = planNotebookReview(before, command.notebookBaseline);
       if (html === before) throw new BridgeError('NOTHING_TO_UNDO');
-      const tables = this.preview(parseNotebook(before).note, parseNotebook(html).note);
+      const tables = this.preview(prior, note);
       return {
         target,
         baseGuard: noteEtag(item, before, this.hash),
@@ -161,7 +185,7 @@ export class NativeNotebookWrites {
             parent: command.subject as LibraryItem,
             created: false,
             action: 'review',
-            baseline: null,
+            baseline,
             preview: tables,
           },
         },
@@ -188,7 +212,15 @@ export class NativeNotebookWrites {
     const definitions = await this.notebook.dictionary(parentID.libraryID, check, true);
     if (!definitions.guard) throw new BridgeError('INVALID_INPUT');
     await this.assertUnique(parent, target, check);
-    const plan = this.plan(input, definitions.report.definitions, before, command.notebookBaseline);
+    const plan = await this.plan(
+      input,
+      definitions.report.definitions,
+      before,
+      command.notebookBaseline,
+      target,
+      command.notebookIdentity,
+    );
+    check();
     return {
       target,
       baseGuard: note?.baseEtag ?? null,
@@ -260,19 +292,28 @@ export class NativeNotebookWrites {
     const input = notebookChange(command.input);
     if (!dictionaryGuard) throw mismatch();
     await this.notebook.verifyDictionary(dictionaryGuard, check);
-    const plan = this.plan(input, dictionaryGuard.definitions, state.body, command.notebookBaseline);
+    const plan = await this.plan(
+      input,
+      dictionaryGuard.definitions,
+      state.body,
+      command.notebookBaseline,
+      row.target,
+      row.identity,
+    );
+    check();
     if (this.hash(plan.html) !== row.afterHash || (row.tier === 1 && plan.needsReview)) throw mismatch();
     return {
       notebookState: state,
       html: plan.html,
       expected: plan.matches,
+      protection: plan.protection,
     };
   }
 
   async apply(
     row: Row,
     {
-      notebookState: { parent, item: current, create },
+      notebookState: { parent, item: current, create, body },
       html,
       expected,
     }: Awaited<ReturnType<NativeNotebookWrites['preflight']>>,
@@ -310,9 +351,20 @@ export class NativeNotebookWrites {
     const parsed = expected ? parseNotebook(saved).note : undefined;
     if (expected && (!parsed || !expected(parsed))) throw new BridgeError('NATIVE_FAILED');
     if (parent.deleted || parent.hasChanged()) throw mismatch();
+    const prior = body && html !== null ? parseNotebook(body).note : undefined;
+    const next = prior && (parsed ?? parseNotebook(saved).note);
+    let protection;
+    if (prior && next) {
+      const present = notebookFingerprints(next, this.hash);
+      protection = {
+        key: notebookProtectionKey(row.identity, row.target.key, this.hash),
+        present: new Set([...notebookFingerprints(prior, this.hash)].filter((part) => present.has(part))),
+      };
+    }
     const { notebook } = row.details;
     return {
       item,
+      protection,
       after: {
         afterHash: this.hash(saved),
         afterGuard: noteEtag(item, saved, this.hash),

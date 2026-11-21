@@ -87,7 +87,7 @@ async function graph(entries, destination) {
 }
 // Product closure: the Node entry plus these Zotero-side modules; workspace-boundaries.test reads this list.
 // prettier-ignore
-const nativeEntries=['library-read-native','note-native','note-read-host','native-read-socket','native-port-probe','settings-link','settings-ui'];
+const nativeEntries=['library-read-native','note-native','note-read-host','native-read-socket','native-port-probe','notebook-protection','settings-link','settings-ui'];
 await graph(['dist/src/live-cli.js'], 'bridge');
 await graph(
   nativeEntries.map((name) => 'dist/shared/' + name + '.sys.mjs'),

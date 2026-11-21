@@ -55,8 +55,21 @@ import {
   renderNotebook,
   type MetricResult,
 } from '../shared/notebook-codec.sys.mjs';
-import { dictionaryHTML, grid, notebookHTML, result, sectionPreview } from './notebook-fixture.js';
+import {
+  dictionaryHTML,
+  grid,
+  legacyGrid,
+  legacyNotebookHTML,
+  notebookHTML,
+  result,
+  sectionPreview,
+} from './notebook-fixture.js';
 import { NativeNoteAdapter } from '../shared/note-native.sys.mjs';
+import {
+  NOTEBOOK_PROTECTION_BYTES,
+  notebookProtectionKey,
+  NotebookProtectionStore,
+} from '../shared/notebook-protection.sys.mjs';
 import { createNoteReadHost } from '../shared/note-read-host.sys.mjs';
 import { hostFixture, libraryFixture, pairingRuntime } from './library-fixture.js';
 
@@ -751,15 +764,45 @@ function nativeFixture(allowTier2 = true) {
       }
     },
   };
-  const f = fixture(
-    new NativeNoteAdapter(read.z, hash, (callback, ms) => {
-      assert.equal(ms, LOOKUP_MS);
-      lookupTimers.add(callback);
-      return () => {
-        lookupTimers.delete(callback);
-      };
-    }),
-  );
+  let reviewState: unknown;
+  let reviewBackup: unknown;
+  let protectionReads = 0;
+  let protectionWrites = 0;
+  const protection = new NotebookProtectionStore({
+    async load() {
+      protectionReads++;
+      return structuredClone(reviewState);
+    },
+    async save(value) {
+      protectionWrites++;
+      reviewState = structuredClone(value);
+    },
+    async moveToBackup() {
+      if (reviewState === undefined) return;
+      reviewBackup = reviewState;
+      reviewState = undefined;
+    },
+  });
+  Object.assign(read.io, {
+    itemsErased: (items: { identity: (typeof binding.identities)[number]; key: string }[]) =>
+      protection.prune(
+        new Map(items.map(({ identity, key }) => [notebookProtectionKey(identity, key, hash), new Set()])),
+      ),
+  });
+  const reopenAdapter = () =>
+    new NativeNoteAdapter(
+      read.z,
+      hash,
+      (callback, ms) => {
+        assert.equal(ms, LOOKUP_MS);
+        lookupTimers.add(callback);
+        return () => {
+          lookupTimers.delete(callback);
+        };
+      },
+      protection,
+    );
+  const f = fixture(reopenAdapter());
   read.enable(binding.scope, f.client);
   const identity = (note: any) => ({ libraryID: note.libraryID, key: note.key });
   const update = (note: any, body: string) => {
@@ -784,6 +827,15 @@ function nativeFixture(allowTier2 = true) {
     second,
     parent,
     read,
+    reopenAdapter,
+    protection,
+    protectionState: () => structuredClone(reviewState),
+    protectionBackup: () => structuredClone(reviewBackup),
+    protectionReads: () => protectionReads,
+    protectionWrites: () => protectionWrites,
+    setProtectionState: (value: unknown) => {
+      reviewState = value;
+    },
     durable,
     append,
     update,
@@ -937,7 +989,7 @@ test('notebook appends preserve externally edited cells and bullets and only cha
   assert.ok(note.getNote().includes(outsideBullet + '<li><p>New bullet</p></li>'));
   assert.equal(parseNotebook(note.getNote()).note!.myNotes, '<h2>My notes</h2>' + myNotes);
 
-  const unchanged = result('R1', 'unreviewed', 13.5);
+  const unchanged = result('R1', 13.5);
   const replace = (power: number, sections = {}) => ({
     ...f.write([{ ...unchanged, fields: { ...unchanged.fields, power } }, result('R2'), result('R3')], note),
     sections,
@@ -961,11 +1013,18 @@ test('notebook appends preserve externally edited cells and bullets and only cha
   const bullet = await f.prepare([replaceBullet]);
   assert.equal(bullet.items[0]?.tier, 2);
   await f.engine.confirm(bullet.batchId, f.client, []);
-  f.update(note, note.getNote().replace('<td><p>unreviewed</p></td>', '<td><p>✓</p></td>'));
+  f.update(note, note.getNote().replace('Status: unreviewed', 'Status: ✓'));
   await assert.rejects(f.prepare([replace(5)]), { code: 'FORBIDDEN' });
-  const alias = await f.prepare([{ ...f.write([result('R4')], note), append: true }]);
+  const alias = await f.prepare([
+    {
+      ...f.write([result('R4')], note),
+      append: true,
+      sections: { innovations: ['New reviewed-note bullet'] },
+    },
+  ]);
   assert.equal((await f.engine.status(f.client, alias.batchId)).approval, 'automatic');
-  assert.ok(note.getNote().includes('<td><p>reviewed</p></td>'));
+  assert.equal(parseNotebook(note.getNote()).note?.status, 'unreviewed');
+  assert.ok(note.getNote().includes(outsideBullet + '<li><p>New bullet</p></li>'));
   assert.deepEqual(f.tags(), [['public', 0]]);
 });
 
@@ -1059,8 +1118,12 @@ test('notebook.write refuses protected result and section statuses and their ali
   const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
-  for (const status of ['reviewed', 'corrected', 'ok', '✓', '√', '已审核']) {
-    await assert.rejects(f.prepare([f.write([result('R1', status)])]), { code: 'FORBIDDEN' });
+  await assert.rejects(f.prepare([{ ...f.write(), status: 'reviewed' }]), { code: 'INVALID_INPUT' });
+  for (const status of ['reviewed', 'corrected', 'rejected', 'OK', '✓', '√', '已审核']) {
+    const row = result();
+    await assert.rejects(f.prepare([f.write([{ ...row, fields: { ...row.fields, status } }])]), {
+      code: 'FORBIDDEN',
+    });
     for (const section of ['innovations', 'breakthroughs', 'limitations']) {
       const sections = { [section]: { status, bullets: [] } };
       await assert.rejects(f.prepare([{ ...f.write(), sections }]), { code: 'INVALID_INPUT' });
@@ -1112,7 +1175,7 @@ test('notebook writes preserve exact reviewed cell HTML and reject changes made 
   const citation =
     '<span class="citation" data-citation="{}"><span class="citation-item">(Author, 2026)</span></span>';
   const annotation = '<a data-annotation="{}" href="zotero://open-pdf/library/items/ABCDEFGH">Fig. 1</a>';
-  const original = notebookHTML(renderNotebook(grid('R1', 'reviewed')))
+  const original = notebookHTML(undefined, '', 'reviewed')
     .replace('<p>R1</p>', '<p><strong>R1</strong></p>')
     .replace('p. 2, Fig. 1', citation + ' ' + annotation)
     .replace('Generated result', 'first line\nsecond line')
@@ -1124,6 +1187,7 @@ test('notebook writes preserve exact reviewed cell HTML and reject changes made 
   ]);
   assert.equal((await f.confirm(replacement)).state, 'committed');
   const saved = note.getNote();
+  assert.equal(parseNotebook(saved).note?.status, 'unreviewed');
   assert.match(saved, /&lt;sup&gt;literal&lt;\/sup&gt;/);
   const before = parseNotebook(original).note!.table!;
   const after = parseNotebook(saved).note!.table!;
@@ -1135,42 +1199,213 @@ test('notebook writes preserve exact reviewed cell HTML and reject changes made 
   assert.match(saved, /first line\nsecond line/);
   const setNote = note.setNote;
   note.setNote = (html: string) => setNote(html.replace('<sup>2</sup>', '2'));
-  const altered = await f.prepare([f.write([result('R3')], note)]);
+  const altered = await f.prepare([{ ...f.write([result('R3')], note), append: true }]);
   assert.equal((await f.confirm(altered)).state, 'unknown');
   assert.equal((await f.engine.status(f.client, altered.batchId)).state, 'failed');
   assert.equal(note.getNote(), saved);
+});
+
+test('reviewed results and bullets survive an AI reset, operation-log eviction and restart', async (t) => {
+  for (const method of ['Zotero editor', 'Mark all reviewed']) {
+    await t.test(method, async (t) => {
+      const f = notebookFixture();
+      t.after(() => f.engine.close());
+      await f.ready();
+      const created = await f.confirm(
+        await f.prepare([{ ...f.write(), sections: { innovations: ['Reviewed bullet'] } }]),
+      );
+      const note = f.durable.get(created.items[0]!.target!.key)!.item;
+      if (method === 'Zotero editor')
+        f.update(note, note.getNote().replace('Status: unreviewed', 'Status: 已审核'));
+      else
+        assert.equal(
+          (await f.engine.markNotebookReviewed(f.identity(f.parent), f.identity(note)))?.state,
+          'committed',
+        );
+      await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+      const appended = await f.prepare([
+        {
+          ...f.write([result('R2')], note),
+          append: true,
+          sections: { innovations: ['New bullet'] },
+        },
+      ]);
+      assert.equal((await f.engine.status(f.client, appended.batchId)).state, 'committed');
+      assert.equal(parseNotebook(note.getNote()).note?.status, 'unreviewed');
+      const edits = () => [
+        f.write([result('R1', 100), result('R2')], note),
+        { ...f.write([result('R2')], note), sections: { innovations: ['Changed'] } },
+      ];
+      for (const edit of edits()) await assert.rejects(f.prepare([edit]), { code: 'FORBIDDEN' });
+      const changeNewContent = {
+        ...f.write([result('R2', 100)], note),
+        sections: { innovations: ['Reviewed bullet', 'Updated new bullet'] },
+      };
+      const updated = await f.prepare([changeNewContent]);
+      assert.equal((await f.engine.status(f.client, updated.batchId)).state, 'committed');
+
+      await f.advance(RETENTION_MS + 1);
+      await f.engine.close();
+      const restarted = new LibraryOperations({ ...f.ports, adapter: f.reopenAdapter() });
+      t.after(() => restarted.close());
+      await restarted.initialize();
+      assert.ok(!f.log().batches.some(({ id }) => id === appended.batchId));
+      for (const edit of edits())
+        await assert.rejects(restarted.prepare(f.client, [edit], signal()), { code: 'FORBIDDEN' });
+    });
+  }
+});
+
+test('unreadable review protection only blocks writes that need it', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const corrupt = 'invalid protection data';
+  f.setProtectionState(corrupt);
+  const created = await f.confirm(await f.prepare([f.write()]));
+  assert.equal(created.state, 'committed');
+  assert.equal(f.protectionReads(), 0);
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const append = (id: string) => ({ ...f.write([result(id)], note), append: true });
+  const appended = await f.prepare([append('R2')]);
+  assert.equal(f.protectionReads(), 0);
+  assert.equal((await f.confirm(appended)).state, 'committed');
+  assert.deepEqual(parseNotebook(note.getNote()).note?.table?.ids, ['R1', 'R2']);
+  await assert.rejects(f.prepare([f.write([result('R1', 99)], note)]), { code: 'STATE_STORE_UNAVAILABLE' });
+
+  f.update(note, note.getNote().replace('Status: unreviewed', 'Status: reviewed'));
+  await assert.rejects(f.prepare([append('R3')]), { code: 'STATE_STORE_UNAVAILABLE' });
+  assert.equal(f.protectionWrites(), 0);
+  assert.equal(f.protectionState(), corrupt);
+
+  f.setProtectionState(undefined);
+  const pending = await f.prepare([append('R3')]);
+  assert.equal(f.protectionWrites(), 0);
+  f.setProtectionState(corrupt);
+  await assert.rejects(f.confirm(pending), { code: 'STATE_STORE_UNAVAILABLE' });
+  assert.equal((await f.engine.status(f.client, pending.batchId)).state, 'failed');
+  assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
+  assert.equal(f.protectionState(), corrupt);
+});
+
+test('reset review protection moves unreadable state aside and replaces the single backup', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const key = hash('note');
+  const corrupt = 'invalid protection data';
+  f.setProtectionState(corrupt);
+  await assert.rejects(f.protection.read(key), { code: 'STATE_STORE_UNAVAILABLE' });
+  await f.engine.resetNotebookProtection();
+  assert.equal(f.protectionBackup(), corrupt);
+  assert.deepEqual(await f.protection.read(key), new Set());
+  const replacement = { format: 1, notes: [[key, [hash('part')]]] };
+  f.setProtectionState(replacement);
+  await f.engine.resetNotebookProtection();
+  assert.deepEqual(f.protectionBackup(), replacement);
+  assert.equal(f.protectionState(), undefined);
+  await f.engine.resetNotebookProtection();
+  assert.deepEqual(f.protectionBackup(), replacement);
+  assert.deepEqual(await f.protection.read(key), new Set());
+});
+
+test('review protection prunes removed parts and permanent deletions and allows reused result IDs', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const note = f.first;
+  const key = notebookProtectionKey(binding.identities[0]!, note.key, hash);
+  for (let i = 1; i <= 12; i++) {
+    f.update(note, notebookHTML(renderNotebook(grid('R' + i)), '', 'reviewed'));
+    const add = { ...f.write([result('new' + i)], note), append: true };
+    assert.equal((await f.confirm(await f.prepare([add]))).state, 'committed');
+    assert.deepEqual(await f.protection.read(key), new Set([hash(JSON.stringify(['result', 'R' + i]))]));
+    assert.equal((f.protectionState() as { notes: unknown[] }).notes.length, 1);
+  }
+
+  // A user removes the reviewed column, and the next AI append reuses its ID.
+  f.update(note, notebookHTML(renderNotebook(grid('new12'))));
+  const reused = { ...f.write([result('R12')], note), append: true };
+  assert.equal((await f.confirm(await f.prepare([reused]))).state, 'committed');
+  assert.deepEqual(f.protectionState(), { format: 1, notes: [] });
+  const replace = f.write([result('R12', 99)], note);
+  assert.equal((await f.confirm(await f.prepare([replace]))).state, 'committed');
+
+  f.update(note, notebookHTML(renderNotebook(grid('R12')), '', 'reviewed'));
+  assert.equal(
+    (await f.confirm(await f.prepare([{ ...f.write([result('R13')], note), append: true }]))).state,
+    'committed',
+  );
+  const deletion = { [note.id]: f.identity(note) };
+  f.read.notify('trash', 'item', [note.id], deletion);
+  assert.equal((await f.protection.read(key)).size, 1);
+  f.read.items.delete(note.id);
+  f.read.notify('delete', 'item', [note.id], deletion);
+  assert.equal((await f.protection.read(key)).size, 0);
+  assert.deepEqual(f.protectionState(), { format: 1, notes: [] });
+});
+
+test('notebook review protection enforces per-note and file budgets before replacing state', async () => {
+  const parts = Array.from({ length: 200 }, (_, i) => hash('part' + i));
+  const rowBytes = Buffer.byteLength(JSON.stringify([hash('note'), parts])) + 1;
+  const rows = Math.floor((NOTEBOOK_PROTECTION_BYTES - 32) / rowBytes);
+  let file: unknown = {
+    format: 1,
+    notes: Array.from({ length: rows }, (_, i) => [hash('note' + i), parts]),
+  };
+  const original = file;
+  const store = new NotebookProtectionStore({
+    async load() {
+      return file;
+    },
+    async save(value) {
+      file = value;
+    },
+    async moveToBackup() {},
+  });
+  const newKey = hash('new note');
+  assert.equal((await store.read(hash('note0'))).size, 200);
+  await assert.rejects(store.replace(new Map([[newKey, parts]])), { code: 'RESULT_TOO_LARGE' });
+  await assert.rejects(store.replace(new Map([[newKey, [...parts, hash('extra')]]])), {
+    code: 'RESULT_TOO_LARGE',
+  });
+  assert.equal(file, original);
+  await store.prune(new Map([[hash('note0'), new Set()]]));
+  await store.replace(new Map([[newKey, parts]]));
+  assert.equal((await store.read(hash('note0'))).size, 0);
+  assert.equal((await store.read(newKey)).size, 200);
 });
 
 test('native Mark all reviewed is a user operation with guarded undo and no extra confirmation', async (t) => {
   const f = notebookFixture(false);
   t.after(() => f.engine.close());
   await f.ready();
-  const original =
-    '<div data-schema-version="9">' +
-    notebookHTML(
-      renderNotebook(grid()).replace('<table>', '<table style="width: 90%">'),
-      '<p>My own notes</p>',
-    ).replace('Status: unreviewed</p>', 'Status: <b>ok</b></p>') +
-    '</div>';
-  f.update(f.first, original);
-  const before = f.saves();
-  const marked = await f.engine.markNotebookReviewed(f.identity(f.parent), f.identity(f.first));
-  assert.equal(marked?.state, 'committed');
-  assert.equal(marked?.approval, 'user');
-  assert.equal(marked?.items[0]?.undoState, 'available');
-  assert.equal(f.saves(), before + 1);
-  assert.deepEqual(f.engine.pending(), []);
-  const saved = f.first.getNote();
-  assert.match(saved, /<table style="width: 90%">/);
-  assert.equal(parseNotebook(saved).note!.myNotes, '<h2>My notes</h2><p>My own notes</p>');
-  assert.ok(!saved.includes('unreviewed'));
-  assert.equal(f.engine.history(NATIVE_NOTEBOOK_CLIENT)[0]?.batchId, marked!.batchId);
-  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
-  const undo = await f.engine.undoFromSettings(NATIVE_NOTEBOOK_CLIENT, { batchId: marked!.batchId });
-  const restored = await f.engine.confirm(undo.batchId, NATIVE_NOTEBOOK_CLIENT, [undo.items[0]!.itemId]);
-  assert.equal(restored.state, 'committed');
-  assert.equal(f.first.getNote(), original);
-  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+  const wrap = (html: string) =>
+    '<div data-schema-version="9">' + html.replace('<table>', '<table style="width: 90%">') + '</div>';
+  const ownNotes = '<p>My own notes</p>';
+  for (const original of [
+    wrap(notebookHTML(undefined, ownNotes)),
+    wrap(notebookHTML(undefined, ownNotes, '<b>ok</b>')),
+    wrap(legacyNotebookHTML(renderNotebook(legacyGrid('R1', '✓')), ownNotes, ['ok', '已审核', '√'])),
+  ]) {
+    f.update(f.first, original);
+    const before = f.saves();
+    const marked = await f.engine.markNotebookReviewed(f.identity(f.parent), f.identity(f.first));
+    assert.equal(marked?.state, 'committed');
+    assert.equal(marked?.approval, 'user');
+    assert.equal(marked?.items[0]?.undoState, 'available');
+    assert.equal(f.saves(), before + 1);
+    assert.deepEqual(f.engine.pending(), []);
+    assert.equal(f.first.getNote(), wrap(notebookHTML(undefined, ownNotes, 'reviewed')));
+    assert.equal(await f.engine.markNotebookReviewed(f.identity(f.parent), f.identity(f.first)), undefined);
+    assert.equal(f.engine.history(NATIVE_NOTEBOOK_CLIENT)[0]?.batchId, marked!.batchId);
+    assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+    const undo = await f.engine.undoFromSettings(NATIVE_NOTEBOOK_CLIENT, { batchId: marked!.batchId });
+    const restored = await f.engine.confirm(undo.batchId, NATIVE_NOTEBOOK_CLIENT, [undo.items[0]!.itemId]);
+    assert.equal(restored.state, 'committed');
+    assert.equal(f.first.getNote(), original);
+    assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+  }
 });
 
 test('dictionary changes preserve historical cells and list dropped unreviewed results in native review', async (t) => {
@@ -1179,10 +1414,10 @@ test('dictionary changes preserve historical cells and list dropped unreviewed r
   await f.ready();
   const created = await f.confirm(await f.prepare([f.write([result('R1'), result('R2'), result('R3')])]));
   const note = f.durable.get(created.items[0]!.target!.key)!.item;
-  const prior = grid('R1', 'reviewed').map((row, i) => [
+  const prior = legacyGrid('R1', 'reviewed').map((row, i) => [
     ...row,
-    grid('R2')[i]![1]!,
-    grid('R3', 'rejected')[i]![1]!,
+    legacyGrid('R2')[i]![1]!,
+    legacyGrid('R3', 'rejected')[i]![1]!,
   ]);
   prior.find(([field]) => field === 'source')![3] = '';
   prior.find(([field]) => field === 'quote')![1] = 'quoted first line\nquoted second line';
@@ -1195,7 +1430,7 @@ test('dictionary changes preserve historical cells and list dropped unreviewed r
   const emptyAnnotation = '<td><p><span data-annotation="{}"></span></p></td>';
   f.update(
     note,
-    notebookHTML(renderNotebook(prior)).replace(
+    legacyNotebookHTML(renderNotebook(prior)).replace(
       '<td><p>annotated historical row</p></td><td><p></p></td>',
       '<td><p>annotated historical row</p></td>' + emptyAnnotation,
     ),
@@ -2386,8 +2621,13 @@ test('item.trash preserves definitions and protected notebook, including through
   t.after(() => f.engine.close());
   await f.ready();
   const note = f.first;
-  for (const status of ['reviewed', 'corrected', 'rejected']) {
-    f.update(note, notebookHTML(renderNotebook(grid('R1', status))));
+  for (const html of [
+    notebookHTML(undefined, '', 'reviewed'),
+    ...['reviewed', 'corrected', 'rejected'].map((status) =>
+      legacyNotebookHTML(renderNotebook(legacyGrid('R1', status))),
+    ),
+  ]) {
+    f.update(note, html);
     for (const item of [note, f.parent])
       await assert.rejects(f.prepare([{ capability: 'item.trash', item: f.identity(item) }]), {
         code: 'FORBIDDEN',

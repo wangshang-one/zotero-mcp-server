@@ -14,6 +14,7 @@ import { NativeItemMetadata } from './item-metadata-native.sys.mjs';
 import { NOTEBOOK_WRITE } from './notebook-codec.sys.mjs';
 import { assertOrdinaryNote } from './notebook-native.sys.mjs';
 import { NativeNotebookWrites } from './notebook-write-native.sys.mjs';
+import type { NotebookProtectionStore } from './notebook-protection.sys.mjs';
 import { NOTE_HISTORY_LENGTH, previewExcerpt } from './item-metadata.sys.mjs';
 import {
   BatchConflict,
@@ -66,13 +67,18 @@ export class NativeNoteAdapter implements OperationAdapter {
   constructor(
     private readonly zotero: any,
     private readonly hash: Hash,
-    schedule?: ConstructorParameters<typeof NativeIdentifierAdds>[3],
+    schedule: ConstructorParameters<typeof NativeIdentifierAdds>[3],
+    private readonly protection: NotebookProtectionStore,
   ) {
     this.libraryChanges = new NativeLibraryChanges(zotero, hash);
     this.destructive = new NativeDestructiveChanges(zotero, hash);
     this.metadata = new NativeItemMetadata(zotero, hash);
     this.identifierAdds = new NativeIdentifierAdds(zotero, hash, this.libraryChanges, schedule);
-    this.notebookWrites = new NativeNotebookWrites(zotero, hash);
+    this.notebookWrites = new NativeNotebookWrites(zotero, hash, protection);
+  }
+
+  resetNotebookProtection() {
+    return this.protection.reset();
   }
 
   private lookup(identity: LibraryItem) {
@@ -294,6 +300,7 @@ export class NativeNoteAdapter implements OperationAdapter {
       return;
     }
     let rolledBack = false;
+    const pruneProtection = new Map<string, ReadonlySet<string>>();
     const mutate = async () => {
       this.zotero.DB.addCurrentCallback('rollback', () => {
         rolledBack = true;
@@ -353,6 +360,13 @@ export class NativeNoteAdapter implements OperationAdapter {
       await arm();
       // A filesystem await separates the marker from the first native write.
       const items = await preflight();
+      const rememberProtection = new Map<string, string[]>();
+      for (const state of items) {
+        if (state && 'notebookState' in state && state.protection)
+          rememberProtection.set(state.protection.key, state.protection.parts);
+      }
+      // Seal review evidence before the notes lose their reviewed status.
+      if (rememberProtection.size) await this.protection.replace(rememberProtection);
       const auxiliaryNotes = new Map<any, { before: string; indexes: number[] }>();
       for (const [index, state] of items.entries()) {
         if (!state || !('collection' in state) || !state.item?.isNote()) continue;
@@ -409,6 +423,7 @@ export class NativeNoteAdapter implements OperationAdapter {
               throw error;
             });
           after.push(result.after);
+          if (result.protection) pruneProtection.set(result.protection.key, result.protection.present);
           noteRows.set(result.item, index);
           continue;
         }
@@ -500,6 +515,8 @@ export class NativeNoteAdapter implements OperationAdapter {
         throw new BridgeError('NATIVE_FAILED');
       throw error;
     }
+    // Pruning before commit could drop protection for a write that rolls back.
+    if (pruneProtection.size) await this.protection.prune(pruneProtection).catch(() => {});
   }
 
   async reconcile(

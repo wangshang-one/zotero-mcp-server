@@ -64,6 +64,8 @@ export interface SettingsBackend {
   setClientAutomatic?(client: string, capabilityId: string, enabled: boolean): Promise<void>;
   setClientTier2?(client: string, enabled: boolean): Promise<void>;
   notebookDiagnostics?(): { libraries: number; notes: number; milliseconds: number };
+  notebookProtectionUnavailable?(): boolean;
+  resetNotebookProtection?(): Promise<void>;
   noteOperations?(): OperationReview[];
   operationHistory?(client: string): OperationResult[];
   operationDescriptions?(
@@ -269,6 +271,8 @@ export function mountPreferences(
     viewFailed = false;
   const nativeHistory = doc.createElementNS(xul, 'button') as NativeElement;
   const notebookDiagnostics = doc.createElementNS(html, 'p') as HTMLElement;
+  const resetProtection = doc.createElementNS(xul, 'button') as NativeElement;
+  const protectionFeedback = doc.createElementNS(html, 'p') as HTMLElement;
   if (backend.notebookDiagnostics) {
     localize(nativeHistory, 'zmp-notebook-native-history');
     get('operation-history').before(nativeHistory, notebookDiagnostics);
@@ -280,6 +284,17 @@ export function mountPreferences(
   }
   const dialogs = new Set<Window>(),
     listeners: (() => void)[] = [];
+  if (backend.resetNotebookProtection) {
+    localize(resetProtection, 'zmp-notebook-protection-reset');
+    localize(protectionFeedback, 'zmp-notebook-protection-unavailable');
+    get('operation-history').before(resetProtection, protectionFeedback);
+    const confirmReset = async () => {
+      const prompt = await doc.l10n.formatValue('zmp-notebook-protection-confirm');
+      if (!busy && !disposed && win.confirm(prompt)) await action(() => backend.resetNotebookProtection!());
+    };
+    resetProtection.addEventListener('command', confirmReset);
+    listeners.push(() => resetProtection.removeEventListener('command', confirmReset));
+  }
   const rows = new Map<
     string,
     {
@@ -352,6 +367,8 @@ export function mountPreferences(
       if (view.availability) localize(get(id + '-status'), settingsSourceStatus(view, source));
     }
     const diagnostics = backend.notebookDiagnostics?.();
+    resetProtection.disabled = busy || !!view.faulted;
+    protectionFeedback.hidden = !backend.notebookProtectionUnavailable?.();
     if (diagnostics)
       localize(notebookDiagnostics, 'zmp-notebook-index-diagnostics', {
         ...diagnostics,

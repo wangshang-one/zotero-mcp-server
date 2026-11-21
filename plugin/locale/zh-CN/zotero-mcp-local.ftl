@@ -269,10 +269,15 @@ zmp-notebook-review-counts = { $unreviewed } 项待审核，{ $reviewed } 项已
 zmp-notebook-native-history =
     .label = Zotero 操作记录
 zmp-notebook-index-diagnostics = AI Notebook 索引：{ $libraries } 个文库，{ $notes } 篇笔记，重建用时 { $milliseconds } 毫秒
+zmp-notebook-protection-reset =
+    .label = 重置审核保护
+zmp-notebook-protection-confirm = 要重置此 Zotero 配置文件的审核保护吗？这会移除当前状态为未审核的 AI Notebook 中先前已审核内容的保护，AI 写入可再次替换这些内容。当前文件将保留为备份，并替换旧备份。
+zmp-notebook-protection-unavailable = 无法读取或保存 AI Notebook 的审核保护文件。如需重新创建文件，请在扩展设置中选择“重置审核保护”。
+zmp-notebook-protection-limit = 此更改会超出 AI Notebook 审核保护的容量上限。笔记未保存。
 
 zmp-notebook-outcome-refreshed = 已刷新 AI Notebook 的审核状态。
-zmp-notebook-outcome-marked = AI Notebook 的所有条目均已标记为已审核。
-zmp-notebook-outcome-already-reviewed = AI Notebook 的所有条目此前均已审核。
+zmp-notebook-outcome-marked = 已将 AI Notebook 标记为已审核。
+zmp-notebook-outcome-already-reviewed = AI Notebook 此前已审核。
 zmp-notebook-outcome-missing = 未找到此条目的 AI Notebook。
 zmp-notebook-outcome-busy = AI Notebook 操作正忙，请稍后重试。
 zmp-notebook-outcome-changed = AI Notebook 在操作期间发生变化。请等待编辑器保存后重试。

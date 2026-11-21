@@ -270,10 +270,15 @@ zmp-notebook-review-counts = { $unreviewed } unreviewed, { $reviewed } reviewed,
 zmp-notebook-native-history =
     .label = Zotero operations
 zmp-notebook-index-diagnostics = AI Notebook index rebuilt in { $milliseconds } ms across { $libraries } libraries ({ $notes } notes).
+zmp-notebook-protection-reset =
+    .label = Reset review protection
+zmp-notebook-protection-confirm = Reset review protection for this Zotero profile? This removes protection for earlier reviewed parts of AI Notebooks that are now unreviewed, so AI writes may replace them again. The current file is kept as a backup and replaces any older backup.
+zmp-notebook-protection-unavailable = The AI Notebook review protection file could not be read or saved. To start a new file, use Reset review protection in the add-on settings.
+zmp-notebook-protection-limit = This change would exceed the AI Notebook review protection limit. The notebook was not saved.
 
 zmp-notebook-outcome-refreshed = AI Notebook review state refreshed.
-zmp-notebook-outcome-marked = All AI Notebook entries are marked reviewed.
-zmp-notebook-outcome-already-reviewed = All AI Notebook entries were already reviewed.
+zmp-notebook-outcome-marked = The AI Notebook was marked reviewed.
+zmp-notebook-outcome-already-reviewed = The AI Notebook was already reviewed.
 zmp-notebook-outcome-missing = No AI Notebook was found for this item.
 zmp-notebook-outcome-busy = The AI Notebook operation is busy. Try again in a moment.
 zmp-notebook-outcome-changed = The AI Notebook changed while the operation was running. Wait for the editor to save, then try again.

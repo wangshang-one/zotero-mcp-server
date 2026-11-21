@@ -3,7 +3,6 @@ import { DatabaseSync } from 'node:sqlite';
 import { test, type TestContext } from 'node:test';
 import { NativeNotebook } from '../shared/notebook-native.sys.mjs';
 import {
-  encodeReview,
   NOTEBOOK_INDEX_LIMIT,
   saveNotebookIndex,
   type IndexEnvironment,
@@ -11,7 +10,7 @@ import {
 } from '../shared/notebook-index-file.sys.mjs';
 import { NOTEBOOK_MARKER } from '../shared/notebook-codec.sys.mjs';
 import { libraryFixture, pairingRuntime } from './library-fixture.js';
-import { notebookHTML } from './notebook-fixture.js';
+import { legacyNotebookHTML, notebookHTML } from './notebook-fixture.js';
 
 function deferred() {
   let resolve!: () => void;
@@ -171,8 +170,8 @@ function indexFixture(t: TestContext) {
   };
 }
 
-const unreviewed = { unreviewed: 4, reviewed: 0, issues: 0 };
-const reviewed = { unreviewed: 0, reviewed: 4, issues: 0 };
+const unreviewed = { unreviewed: 1, reviewed: 0, issues: 0 };
+const reviewed = { unreviewed: 0, reviewed: 1, issues: 0 };
 const reviewedHTML = notebookHTML().replaceAll('unreviewed', 'reviewed');
 
 test('native notebook review refresh works without a window performance global', async (t) => {
@@ -308,8 +307,42 @@ test('missing, corrupt, format, rules and library identity changes trigger backg
     await index.close();
     valid = f.state.file!;
     const { format, rules, identity } = JSON.parse(valid);
-    assert.deepEqual({ format, rules, identity }, { format: 1, rules: 2, identity: f.environment });
+    assert.deepEqual({ format, rules, identity }, { format: 2, rules: 3, identity: f.environment });
   }
+});
+
+test('format 1 index stays intact until the rebuild publishes notebook-level review states', async (t) => {
+  const f = indexFixture(t);
+  const pending = f.add(100);
+  const complete = f.add(101);
+  const first = f.add(200, 100);
+  const second = f.add(201, 101);
+  f.modify(first.id, legacyNotebookHTML(undefined, '', ['reviewed', 'unreviewed', '✓']));
+  f.modify(second.id, legacyNotebookHTML('<p>No source available</p>', '', ['OK', '√', '已审核']));
+  const old = JSON.stringify({
+    format: 1,
+    rules: 2,
+    identity: f.environment,
+    watermark: Math.floor(f.state.now / 1000),
+    rows: [
+      [1, first.id, first.key, pending.id, pending.key, 0, 1, 'EVB'],
+      [1, second.id, second.key, complete.id, complete.key, 0, 1, 'DA'],
+    ],
+  });
+  f.state.file = old;
+  const index = f.open();
+  await index.start([1]);
+  assert.equal(f.state.searches, 1);
+  assert.deepEqual(index.reviewState(pending), unreviewed);
+  assert.deepEqual(index.reviewState(complete), reviewed);
+  assert.equal(f.state.file, old);
+  await index.close();
+  const { format, rules, rows } = JSON.parse(f.state.file!);
+  assert.deepEqual([format, rules], [2, 3]);
+  assert.deepEqual(
+    rows.map((row: IndexRow) => row[7]),
+    ['unreviewed', 'reviewed'],
+  );
 });
 
 test('notebook index rebuilds through Search when a metadata query fails', async (t) => {
@@ -394,7 +427,7 @@ test('notebook index coalesces Notifier saves and flushes pending review at shut
   await f.tick(500);
   assert.equal(f.state.writes, 1);
   const [{ 7: savedReview }] = JSON.parse(f.state.file!).rows;
-  assert.equal(savedReview, encodeReview(['reviewed'], ['reviewed', 'reviewed', 'reviewed']));
+  assert.equal(savedReview, 'reviewed');
   f.modify(200, notebookHTML());
   index.notify('modify', 'item', [200]);
   await index.close();
@@ -437,12 +470,8 @@ test('full rebuild yields between note batches before publishing a complete file
   assert.equal(JSON.parse(f.state.file!).rows.length, 70);
 });
 
-test('notebook index grows by about 100 bytes per notebook with all result slots used', async (t) => {
+test('notebook index grows by at most 100 bytes per notebook', async (t) => {
   const f = indexFixture(t);
-  const review = encodeReview(
-    Array.from({ length: 50 }, () => 'corrected'),
-    ['unreviewed', 'reviewed', 'reviewed'],
-  );
   const rows: IndexRow[] = Array.from({ length: 1000 }, (_, i) => [
     100,
     1000000 + i,
@@ -451,7 +480,7 @@ test('notebook index grows by about 100 bytes per notebook with all result slots
     'P' + String(i).padStart(7, '0'),
     1795276800,
     10000,
-    review,
+    'unreviewed',
   ]);
   const size = async (entries: IndexRow[]) => {
     await saveNotebookIndex(
@@ -468,5 +497,5 @@ test('notebook index grows by about 100 bytes per notebook with all result slots
     full = await size(rows);
   assert.ok(full - base <= 100 * rows.length);
   assert.ok(full < NOTEBOOK_INDEX_LIMIT);
-  t.diagnostic(`${(full - base) / rows.length} bytes per entry for ${rows.length} notebooks with 50 results`);
+  t.diagnostic(`${(full - base) / rows.length} bytes per entry for ${rows.length} notebooks`);
 });

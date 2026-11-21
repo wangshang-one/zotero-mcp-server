@@ -223,6 +223,8 @@ function createRun(rootURI, previous) {
     const { NativeNoteAdapter } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-native.sys.mjs',
     );
+    const { NotebookProtectionStore, NOTEBOOK_PROTECTION_BYTES, notebookProtectionKey } =
+      ChromeUtils.importESModule('resource://zotero-mcp-local/notebook-protection.sys.mjs');
     const { createNoteReadHost, OPERATION_LOG_BYTES } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-read-host.sys.mjs',
     );
@@ -238,12 +240,31 @@ function createRun(rootURI, previous) {
     const { AddonManager } = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),
       { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
     const notebookIndexPath = PathUtils.join(directory, 'notebook-index.json');
+    const protectionPath = PathUtils.join(directory, 'notebook-protection.json');
+    const protection = new NotebookProtectionStore({
+      ...store('notebook-protection', NOTEBOOK_PROTECTION_BYTES),
+      async moveToBackup() {
+        try {
+          await IOUtils.move(protectionPath, protectionPath + '.bak', { noOverwrite: false });
+        } catch (error) {
+          if (error.name !== 'NotFoundError') throw error;
+        }
+      },
+    });
     source = new NativeLibraryReader(Zotero, {
       hash,
       stat: (path) => IOUtils.stat(path),
       read: (path, options) => IOUtils.read(path, options),
       yield: () => Zotero.Promise.delay(0),
       schedule: runtime.schedule,
+      itemsErased: (items) =>
+        protection
+          .prune(
+            new Map(
+              items.map(({ identity, key }) => [notebookProtectionKey(identity, key, hash), new Set()]),
+            ),
+          )
+          .catch(() => {}),
       notebookIndex: {
         profile: identity.instanceId,
         now: runtime.now,
@@ -283,7 +304,7 @@ function createRun(rootURI, previous) {
       scopeStore: store('library-scope', 8192),
       serviceStore,
       operationStore: store('operation-log', OPERATION_LOG_BYTES),
-      noteAdapter: new NativeNoteAdapter(Zotero, hash, runtime.schedule),
+      noteAdapter: new NativeNoteAdapter(Zotero, hash, runtime.schedule, protection),
       source,
       userLibraryID: Zotero.Libraries.userLibraryID,
       directory: () => source.directory(),
@@ -313,6 +334,11 @@ function createRun(rootURI, previous) {
       host.operations.markNotebookReviewed(parent, note),
     );
     host.backend.notebookDiagnostics = () => source.notebookDiagnostics();
+    host.backend.notebookProtectionUnavailable = () => protection.unavailable;
+    host.backend.resetNotebookProtection = () => {
+      current();
+      return host.operations.resetNotebookProtection();
+    };
     const setEnabled = host.backend.setServiceEnabled;
     host.backend.setServiceEnabled = async (enabled) => {
       current();

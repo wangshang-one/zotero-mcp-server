@@ -413,6 +413,7 @@ test('notebook read tools map strict model arguments and project typed responses
           note,
           etag: 'a'.repeat(64),
           marker: null,
+          status: 'unreviewed',
           sections: emptySections,
           results: [result()],
           issues: [],

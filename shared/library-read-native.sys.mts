@@ -27,6 +27,7 @@ export type NativeLibraryIO = {
   yield(): Promise<void>;
   schedule?(callback: () => void, ms: number): () => void;
   notebookIndex?: NotebookIndexIO;
+  itemsErased?(items: { identity: LibraryIdentity; key: string }[]): Promise<void>;
 };
 const MAX_IDS = 10000,
   MAX_CACHE = 1024 * 1024,
@@ -68,9 +69,22 @@ export class NativeLibraryReader implements LibraryReadAPI {
     // Subscription reads no library contents, including when Library is off.
     this.observer = zotero.Notifier.registerObserver(
       {
-        notify: (action: string, type: string, ids: number[], data: Record<number, object>) => {
+        notify: (
+          action: string,
+          type: string,
+          ids: number[],
+          data?: Record<number, { key?: string; libraryID?: number; mcpNotebookWrite?: boolean }>,
+        ) => {
           this.epoch++;
           this.notebook.notify(action, type, ids, data);
+          if (action === 'delete' && type === 'item' && this.io.itemsErased) {
+            const items = ids.flatMap((id) => {
+              const { key, libraryID } = data?.[id] ?? {};
+              const identity = libraryID === undefined ? undefined : this.identity(libraryID);
+              return identity && typeof key === 'string' ? [{ identity, key }] : [];
+            });
+            if (items.length) return this.io.itemsErased(items);
+          }
         },
       },
       ['item', 'item-tag', 'tag', 'collection', 'collection-item', 'group', 'trash', 'file', 'setting'],

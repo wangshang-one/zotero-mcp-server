@@ -14,8 +14,7 @@ import {
   metricLabel,
   notebookBulletsInput,
   notebookMarkers,
-  metricStatuses,
-  sectionStatuses,
+  notebookStatuses,
   sourceTypes,
   metricTypes,
   type MetricDefinition,
@@ -24,6 +23,7 @@ import {
   type NotebookDraft,
   type NotebookMarker,
   type NotebookSections,
+  type NotebookStatus,
 } from './notebook-codec.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
 export function noteEtag(
@@ -153,7 +153,7 @@ export type LibraryQuery =
 export type LibrarySourceQuery = LibraryQuery & { offset: number };
 export const isNotebookQuery = (query: LibraryQuery) => query.kind.startsWith('notebook-');
 type NotebookFilters = {
-  status?: (typeof metricStatuses)[number];
+  status?: NotebookStatus;
   sourceType?: (typeof sourceTypes)[number];
   category?: string;
   fieldPresent?: string;
@@ -163,7 +163,6 @@ type NotebookFilters = {
 export function matchesNotebookFilter({ fields }: MetricResult, query: NotebookFilters) {
   const source = fields['source type'] === 'abstract only' ? 'abstract' : fields['source type'];
   return (
-    (!query.status || fields.status === query.status) &&
     (!query.sourceType || source === query.sourceType) &&
     (!query.category || metricCategories(fields.categories).includes(query.category)) &&
     (!query.fieldPresent ||
@@ -227,7 +226,7 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
         return { kind: raw.kind, ...page, collection: libraryItem(raw.collection) };
       const filters: NotebookFilters = {};
       for (const [key, allowed] of [
-        ['status', metricStatuses],
+        ['status', notebookStatuses],
         ['sourceType', sourceTypes],
         ['marker', notebookMarkers],
       ] as const) {
@@ -363,6 +362,7 @@ export type LibraryRow =
       note: LibraryItem | null;
       etag: string | null;
       marker: NotebookMarker | null;
+      status: NotebookStatus | null;
       sections: NotebookSections | null;
       results: MetricResult[];
       issues: MetricIssue[];
@@ -425,7 +425,7 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope, editable 
     return { type: raw.type, item };
   }
   if (raw?.type === 'notebook') {
-    exact(raw, 'type,item,note,etag,marker,sections,results,issues');
+    exact(raw, 'type,item,note,etag,marker,status,sections,results,issues');
     const item = libraryItem(raw.item);
     const note = raw.note === null ? null : libraryItem(raw.note);
     if (
@@ -438,8 +438,12 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope, editable 
     const etag = raw.etag as string | null;
     const results = metricResultsOutput(raw.results);
     const marker = raw.marker as NotebookMarker | null;
+    const status = raw.status as NotebookStatus | null;
     if (
       (marker !== null && (!notebookMarkers.includes(marker) || results.length)) ||
+      (status !== null && !notebookStatuses.includes(status)) ||
+      (status === null) !== (raw.sections === null) ||
+      results.some(({ fields }) => Object.hasOwn(fields, 'status')) ||
       (raw.sections === null && (marker || results.length)) ||
       (!note && raw.sections !== null)
     )
@@ -451,6 +455,7 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope, editable 
       note,
       etag,
       marker,
+      status,
       sections,
       results,
       issues: projectMetricIssues(raw.issues),
@@ -621,7 +626,8 @@ export function projectLibraryResult(
               query.kind === 'notebook-list' &&
               ((query.collection && row.item.libraryID !== query.collection.libraryID) ||
                 (query.marker !== undefined && row.marker !== query.marker) ||
-                ((query.status || query.sourceType || query.category || query.fieldPresent) &&
+                (query.status !== undefined && row.status !== query.status) ||
+                ((query.sourceType || query.category || query.fieldPresent) &&
                   (!row.results.length ||
                     row.results.some((result) => !matchesNotebookFilter(result, query)))))),
         )
@@ -740,18 +746,11 @@ function projectMetricIssues(value: unknown): MetricIssue[] {
 function projectMetricSections(value: unknown): NotebookSections {
   const raw = exact(value, 'innovations,breakthroughs,limitations');
   const keys = ['innovations', 'breakthroughs', 'limitations'] as const;
-  const entries = keys.map((key) => {
-    const { status, bullets } = exact(raw[key], 'status,bullets');
-    if (!sectionStatuses.includes(status as (typeof sectionStatuses)[number])) throw new Error();
-    return { key, status, bullets };
-  });
   const bullets = notebookBulletsInput(
-    Object.fromEntries(entries.map(({ key, bullets }) => [key, bullets])),
+    Object.fromEntries(keys.map((key) => [key, exact(raw[key], 'bullets').bullets])),
     false,
   );
-  return Object.fromEntries(
-    entries.map(({ key, status }) => [key, { status, bullets: bullets[key] }]),
-  ) as NotebookSections;
+  return Object.fromEntries(keys.map((key) => [key, { bullets: bullets[key] }])) as NotebookSections;
 }
 
 function projectDefinition(value: unknown): MetricDefinition {

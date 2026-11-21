@@ -177,9 +177,19 @@ window.addEventListener(
             localize(get('error'), 'zmp-operation-target-gone');
           else localize(get('error'), 'zmp-note-result-' + result.state);
         }
-      } catch {
+      } catch (error) {
         done = true;
-        localize(get('error'), 'zmp-note-result-unavailable');
+        const { NotebookProtectionError } = ChromeUtils.importESModule(
+          'resource://zotero-mcp-local/notebook-protection.sys.mjs',
+        );
+        localize(
+          get('error'),
+          error instanceof NotebookProtectionError
+            ? error.code === 'STATE_STORE_UNAVAILABLE'
+              ? 'zmp-notebook-protection-unavailable'
+              : 'zmp-notebook-protection-limit'
+            : 'zmp-note-result-unavailable',
+        );
       } finally {
         setBusy(false);
         cancelButton.focus();

@@ -22,8 +22,6 @@ import {
   type MetricTable,
 } from './notebook-codec.sys.mjs';
 import {
-  countReview,
-  encodeReview,
   loadNotebookIndex,
   saveNotebookIndex,
   type IndexEnvironment,
@@ -42,7 +40,9 @@ type NotebookRow = Extract<LibraryRow, { type: 'notebook' }>;
 type QueueRow = Extract<LibraryRow, { type: 'notebook-queue' }>;
 type ParsedNote = NonNullable<ReturnType<typeof parseNotebook>['note']>;
 type NotebookProjection = {
-  note?: Pick<ParsedNote, 'marker' | 'sections'> & { table?: Pick<MetricTable, 'ids' | 'rows'> };
+  note?: Pick<ParsedNote, 'marker' | 'sections' | 'status'> & {
+    table?: Pick<MetricTable, 'ids' | 'rows' | 'legacyStatus'>;
+  };
   issues: MetricIssue[];
 };
 type NotebookContent = { note: any; parsed: NotebookProjection; etag: string };
@@ -81,8 +81,16 @@ export function assertOrdinaryNote(html: string) {
 function indexProjection(html: string): NotebookProjection {
   const { note, issues } = parseNotebook(html);
   if (!note) return { issues };
-  const { table, marker, sections } = note;
-  return { issues, note: { marker, sections, table: table && { ids: table.ids, rows: table.rows } } };
+  const { table, marker, sections, status } = note;
+  return {
+    issues,
+    note: {
+      marker,
+      sections,
+      status,
+      table: table && { ids: table.ids, rows: table.rows, legacyStatus: table.legacyStatus },
+    },
+  };
 }
 
 export class NativeNotebook {
@@ -363,8 +371,6 @@ export class NativeNotebook {
     }
     if (note.deleted || parent.deleted || note.parentID !== parent.id || !isNotebookNote(html)) return;
     const parsed = indexProjection(html);
-    const table = parsed.note?.table;
-    const resultStatuses = table?.rows.find(([field]) => field === 'status')?.slice(1) ?? [];
     return {
       row: [
         note.libraryID,
@@ -374,12 +380,7 @@ export class NativeNotebook {
         parent.key,
         metadata?.modified ?? 0,
         metadata?.version ?? note.version,
-        parsed.note
-          ? encodeReview(
-              resultStatuses,
-              Object.values(parsed.note.sections).map(({ status }) => status),
-            )
-          : '!',
+        parsed.note?.status ?? '!',
       ],
       content: { note, parsed, etag: noteEtag(note, html, this.hash) },
     };
@@ -571,10 +572,9 @@ export class NativeNotebook {
       reviewed = 0,
       issues = entries.length > 1 ? 1 : 0;
     for (const { row } of entries) {
-      const counts = countReview(row[7]);
-      unreviewed += counts.unreviewed;
-      reviewed += counts.reviewed;
-      issues += counts.issues;
+      if (row[7] === 'unreviewed') unreviewed++;
+      else if (row[7] === 'reviewed') reviewed++;
+      else issues++;
     }
     return { unreviewed, reviewed, issues };
   }
@@ -794,6 +794,7 @@ export class NativeNotebook {
       note: null,
       etag: null,
       marker: null,
+      status: null,
       sections: null,
       results: [],
       issues: [],
@@ -807,12 +808,13 @@ export class NativeNotebook {
     const { parsed } = entry;
     row.issues = [...parsed.issues];
     if (!parsed.note) return row;
-    const { table, marker, sections } = parsed.note;
+    const { table, marker, sections, status } = parsed.note;
     row.sections = sections;
     row.marker = marker;
+    row.status = status;
     if (table) {
       const report = await dictionary();
-      const typed = readMetricResults(table, report.issues.length ? undefined : report.definitions);
+      const typed = readMetricResults(table, report.issues.length ? undefined : report.definitions, status);
       row.results = typed.results.map(({ id, fields }) => ({
         id,
         fields: fields['source type'] === 'abstract' ? { ...fields, 'source type': 'abstract only' } : fields,
@@ -851,9 +853,8 @@ export class NativeNotebook {
       reports.set(libraryID, next);
       return next;
     };
-    const hasFilters =
-      query.kind === 'notebook-list' &&
-      !!(query.status || query.sourceType || query.category || query.fieldPresent);
+    const hasResultFilters =
+      query.kind === 'notebook-list' && !!(query.sourceType || query.category || query.fieldPresent);
     const candidates: { parent: any; indexed?: IndexedNote; content?: NotebookContent }[] = [];
     for (const [index, id] of ids.entries()) {
       if (index % 32 === 0) {
@@ -880,10 +881,13 @@ export class NativeNotebook {
       }
       const indexed = entries.length === 1 ? entries[0] : undefined;
       const content =
-        indexed && (query.marker !== undefined || hasFilters) ? await this.content(indexed) : undefined;
+        indexed && (query.marker !== undefined || query.status || hasResultFilters)
+          ? await this.content(indexed)
+          : undefined;
       check();
       if (query.marker !== undefined && query.marker !== content?.parsed.note?.marker) continue;
-      if (!hasFilters) {
+      if (query.status && query.status !== content?.parsed.note?.status) continue;
+      if (!hasResultFilters) {
         candidates.push({ parent, indexed, content });
         continue;
       }
@@ -903,7 +907,8 @@ export class NativeNotebook {
       const current = content ?? (indexed && (await this.content(indexed)));
       check();
       const row = await this.notebookRow(parent, current, () => report(parent.libraryID));
-      if (hasFilters) row.results = row.results.filter((result) => matchesNotebookFilter(result, query));
+      if (hasResultFilters)
+        row.results = row.results.filter((result) => matchesNotebookFilter(result, query));
       rows.push(row);
     }
     return {

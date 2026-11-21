@@ -10,7 +10,6 @@ import {
   notebookBulletsInput,
   notebookMarkers,
   breakthroughKinds,
-  sectionStatuses,
   NOTEBOOK_BULLETS,
   metricTypes,
 } from '../shared/notebook-codec.sys.mjs';
@@ -86,9 +85,8 @@ export const notebookBulletsSchema = z
       return false;
     }
   });
-const status = z.enum(sectionStatuses);
 export const notebookSectionsSchema = z.strictObject({
-  innovations: z.strictObject({ status, bullets: bullets.innovations }),
-  breakthroughs: z.strictObject({ status, bullets: bullets.breakthroughs }),
-  limitations: z.strictObject({ status, bullets: bullets.limitations }),
+  innovations: z.strictObject({ bullets: bullets.innovations }),
+  breakthroughs: z.strictObject({ bullets: bullets.breakthroughs }),
+  limitations: z.strictObject({ bullets: bullets.limitations }),
 });

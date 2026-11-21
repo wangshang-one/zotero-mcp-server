@@ -1,5 +1,6 @@
 /** Coordinates durable, at-most-one-attempt Library operation batches. */
 import { BridgeError } from './gateway-error.sys.mjs';
+import { NotebookProtectionError } from './notebook-protection.sys.mjs';
 import type { MetadataPreview } from './item-metadata.sys.mjs';
 import {
   ADD_BY_IDENTIFIER,
@@ -81,6 +82,7 @@ export type Command =
       input: unknown;
       source?: never;
       notebookLibraries?: readonly number[];
+      notebookIdentity?: LibraryIdentity;
       notebookBaseline?: NotebookBaseline;
       notebookReview?: LibraryItem;
     }
@@ -299,6 +301,7 @@ export type AppliedChange = {
   before?: null;
 };
 export interface OperationAdapter {
+  resetNotebookProtection?(): Promise<void>;
   prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange>;
   lookupIdentifier?(identifier: Identifier, signal: AbortSignal): Promise<IdentifierLookup>;
   execute(
@@ -836,6 +839,13 @@ export class LibraryOperations {
     return this.queue(() => this.prepareUndo(client, input, signal, false));
   }
 
+  resetNotebookProtection() {
+    return this.queue(async () => {
+      if (!this.ports.adapter.resetNotebookProtection) throw new BridgeError('FORBIDDEN');
+      await this.ports.adapter.resetNotebookProtection();
+    }, true);
+  }
+
   undoFromSettings(client: string, input: unknown) {
     return this.queue(() => this.prepareUndo(client, input, new AbortController().signal, true), true);
   }
@@ -982,11 +992,8 @@ export class LibraryOperations {
 
   markNotebookReviewed(parent: LibraryItem, note: LibraryItem) {
     return this.queue(async () => {
-      if (
-        !this.available ||
-        parent.libraryID !== note.libraryID ||
-        !this.ports.libraryIdentity(parent.libraryID)
-      )
+      const identity = this.ports.libraryIdentity(parent.libraryID);
+      if (!this.available || parent.libraryID !== note.libraryID || !identity)
         throw new BridgeError('FORBIDDEN');
       if (this.prune()) await this.persist();
       const client = NATIVE_NOTEBOOK_CLIENT;
@@ -994,7 +1001,13 @@ export class LibraryOperations {
         if (this.value.clients.length >= CLIENT_LIMIT) throw new BridgeError('BUSY');
         this.replace({ client, grant: null, batches: [], rate: [] });
       }
-      const input = { capability: NOTEBOOK_WRITE, subject: parent, input: null, notebookReview: note };
+      const input = {
+        capability: NOTEBOOK_WRITE,
+        subject: parent,
+        input: null,
+        notebookReview: note,
+        notebookBaseline: this.notebookBaseline(note, identity),
+      };
       const signal = new AbortController().signal;
       const prepared = await this.prepareWork(client, [input], signal, true).catch((error: unknown) => {
         if (error instanceof BridgeError && error.code === 'NOTHING_TO_UNDO') return undefined;
@@ -1083,6 +1096,7 @@ export class LibraryOperations {
         command = {
           ...rawCommand,
           notebookLibraries: binding!.scope.libraries,
+          notebookIdentity: identity,
           notebookBaseline: note && identity ? this.notebookBaseline(note.item, identity) : undefined,
         };
       }
@@ -1438,6 +1452,7 @@ export class LibraryOperations {
     let saving = false;
     let current: Batch = { ...batch, approval: automatic ? 'automatic' : 'user' };
     let result: Batch;
+    let protectionError: NotebookProtectionError | undefined;
     try {
       check();
       await this.ports.adapter.execute(
@@ -1492,6 +1507,7 @@ export class LibraryOperations {
       if (this.faulted) throw error;
       if (saving && !(error instanceof BatchConflict)) return this.result(current);
       const code = error instanceof BridgeError ? error.code : undefined;
+      if (error instanceof NotebookProtectionError) protectionError = error;
       result =
         error instanceof BatchConflict
           ? this.finish(current, 'conflict', selected, null, error)
@@ -1505,6 +1521,7 @@ export class LibraryOperations {
               );
     }
     await this.persist();
+    if (protectionError) throw protectionError;
     return this.result(result);
   }
 

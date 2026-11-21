@@ -462,7 +462,7 @@ function validateNotebookDetails(value: unknown, libraryID: number): NotebookWri
     parent.libraryID !== libraryID ||
     typeof raw.created !== 'boolean' ||
     (raw.action !== 'write' && raw.action !== 'review') ||
-    (raw.action === 'review' && (raw.created || raw.baseline !== null))
+    (raw.action === 'review' && raw.created)
   )
     invalid();
   let baseline = null;

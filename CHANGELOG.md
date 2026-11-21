@@ -20,3 +20,4 @@
 - 2026-11-21: Z4c review fixes preserve user content across editor round trips, display native review outcomes, and recover the review index from metadata query and save failures.
 - 2026-11-21: Local exports retain the latest verified XPI and optional offline ZIP, allow checkout paths beneath junctions, and prune legacy `.artifacts/local-delivery-*` folders.
 - 2026-11-21: Fixed native AI Notebook review refresh and preserved indexed status on failure, added alert and debug details, and removed duplicate Fluent IDs.
+- 2026-11-21: Decision 23 gives each AI Notebook one review status, resets it after AI content changes, migrates legacy statuses on write and rebuilds the review index.

@@ -3,18 +3,29 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   isNotebookNote,
+  markNotebookReviewed,
   metricGrid,
   metricResultsInput,
   notebookBulletsInput,
+  NOTEBOOK_BYTES,
   parseDictionary,
   parseNotebook,
   planNotebook,
+  planNotebookReview,
   readMetricResults,
   renderNotebook,
   validateProposedNotebook,
 } from '../shared/notebook-codec.sys.mjs';
 import { libraryFixture, pairingRuntime } from './library-fixture.js';
-import { dictionaryHTML, emptySections, grid, notebookHTML, result } from './notebook-fixture.js';
+import {
+  dictionaryHTML,
+  emptySections,
+  grid,
+  legacyGrid,
+  legacyNotebookHTML,
+  notebookHTML,
+  result,
+} from './notebook-fixture.js';
 import { noteEtag } from '../shared/library-read-contract.sys.mjs';
 import { NativeNotebook } from '../shared/notebook-native.sys.mjs';
 import { registerNotebookUI } from '../shared/notebook-ui.sys.mjs';
@@ -48,6 +59,9 @@ test('notebook codec round-trips ordered English sections, escaped evidence and 
   };
   const plan = planNotebook(draft, definitions);
   assert.deepEqual(plan.issues, []);
+  assert.ok(plan.html!.startsWith('<p>AI Notebook · v1</p><p>Status: unreviewed</p><h2>'));
+  assert.equal(plan.html!.match(/Status:/g)?.length, 1);
+  assert.ok(!plan.note?.table?.rows.some(([field]) => field === 'status'));
   assert.match(plan.html!, /&lt;script&gt;&amp;amp; &quot;<br>second line/);
   assert.deepEqual(
     [...plan.html!.matchAll(/<h2>(.*?)<\/h2>/g)].map(([, title]) => title),
@@ -104,12 +118,10 @@ test('notebook codec refuses malformed tables and ambiguous headings or identifi
     [renderNotebook(duplicated), 'duplicate-result-id'],
     [renderNotebook(grid('')), 'invalid-result-id'],
     [renderNotebook(grid().map((row, i) => (i === 2 ? row.slice(0, 1) : row))), 'table-shape'],
-    [html.replace('<td><p>status', '<td colspan="2"><p>status'), 'table-shape'],
+    [html.replace('<td><p>categories', '<td colspan="2"><p>categories'), 'table-shape'],
     [html.replace('</tr>', ''), 'table-shape'],
     [html.replace('Generated result', 'a &notreally b'), 'table-shape'],
     [html.replace('Generated result', '&#10 missing semicolon'), 'table-shape'],
-    [renderNotebook(grid('R1', 'approved')), 'invalid-value'],
-    [renderNotebook(grid('R1', '')), 'missing-required'],
     [renderNotebook(grid().filter(([field]) => field !== 'Basis')), 'missing-required'],
     [renderNotebook([...grid(), ['power', '1']]), 'duplicate-field'],
   ] as const) {
@@ -119,6 +131,14 @@ test('notebook codec refuses malformed tables and ambiguous headings or identifi
       parsed.issues.some((issue) => issue.code === code),
       JSON.stringify(parsed),
     );
+  }
+  for (const [value, code] of [
+    ['approved', 'invalid-value'],
+    ['', 'missing-required'],
+  ] as const) {
+    const parsed = parseNotebook(legacyNotebookHTML(renderNotebook(legacyGrid('R1', value))));
+    assert.equal(parsed.note, undefined);
+    assert.ok(parsed.issues.some((issue) => issue.code === code));
   }
   for (const element of ['xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']) {
     const unsupported = '<' + element + '>hidden</' + element + '>';
@@ -139,6 +159,140 @@ test('only the first visible line identifies a notebook', () => {
   assert.equal(isNotebookNote('<p>First line</p><p>AI Notebook · v1</p>'), false);
   assert.equal(isNotebookNote('<p>AI Notebook · v2</p>'), false);
   assert.equal(isNotebookNote('<p>AI Notebook dictionary · v1</p>'), false);
+});
+
+test('legacy notebook review uses every recorded status and migrates only the review markup', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
+  const userNotes = '<p class="mine">Status: reviewed</p>';
+  const prefix = '<div data-schema-version="9"><p><b>AI Notebook</b> · v1</p>';
+  const table = renderNotebook(legacyGrid('R1', '✓')).replace('<table>', '<table style="width: 90%">');
+  const original =
+    legacyNotebookHTML(table, userNotes, ['OK', '已审核', '√'])
+      .replace('<p>AI Notebook · v1</p>', prefix)
+      .replace(
+        '<h2>Breakthroughs</h2>',
+        '<p>Keep &amp; preserve</p><p>Status: unreviewed</p>\n<h2>Breakthroughs</h2>',
+      ) + '</div>';
+  assert.equal(parseNotebook(original).note?.status, 'reviewed');
+  assert.equal(parseNotebook(original.replace('Status: √', 'Status: unreviewed')).note?.status, 'unreviewed');
+  assert.equal(parseNotebook(original.replace('<p>✓</p>', '<p>corrected</p>')).note?.status, 'unreviewed');
+  assert.equal(parseNotebook(legacyNotebookHTML(table, '', [])).note?.status, 'reviewed');
+  assert.equal(
+    parseNotebook(legacyNotebookHTML('<p>No source available</p>', '', ['已审核'])).note?.status,
+    'reviewed',
+  );
+  assert.equal(
+    parseNotebook(legacyNotebookHTML('<p>No source available</p>', '', [])).note?.status,
+    'unreviewed',
+  );
+  const migrated = original
+    .replace(prefix, prefix + '<p>Status: reviewed</p>')
+    .replace('<tr><td><p>status</p></td><td><p>✓</p></td></tr>', '')
+    .replace(/<p>Status: (?:OK|已审核|√)<\/p>/g, '');
+  assert.equal(markNotebookReviewed(original), migrated);
+  const prior = parseNotebook(original).note!;
+  const noChange = planNotebook({ results: [], sections: {}, append: true }, definitions, prior);
+  assert.equal(noChange.html, migrated);
+  const append = planNotebook(
+    { results: [], sections: { innovations: ['Status: reviewed'] }, append: true },
+    definitions,
+    prior,
+  );
+  assert.equal(
+    append.html,
+    migrated
+      .replace(prefix + '<p>Status: reviewed</p>', prefix + '<p>Status: unreviewed</p>')
+      .replace('<h2>Innovations</h2>', '<h2>Innovations</h2><ul><li><p>Status: reviewed</p></li></ul>'),
+  );
+  assert.equal(append.note?.status, 'unreviewed');
+  assert.deepEqual(append.note?.sections.innovations.bullets, ['Status: reviewed']);
+});
+
+test('notebook review handles editor line breaks and legacy baseline positions', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
+  const wrapped = notebookHTML(undefined, '', 'reviewed').replace(
+    '<p>AI Notebook · v1</p><p>Status: reviewed</p>',
+    '<p><b>AI Notebook · v1<br>Status: </b><i>√<br>Keep this</i></p>',
+  );
+  const note = parseNotebook(wrapped).note!;
+  assert.equal(note.status, 'reviewed');
+  const plan = planNotebook(
+    { results: [], sections: { limitations: ['New evidence'] }, append: true },
+    definitions,
+    note,
+  );
+  assert.equal(plan.note?.status, 'unreviewed');
+  assert.match(plan.html!, /<b>AI Notebook · v1<br>Status: unreviewed<\/b><i><br>Keep this<\/i>/);
+
+  const old = legacyNotebookHTML();
+  const power = legacyGrid().findIndex(([field]) => field === 'power (W)') * 2 + 1;
+  const prior = parseNotebook(old).note!;
+  const baseline = { html: old, outside: [power] };
+  const migrated = planNotebook({ results: [], sections: {}, append: true }, definitions, prior, baseline);
+  assert.equal(migrated.needsReview, false);
+  assert.deepEqual(migrated.outside, [power - 2]);
+  const replacement = planNotebook(
+    { results: [result('R1', 99)], sections: {} },
+    definitions,
+    prior,
+    baseline,
+  );
+  assert.equal(replacement.needsReview, true);
+});
+
+test('a user status row survives a notebook write with its HTML and original columns', () => {
+  const userRow =
+    '<tr class="mine"><td><p>status</p></td>\n<td><p><em>Needs a source check</em></p></td>\n</tr>';
+  const original = notebookHTML(renderNotebook(grid()).replace('</tbody>', userRow + '</tbody>'));
+  const prior = parseNotebook(original).note!;
+  assert.equal(prior.status, 'unreviewed');
+  assert.equal(prior.table?.legacyStatus, undefined);
+  assert.equal(readMetricResults(prior.table!).results[0]?.fields.status, undefined);
+  const planned = planNotebook(
+    { results: [result('R2')], sections: {} },
+    parseDictionary(dictionaryHTML).definitions,
+    prior,
+    { html: original, outside: [] },
+  );
+  assert.ok(planned.html?.includes(userRow.replace('\n</tr>', '<td><p></p></td>\n</tr>')));
+  assert.deepEqual(planned.note?.table?.ids, ['R1', 'R2']);
+  assert.ok(markNotebookReviewed(original).includes(userRow));
+});
+
+test('a missing or mangled notebook status leaves user section paragraphs untouched', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
+  const user = '<p>My observations</p><p>Status: ok</p>';
+  for (const top of ['', '<p>Status: done</p>']) {
+    const original = notebookHTML()
+      .replace('<p>Status: unreviewed</p>', top)
+      .replace('<h2>Innovations</h2>', '<h2>Innovations</h2>' + user);
+    const prior = parseNotebook(original).note!;
+    assert.equal(prior.status, 'unreviewed');
+    const plan = planNotebook({ results: [], sections: {}, append: true }, definitions, prior);
+    assert.ok(plan.html?.includes(user));
+    assert.equal(plan.note?.status, 'unreviewed');
+  }
+});
+
+test('marking review refuses an unparseable rewrite and keeps ownership of migrated lists', () => {
+  const original = legacyNotebookHTML('<p>No source available</p>', '', []);
+  const padding = '<p>' + 'x'.repeat(NOTEBOOK_BYTES - Buffer.byteLength(original) - 7) + '</p>';
+  assert.ok(parseNotebook(original + padding).note);
+  assert.throws(() => markNotebookReviewed(original + padding), { code: 'INVALID_INPUT' });
+
+  const earlyList = '<ul class="mine"><li><p>User bullet</p></li></ul>';
+  const old = legacyNotebookHTML().replace('<h2>Innovations</h2>', '<h2>Innovations</h2>' + earlyList);
+  const marked = planNotebookReview(old, { html: old, outside: [] });
+  assert.ok(marked.html.includes(earlyList));
+  assert.ok(marked.baseline?.outside.length);
+  const edited = parseNotebook(marked.html.replace('Status: reviewed', 'Status: unreviewed')).note!;
+  const replacement = planNotebook(
+    { results: [result()], sections: { innovations: ['Replacement'] } },
+    parseDictionary(dictionaryHTML).definitions,
+    edited,
+    marked.baseline!,
+  );
+  assert.equal(replacement.needsReview, true);
 });
 
 test('dictionary parses category and type definitions and validates applicable fields', () => {
@@ -168,7 +322,7 @@ test('dictionary parses category and type definitions and validates applicable f
     assert.ok(parsed.issues.length, html);
     assert.deepEqual(parsed.definitions, []);
   }
-  const row = result('R1', 'unreviewed', '1.25e1');
+  const row = result('R1', '1.25e1');
   const proposed = (fields: Record<string, string | number | null>) => ({
     results: [{ ...row, fields: { ...row.fields, ...fields } }],
     sections: {},
@@ -281,8 +435,7 @@ test('notebook reads filter recursive collections once per paper and queue only 
   for (const id of [1, 2, 3, 4, 5, 6, 8])
     Object.assign(f.items.get(id), { save, addTag: save, removeTag: save });
   const first = f.items.get(11);
-  first.getNote = () =>
-    notebookHTML(renderNotebook(grid('R1', 'reviewed'))).replaceAll('Status: unreviewed', 'Status: reviewed');
+  first.getNote = () => notebookHTML(undefined, '', 'reviewed');
   const abstractRows = grid('R2').map((row) => [...row]);
   abstractRows.find(([label]) => label === 'source type')![1] = 'abstract';
   abstractRows.push(['comment', 'Reported briefly']);
@@ -312,10 +465,9 @@ test('notebook reads filter recursive collections once per paper and queue only 
     note: item(11),
     etag: noteEtag(first, first.getNote(), pairingRuntime.hash),
     marker: null,
-    sections: Object.fromEntries(
-      Object.entries(emptySections).map(([key, section]) => [key, { ...section, status: 'reviewed' }]),
-    ),
-    results: [result('R1', 'reviewed')],
+    status: 'reviewed',
+    sections: emptySections,
+    results: [result()],
     issues: [],
   });
   const next = await query({ ...list, cursor: page.nextCursor! });
@@ -333,6 +485,7 @@ test('notebook reads filter recursive collections once per paper and queue only 
     [{ status: 'reviewed', category: 'performance', fieldPresent: 'power' }, 1],
     [{ status: 'unreviewed', sourceType: 'abstract', category: 'performance', fieldPresent: 'comment' }, 2],
     [{ marker: 'No applicable parameters' }, 3],
+    [{ status: 'unreviewed', marker: 'No applicable parameters' }, 3],
     [{ marker: 'No source available' }, 5],
   ] as const) {
     const envelope = await query({ ...list, ...filters, limit: 50 });
@@ -440,31 +593,27 @@ test('Notebook index measures startup on a large library and debounces each save
   parent.reload = note.reload = async () => {};
   note.hasChanged = () => false;
   note.save = () => assert.fail('editing must not trigger a programmatic save');
-  assert.deepEqual(index.reviewState(parent), { unreviewed: 4, reviewed: 0, issues: 0 });
+  assert.deepEqual(index.reviewState(parent), { unreviewed: 1, reviewed: 0, issues: 0 });
   assert.equal(index.reviewState(f.items.get(5999)), undefined);
-  note.getNote = () => content.replace('<td><p>unreviewed</p></td>', '<td><p>✓</p></td>');
+  note.getNote = () => content.replace('Status: unreviewed', 'Status: ✓');
   index.notify('modify', 'item', [note.id]);
   const firstTimer = [...timers][0];
-  const aliases = note
-    .getNote()
-    .replace('Status: unreviewed', 'Status: ok')
-    .replace('Status: unreviewed', 'Status: √')
-    .replace('Status: unreviewed', 'Status: 已审核');
+  const aliases = content.replace('Status: unreviewed', 'Status: 已审核');
   note.getNote = () => aliases;
   index.notify('modify', 'item', [note.id]);
   assert.equal(timers.size, 1);
   assert.ok(!timers.has(firstTimer!));
-  assert.equal(index.reviewState(note)?.unreviewed, 4);
+  assert.equal(index.reviewState(note)?.unreviewed, 1);
   const [fire] = timers;
   timers.delete(fire!);
   fire!();
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(index.reviewState(parent), { unreviewed: 0, reviewed: 4, issues: 0 });
+  assert.deepEqual(index.reviewState(parent), { unreviewed: 0, reviewed: 1, issues: 0 });
   assert.equal(note.getNote(), aliases);
 
   note.getNote = () => content;
   await index.refreshReview(parent);
-  assert.equal(index.reviewState(note)?.unreviewed, 4);
+  assert.equal(index.reviewState(note)?.unreviewed, 1);
   index.notify('delete', 'item', [note.id]);
   assert.equal(index.reviewState(parent), undefined);
 });
@@ -522,7 +671,7 @@ test('native notebook column sorts by review state and registers the item menu a
   assert.equal(column.dataProvider(f.items.get(2)), '');
   const yellow = column.dataProvider(parent);
   assert.equal(render(yellow).style.color, '#bb8500');
-  assert.equal(render(yellow).title, '{"unreviewed":4,"reviewed":0,"issues":0}');
+  assert.equal(render(yellow).title, '{"unreviewed":1,"reviewed":0,"issues":0}');
   assert.equal(menu.target, 'main/library/item');
   await menu.menus[1].onCommand(null, context(note));
   assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-marked');
@@ -536,6 +685,33 @@ test('native notebook column sorts by review state and registers the item menu a
   const green = column.dataProvider(parent);
   assert.ok(yellow < green);
   assert.equal(render(green).style.color, '#238442');
+
+  const secondParent = f.items.get(2);
+  const secondNote = f.add(22, 'note', 1, 2);
+  secondParent.reload = secondNote.reload = async () => {};
+  secondParent.isEditable = () => true;
+  secondNote.hasChanged = () => false;
+  secondNote.getNote = () => legacyNotebookHTML();
+  await index.refreshReview(secondParent);
+  marked.length = 0;
+  let enabled = false;
+  const multiple = {
+    ...context(parent),
+    items: [parent, note, secondParent],
+    setEnabled: (value: boolean) => {
+      enabled = value;
+    },
+    setVisible() {},
+  };
+  Object.assign(multiple.menuElem, { setAttribute() {} });
+  menu.menus[1].onShowing(null, multiple);
+  assert.equal(enabled, true);
+  await menu.menus[1].onCommand(null, multiple);
+  assert.equal(outcomes.at(-1), '2 × zmp-notebook-outcome-marked');
+  assert.deepEqual(
+    marked.map((id) => (id as { key: string }).key),
+    [parent.key, note.key, secondParent.key, secondNote.key],
+  );
 
   failure = 'BUSY';
   await menu.menus[1].onCommand(null, context(note));

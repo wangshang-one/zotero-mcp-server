@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
 import { OPERATION_LOG_BYTES, type OperationStore } from '../shared/operation-log.sys.mjs';
+import * as protectionModule from '../shared/notebook-protection.sys.mjs';
+import type { SettingsBackend } from '../shared/settings-ui.sys.mjs';
 
 function deferred() {
   let resolve!: () => void;
@@ -46,9 +48,12 @@ async function fixture(
   const instancePath = 'profile/zotero-mcp-server-wangshang-one/instance.json';
   const ledgerPath = 'profile/zotero-mcp-server-wangshang-one/operation-log.json';
   const indexPath = 'profile/zotero-mcp-server-wangshang-one/notebook-index.json';
+  const protectionPath = 'profile/zotero-mcp-server-wangshang-one/notebook-protection.json';
   const ledgerReads: number[] = [];
   const indexWrites: { path: string; tmpPath: string; flush: boolean }[] = [];
   let indexIO!: { read(max: number): Promise<string | undefined>; write(text: string): Promise<void> };
+  let protection!: protectionModule.NotebookProtectionStore;
+  let settings!: SettingsBackend;
   const files = new Map<string, string>([
     [
       instancePath,
@@ -92,7 +97,14 @@ async function fixture(
   };
   const modules: Record<string, object> = {
     'library-read-native.sys.mjs': { NativeLibraryReader: Source },
-    'note-native.sys.mjs': { NativeNoteAdapter: class {} },
+    'notebook-protection.sys.mjs': protectionModule,
+    'note-native.sys.mjs': {
+      NativeNoteAdapter: class {
+        constructor(_zotero: unknown, _hash: unknown, _schedule: unknown, store: typeof protection) {
+          protection = store;
+        }
+      },
+    },
     'note-read-host.sys.mjs': {
       OPERATION_LOG_BYTES,
       createNoteReadHost(ports: { source: Source; operationStore: OperationStore }) {
@@ -101,6 +113,7 @@ async function fixture(
         let closed = false;
         return {
           backend: { pause: async () => {}, setServiceEnabled: async () => {} },
+          operations: { resetNotebookProtection: () => protection.reset() },
           router: {},
           async initialize() {
             await ports.operationStore.load();
@@ -137,7 +150,8 @@ async function fixture(
     'AddonManager.sys.mjs': { AddonManager: {} },
     'NetUtil.sys.mjs': { NetUtil: {} },
     'live-settings.sys.mjs': {
-      async registerLiveSettings() {
+      async registerLiveSettings(_uri: string, backend: SettingsBackend) {
+        settings = backend;
         counters.settings++;
         settingsEntered.resolve();
         if (options.settingsGate) await options.settingsGate;
@@ -205,6 +219,14 @@ async function fixture(
         }
         files.set(path, text);
       },
+      async move(from: string, to: string, options: { noOverwrite: boolean }) {
+        assert.equal(from, protectionPath);
+        assert.equal(to, protectionPath + '.bak');
+        assert.equal(options.noOverwrite, false);
+        if (!files.has(from)) throw { name: 'NotFoundError' };
+        files.set(to, files.get(from)!);
+        files.delete(from);
+      },
     },
     ChromeUtils: {
       importESModule(uri: string) {
@@ -230,6 +252,10 @@ async function fixture(
     indexPath,
     indexWrites,
     indexIO: () => indexIO,
+    protection: () => protection,
+    settings: () => settings,
+    setProtectionFile: (value: string) => files.set(protectionPath, value),
+    protectionBackup: () => files.get(protectionPath + '.bak'),
     zotero,
     start: () => {
       context.startup({ rootURI: 'generated://addon/' });
@@ -237,6 +263,25 @@ async function fixture(
     stop: () => context.shutdown() as Promise<void>,
   };
 }
+
+test('the settings reset moves corrupt protection to one kept backup in the profile state directory', async (t) => {
+  const f = await fixture();
+  f.start();
+  await f.ready;
+  t.after(() => f.stop());
+  const key = 'a'.repeat(64);
+  for (const value of ['{broken', 'also broken']) {
+    f.setProtectionFile(value);
+    await assert.rejects(f.protection().read(key), { code: 'STATE_STORE_UNAVAILABLE' });
+    assert.equal(f.settings().notebookProtectionUnavailable!(), true);
+    await f.settings().resetNotebookProtection!();
+    assert.equal(f.settings().notebookProtectionUnavailable!(), false);
+    assert.equal(f.protectionBackup(), value);
+    assert.deepEqual(await f.protection().read(key), new Set());
+  }
+  await f.settings().resetNotebookProtection!();
+  assert.equal(f.protectionBackup(), 'also broken');
+});
 
 test('bootstrap writes the rebuildable notebook index atomically in the profile state directory', async () => {
   const saved = { text: '{corrupt', failWrite: true };

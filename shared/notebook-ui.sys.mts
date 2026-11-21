@@ -44,10 +44,10 @@ export function registerNotebookUI(
     if (column) tree.unregisterColumn(column);
     zotero.ftl.removeResourceIds([locale]);
   };
-  const selected = ({ items }: MenuContext) =>
-    items.length === 1 && (items[0].isRegularItem() || items[0].isNote()) && !items[0].deleted
-      ? items[0]
-      : undefined;
+  const selected = ({ items }: MenuContext, action: string) =>
+    action === 'refresh' && items.length !== 1
+      ? []
+      : items.filter((item) => !item.deleted && (item.isRegularItem() || item.isNote()));
   try {
     column = tree.registerColumn({
       pluginID,
@@ -92,50 +92,69 @@ export function registerNotebookUI(
       menus: ['refresh', 'mark-reviewed'].map((action) => ({
         menuType: 'menuitem',
         onShowing(_event: Event, context: MenuContext) {
-          const item = selected(context);
-          const state = item && notebook.reviewState(item);
+          const items = selected(context, action);
           context.menuElem.setAttribute('label', localize('zmp-notebook-' + action));
-          context.setVisible(!!item && (item.isRegularItem() || !!state));
+          context.setVisible(items.some((item) => item.isRegularItem() || !!notebook.reviewState(item)));
           context.setEnabled(
-            action === 'refresh' || (!!state?.unreviewed && !state.issues && item.isEditable()),
+            action === 'refresh' ||
+              items.some((item) => notebook.reviewState(item)?.issues === 0 && item.isEditable()),
           );
         },
         async onCommand(_event: Event, context: MenuContext) {
-          const item = selected(context);
-          if (!item) return;
+          const items = selected(context, action);
+          if (!items.length) return;
           const window = zotero.getMainWindow?.() ?? context.menuElem?.ownerDocument.defaultView;
-          const report = (outcome: string, detail = '') =>
-            window?.alert(localize('zmp-notebook-outcome-' + outcome) + detail);
-          try {
-            const target = await notebook.refreshReview(item);
-            if (!target) return report('missing');
-            if (notebook.reviewState(item)?.issues) return report('invalid');
-            if (action === 'refresh') return report('refreshed');
-            const result = await markReviewed(target.parent, target.note);
-            if (result && result.state !== 'committed')
-              throw new BridgeError(result.items[0]?.failureCode ?? 'NATIVE_FAILED');
-            report(result ? 'marked' : 'already-reviewed');
-            // A later editor change must not replace a successful write's outcome.
-            void notebook.refreshReview(item).catch(logFailure);
-          } catch (error) {
-            const reason = error instanceof BridgeError ? error.code : undefined;
-            switch (reason) {
-              case 'BUSY':
-                return report('busy');
-              case 'STATE_CHANGED':
-                return report('changed');
-              case 'NOTEBOOK_CONFLICT':
-                return report('conflict');
-              case 'INVALID_INPUT':
-                return report('invalid');
-              case 'FORBIDDEN':
-                return report('forbidden');
-              default: {
-                const message = logFailure(error);
-                return report('failed', '\n\n' + (reason ?? message));
+          const message = (outcome: string, detail = '') =>
+            localize('zmp-notebook-outcome-' + outcome) + detail;
+          const seen = new Set<string>();
+          const refreshedAfterWrite: any[] = [];
+          const review = async (item: any) => {
+            try {
+              const target = await notebook.refreshReview(item);
+              if (!target) return message('missing');
+              if (notebook.reviewState(item)?.issues) return message('invalid');
+              if (action === 'refresh') return message('refreshed');
+              const key = target.note.libraryID + ':' + target.note.key;
+              if (seen.has(key)) return;
+              seen.add(key);
+              const result = await markReviewed(target.parent, target.note);
+              if (result && result.state !== 'committed')
+                throw new BridgeError(result.items[0]?.failureCode ?? 'NATIVE_FAILED');
+              refreshedAfterWrite.push(item);
+              return message(result ? 'marked' : 'already-reviewed');
+            } catch (error) {
+              const reason = error instanceof BridgeError ? error.code : undefined;
+              switch (reason) {
+                case 'BUSY':
+                  return message('busy');
+                case 'STATE_CHANGED':
+                  return message('changed');
+                case 'NOTEBOOK_CONFLICT':
+                  return message('conflict');
+                case 'INVALID_INPUT':
+                  return message('invalid');
+                case 'FORBIDDEN':
+                  return message('forbidden');
+                default: {
+                  const detail = logFailure(error);
+                  return message('failed', '\n\n' + (reason ?? detail));
+                }
               }
             }
+          };
+          const outcomes = new Map<string, number>();
+          for (const item of items) {
+            const outcome = await review(item);
+            if (outcome) outcomes.set(outcome, (outcomes.get(outcome) ?? 0) + 1);
           }
+          if (outcomes.size)
+            window?.alert(
+              [...outcomes]
+                .map(([outcome, count]) => (count > 1 ? count + ' × ' + outcome : outcome))
+                .join('\n'),
+            );
+          // A later editor change must not replace the reported write outcome.
+          for (const item of refreshedAfterWrite) void notebook.refreshReview(item).catch(logFailure);
         },
       })),
     });

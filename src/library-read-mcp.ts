@@ -9,7 +9,7 @@ import {
   validateLibraryQuery,
   type LibraryQuery,
 } from '../shared/library-read-contract.sys.mjs';
-import { NOTEBOOK_LABEL, metricStatuses, sourceTypes } from '../shared/notebook-codec.sys.mjs';
+import { NOTEBOOK_LABEL, notebookStatuses, sourceTypes } from '../shared/notebook-codec.sys.mjs';
 import { wireErrorCodes } from '../shared/bridge-protocol.sys.mjs';
 import { registerTrackerReadTools, type TrackerReadMCPReader } from './tracker-read-mcp.js';
 import {
@@ -90,6 +90,7 @@ const rows = z.discriminatedUnion('type', [
       .regex(/^[a-f0-9]{64}$/)
       .nullable(),
     marker: notebookMarkerSchema.nullable(),
+    status: z.enum(notebookStatuses).nullable(),
     sections: notebookSectionsSchema.nullable(),
     results: notebookResultsSchema,
     issues: metricIssuesSchema,
@@ -304,10 +305,10 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'notebook_list',
     {
       description:
-        'Page AI Notebooks by paper, with typed results, review status, markers, and note etags. Collection includes its subcollections. Result filters apply together to each returned result.',
+        'Page AI Notebooks by paper, with typed results, notebook review status, markers, and note etags. Collection includes its subcollections. The status filter applies to the whole notebook. Result filters apply together to each returned result.',
       inputSchema: z.strictObject({
         ...page,
-        status: z.enum(metricStatuses).optional(),
+        status: z.enum(notebookStatuses).optional(),
         sourceType: z.enum(sourceTypes).optional(),
         category: z.string().min(1).max(NOTEBOOK_LABEL).optional(),
         fieldPresent: z.string().min(1).max(NOTEBOOK_LABEL).optional(),
