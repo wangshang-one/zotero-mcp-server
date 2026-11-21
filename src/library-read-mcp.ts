@@ -1,6 +1,7 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import { isMetadataField, metadataNamePattern } from '../shared/item-metadata.sys.mjs';
 import {
   metadataFields,
   projectLibraryResult,
@@ -28,6 +29,15 @@ const rows = z.discriminatedUnion('type', [
       itemType: text,
       title: text,
       fields: z.object(Object.fromEntries(metadataFields.map((field) => [field, text.optional()]))).strict(),
+      editable: z
+        .strictObject({
+          etag: z.string().regex(/^[a-f0-9]{64}$/),
+          fields: z.record(z.string().regex(metadataNamePattern).refine(isMetadataField), text.nullable()),
+          reusedFields: z.array(z.string().regex(metadataNamePattern).refine(isMetadataField)),
+          omittedFields: z.array(z.string().regex(metadataNamePattern).refine(isMetadataField)),
+          creatorTypes: z.array(z.string().regex(metadataNamePattern)),
+        })
+        .optional(),
       creators: z
         .array(z.object({ creatorType: text, firstName: text, lastName: text, name: text }).strict())
         .max(512),
@@ -212,8 +222,8 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'library_details',
     {
       description:
-        'Read one authorized local item. Note/annotation bodies require separate consent. Attachment details contain no body or local path.',
-      inputSchema: z.object({ item: identity }).strict(),
+        'Read one authorized local item. Set editable to true for a regular item to get its metadata etag, valid fields and creator roles. Read editable.reusedFields values from row.title or row.fields. Note and annotation bodies require separate consent. Attachment details contain no body or local path.',
+      inputSchema: z.strictObject({ item: identity, editable: z.boolean().optional() }),
       outputSchema: libraryOutputSchema,
       annotations,
     },

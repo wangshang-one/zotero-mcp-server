@@ -19,6 +19,7 @@ import {
 } from '../shared/note-mutation.sys.mjs';
 import {
   BATCH_ITEMS,
+  BATCH_PREVIEW_BYTES,
   BEFORE_BYTES,
   CLIENT_LIMIT,
   CLIENT_LOG_BYTES,
@@ -29,6 +30,7 @@ import {
   REVIEW_MS,
   TERMINAL_BATCHES,
   beforeBytes,
+  historyPreviewBytes,
   reservedBytes,
   type OperationLog,
 } from '../shared/operation-log.sys.mjs';
@@ -188,6 +190,10 @@ function nativeFixture(allowTier2 = true) {
   const durable = new Map<string, Saved>();
   let staged: Map<string, Saved> | undefined;
   const stagedObjects = new Map<number, () => void>();
+  const stagedMetadata = new Map<
+    number,
+    { title: string; fields: Record<string, string>; creators: unknown[] }
+  >();
   const restoreObjects = new Map<number, () => void>();
   const unloadedCollections: number[] = [];
   const rollback: (() => void)[] = [];
@@ -239,7 +245,8 @@ function nativeFixture(allowTier2 = true) {
     attach(note, original);
     durable.set(note.key, { item: note, body: original, dateModified: note.dateModified, deleted: false });
   }
-  let newKey = 0;
+  let newKey = 0,
+    nextNoteId = 1000;
   read.z.Utilities = { generateObjectKey: () => 'NOTE' + String(++newKey).padStart(4, '0') };
   const saveObject = async (id: number, commit: () => void) => {
     assert.ok(staged);
@@ -248,10 +255,36 @@ function nativeFixture(allowTier2 = true) {
     await afterNativeSave();
     return id;
   };
+  const metadataSetters = {
+    setField(this: any, field: string, value: string | false) {
+      const normalized = value === false ? '' : value.trim().normalize('NFC');
+      if (field === 'title') this.title = normalized;
+      else if (field === 'date' && normalized && !read.z.Date.isMultipart(normalized))
+        this.fields[field] = '2026-01-01 ' + normalized;
+      else if (field !== 'accessDate' || normalized !== '2026-01-01') this.fields[field] = normalized;
+    },
+    setCreators(this: any, creators: unknown[]) {
+      this.creators = structuredClone(creators);
+    },
+    getCreatorsJSON(this: any) {
+      return this.creators;
+    },
+    getField(this: any, field: string, raw = false) {
+      const value = field === 'title' ? this.title : this.fields[field] || '';
+      return field === 'date' && !raw && read.z.Date.isMultipart(value) ? value.slice(11) : value;
+    },
+  };
   const enableItem = (item: any) => {
     let tags: [string, number][] = item.tags.map((tag: string) => [tag, 0]);
     let members: number[] = [...item.collectionIDs];
     let version: string = item.dateModified;
+    const metadata = () => ({
+      title: item.title,
+      fields: { ...item.fields },
+      creators: structuredClone(item.creators ?? []),
+    });
+    let savedMetadata = metadata();
+    if (item.isRegularItem()) Object.assign(item, metadataSetters);
     const nativeReload = item.reload;
     item.reload = async (types: string[] = ['primaryData', 'tags', 'collections', 'note']) => {
       if (item.isNote() && (types.includes('note') || types.includes('primaryData'))) {
@@ -260,6 +293,12 @@ function nativeFixture(allowTier2 = true) {
       if (!item.isNote() && types.includes('primaryData')) item.dateModified = version;
       if (types.includes('tags')) item.manualTags = new Map(tags);
       if (types.includes('collections')) item.collectionIDs = [...members];
+      const currentMetadata = stagedMetadata.get(item.id) ?? savedMetadata;
+      if (types.includes('itemData')) {
+        item.title = currentMetadata.title;
+        item.fields = { ...currentMetadata.fields };
+      }
+      if (types.includes('creators')) item.creators = structuredClone(currentMetadata.creators);
     };
     item.hasChanged ??= () => false;
     item.isEditable ??= () => true;
@@ -274,6 +313,7 @@ function nativeFixture(allowTier2 = true) {
       tags = [...item.manualTags];
       members = [...item.collectionIDs];
       version = item.dateModified;
+      savedMetadata = metadata();
     };
     if (item.isNote()) {
       const nativeSave = item.save;
@@ -295,7 +335,12 @@ function nativeFixture(allowTier2 = true) {
           members: [...item.collectionIDs],
           version: item.dateModified,
         };
-        return saveObject(item.id, () => ({ tags, members, version } = state));
+        const nextMetadata = metadata();
+        stagedMetadata.set(item.id, nextMetadata);
+        return saveObject(item.id, () => {
+          ({ tags, members, version } = state);
+          savedMetadata = nextMetadata;
+        });
       };
     }
     item.commitOutside = commit;
@@ -365,7 +410,10 @@ function nativeFixture(allowTier2 = true) {
   const nested = makeCollection(2, 1, 'Nested', collection.key);
   const groupCollection = makeCollection(3, 2, 'Group collection');
   read.z.Item = class {
-    id = 703 + newKey;
+    constructor(readonly kind: string | number) {
+      if (typeof kind === 'number') Object.assign(this, metadataSetters);
+    }
+    id = ++nextNoteId;
     key = '';
     libraryID = 0;
     deleted = false;
@@ -373,8 +421,13 @@ function nativeFixture(allowTier2 = true) {
     tags = [];
     collectionIDs = [];
     title = 'Generated note';
-    isRegularItem = () => false;
-    isNote = () => true;
+    fields = {};
+    creators = [];
+    get itemType() {
+      return this.kind === 1 ? 'journalArticle' : this.kind === 2 ? 'book' : 'note';
+    }
+    isRegularItem = () => typeof this.kind === 'number';
+    isNote = () => this.kind === 'note';
     async loadPrimaryData() {
       attach(this, '');
       enableItem(this);
@@ -404,11 +457,15 @@ function nativeFixture(allowTier2 = true) {
         if (mode === 'post-commit-error') throw new Error('private post-commit failure');
         return result;
       } catch (error) {
-        if (!committed) for (const callback of rollback) callback();
+        if (!committed) {
+          stagedMetadata.clear();
+          for (const callback of rollback) callback();
+        }
         throw error;
       } finally {
         staged = undefined;
         stagedObjects.clear();
+        stagedMetadata.clear();
         rollback.length = 0;
       }
     },
@@ -473,7 +530,7 @@ test('capabilities declare a tier, object set, input schema and reversible strat
   }
   assert.deepEqual(
     capabilityCatalog.filter(isWriteCapability).map((entry) => entry.id),
-    ['note.create', 'note.append', ...libraryChangeIds],
+    ['note.create', 'note.append', 'note.replace', ...libraryChangeIds, 'metadata.edit'],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
   const futureMetadata = {
@@ -1712,7 +1769,7 @@ test('automatic permission is per capability, including mixed eligible tier 1 ba
   t.after(() => f.engine.close());
   await f.ready();
   await f.engine.setClientAutomatic(f.client, 'note.create', true);
-  await assert.rejects(f.engine.setClientAutomatic(f.client, 'metadata.edit', true), /INVALID_INPUT/);
+  await assert.rejects(f.engine.setClientAutomatic(f.client, 'metadata.edit', true), /FORBIDDEN/);
   const initial = await f.prepare([f.create]);
   assert.equal((await f.engine.status(f.client, initial.batchId)).state, 'committed');
   const note = f.durable.get(initial.items[0]!.target.key)!.item;
@@ -1806,6 +1863,588 @@ test('an append stays tier 1 only for a note with this client’s intact creatio
   const stillReview = await f.prepare([f.append(own)]);
   assert.equal(stillReview.items[0]?.tier, 2);
   assert.equal(f.engine.pending()[0]?.id, stillReview.batchId);
+});
+
+async function metadataInput(f: ReturnType<typeof nativeFixture>, target: any) {
+  const { data: detail } = await f.read.gateway.libraryRead.query(
+    f.client,
+    { kind: 'detail', item: f.identity(target), editable: true },
+    signal(),
+  );
+  assert.ok(detail.state === 'present' && detail.row.type === 'item' && detail.row.editable);
+  return {
+    editable: detail.row.editable,
+    change: { capability: 'metadata.edit', item: f.identity(target), baseEtag: detail.row.editable.etag },
+  };
+}
+
+test('metadata edits and creator replacement use native review, survive restart and undo only edited values', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientAutomatic(f.client, 'note.create', true);
+  await assert.rejects(f.engine.setClientAutomatic(f.client, 'metadata.edit', true), { code: 'FORBIDDEN' });
+  const target = f.enableItem(f.read.add(720));
+  const oldCreators = [{ creatorType: 'author', firstName: '', lastName: 'Original' }];
+  const creators = [
+    { creatorType: 'editor', name: '<Research group>' },
+    { creatorType: 'author', firstName: 'A', lastName: 'B' },
+  ];
+  target.creators = oldCreators;
+  target.fields.extra = 'original extra';
+  target.commitOutside();
+  const { change, editable } = await metadataInput(f, target);
+  assert.ok(editable.reusedFields.includes('title'));
+  assert.equal(editable.fields.DOI, null);
+  assert.deepEqual(editable.creatorTypes, ['author', 'editor']);
+  const batch = await f.prepare([
+    { ...change, fields: { title: ' Updated  ', extra: null }, creators },
+    f.create,
+  ]);
+  assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'pending');
+  assert.equal(f.saves(), 0);
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.metadata, [
+    { field: 'extra', before: 'original extra', after: null },
+    { field: 'title', before: 'Generated 720', after: 'Updated' },
+    {
+      field: 'creators',
+      before: 'Original, (author)',
+      after: '<Research group> [single field] (editor), B, A (author)',
+    },
+  ]);
+  const confirmed = await f.confirm(batch, [ids(batch)[0]!]);
+  assert.equal(confirmed.approval, 'user');
+  assert.equal(confirmed.state, 'committed');
+  assert.equal(target.title, 'Updated');
+  assert.equal(target.getField('extra'), '');
+  assert.deepEqual(target.creators, creators);
+  assert.deepEqual(confirmed.items[0]?.details, { fields: ['extra', 'title'], creators: true });
+  assert.equal(confirmed.items[0]?.undoState, 'available');
+  assert.deepEqual((await f.engine.status(f.client, batch.batchId)).items, confirmed.items);
+  assert.ok((await f.engine.list(f.client, 5)).batches[0]?.capabilities.includes('metadata.edit'));
+  await f.engine.close();
+  const engine = new LibraryOperations(f.ports);
+  t.after(() => engine.close());
+  await engine.initialize();
+  const descriptions = await engine.describeBatch(f.client, batch.batchId);
+  assert.deepEqual(descriptions.get(ids(batch)[0]!)?.details, {
+    metadata: [
+      { field: 'extra', before: 'original extra', after: null },
+      { field: 'title', before: 'Generated 720', after: 'Updated' },
+      {
+        field: 'creators',
+        before: 'Original, (author)',
+        after: '<Research group> [single field] (editor), B, A (author)',
+      },
+    ],
+  });
+  target.fields.DOI = 'outside DOI';
+  target.commitOutside();
+  const undo = await engine.undo(f.client, { batchId: batch.batchId }, signal());
+  assert.equal((await engine.confirm(undo.batchId, f.client, ids(undo))).state, 'committed');
+  assert.equal(target.title, 'Generated 720');
+  assert.equal(target.getField('extra'), 'original extra');
+  assert.equal(target.getField('DOI'), 'outside DOI');
+  assert.deepEqual(target.creators, oldCreators);
+  assert.deepEqual(f.log().batches.find(({ id }) => id === undo.batchId)?.items[0]?.details, {
+    metadata: [{ field: 'extra' }, { field: 'title' }, { field: 'creators' }],
+  });
+});
+
+test('creator review shows name split changes and switching to one field', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  target.creators = [{ creatorType: 'author', firstName: 'Given Middle', lastName: 'Family' }];
+  target.commitOutside();
+  for (const [creators, before, after] of [
+    [
+      [{ creatorType: 'author', firstName: 'Given', lastName: 'Middle Family' }],
+      'Family, Given Middle (author)',
+      'Middle Family, Given (author)',
+    ],
+    [
+      [{ creatorType: 'author', name: 'Given Middle Family' }],
+      'Middle Family, Given (author)',
+      'Given Middle Family [single field] (author)',
+    ],
+  ] as const) {
+    const { change } = await metadataInput(f, target);
+    const batch = await f.prepare([{ ...change, fields: {}, creators }]);
+    assert.deepEqual(f.engine.pending()[0]?.items[0]?.metadata, [{ field: 'creators', before, after }]);
+    assert.equal((await f.confirm(batch)).state, 'committed');
+  }
+});
+
+test('multipart input is refused and review shows both raw dates when display values are equal', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  target.fields.date = '1999-01-01 Spring';
+  target.commitOutside();
+  const { change } = await metadataInput(f, target);
+  await assert.rejects(f.prepare([{ ...change, fields: { date: ' 2026-01-01 Spring ' } }]), {
+    code: 'INVALID_INPUT',
+  });
+  const batch = await f.prepare([{ ...change, fields: { date: 'Spring' } }]);
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.metadata, [
+    {
+      field: 'date',
+      before: 'Spring',
+      after: 'Spring',
+      rawBefore: '1999-01-01 Spring',
+      rawAfter: '2026-01-01 Spring',
+    },
+  ]);
+  assert.equal((await f.confirm(batch)).state, 'committed');
+  const undo = await f.undo({ batchId: batch.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(target.fields.date, '1999-01-01 Spring');
+});
+
+test('accessDate rejects invalid or substituted values and cannot silently clear', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  target.fields.accessDate = '2000-01-01 12:00:00';
+  target.commitOutside();
+  const { change } = await metadataInput(f, target);
+  for (const accessDate of [
+    'CURRENT_TIMESTAMP',
+    'now',
+    '',
+    '2026-02-30',
+    '2026-01-01 24:00:00',
+    '2026-01-01',
+  ]) {
+    await assert.rejects(f.prepare([{ ...change, fields: { accessDate } }]), { code: 'INVALID_INPUT' });
+    assert.equal(target.fields.accessDate, '2000-01-01 12:00:00');
+  }
+  const batch = await f.prepare([{ ...change, fields: { accessDate: '2024-02-29 17:59:59' } }]);
+  assert.equal((await f.confirm(batch)).state, 'committed');
+  assert.equal(target.fields.accessDate, '2024-02-29 17:59:59');
+  const next = await metadataInput(f, target);
+  const clear = await f.prepare([{ ...next.change, fields: { accessDate: null } }]);
+  assert.equal((await f.confirm(clear)).state, 'committed');
+  assert.equal(target.fields.accessDate, '');
+});
+
+test('metadata undo restores the setter-normalized form of a legacy stored value', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  target.title = '  De\u0301compose\u0301  ';
+  target.commitOutside();
+  const { change } = await metadataInput(f, target);
+  const batch = await f.prepare([{ ...change, fields: { title: 'Updated' } }]);
+  assert.equal((await f.confirm(batch)).state, 'committed');
+  const undo = await f.undo({ batchId: batch.batchId });
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.metadata, [
+    { field: 'title', before: 'Updated', after: 'Décomposé' },
+  ]);
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(target.title, 'Décomposé');
+});
+
+test('a metadata inverse that normalizes to the saved value is unavailable at preparation', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  target.title = 'Title ';
+  target.commitOutside();
+  const { change } = await metadataInput(f, target);
+  const batch = await f.confirm(await f.prepare([{ ...change, fields: { title: 'Title' } }]));
+  assert.equal(batch.items[0]?.undoState, 'available');
+  const saves = f.saves();
+  await assert.rejects(f.engine.undoFromSettings(f.client, { batchId: batch.batchId }), {
+    code: 'NOTHING_TO_UNDO',
+  });
+  assert.equal(f.saves(), saves);
+  assert.equal(target.title, 'Title');
+  assert.equal(f.engine.pending().length, 0);
+  assert.equal(f.log().batches.length, 1);
+  const retained = await f.engine.status(f.client, batch.batchId);
+  assert.equal(retained.state, 'committed');
+  assert.equal(retained.items[0]?.undoState, 'unavailable');
+});
+
+test('metadata, manual tags and collections allow joiners, soft hyphens and emoji tags but refuse other controls', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  const { change } = await metadataInput(f, target);
+  const text = 'می\u200Cرود क्\u200Dष soft\u00ADhyphen 🏴\u{E0020}\u{E0067}\u{E0062}\u{E007F}';
+  const tag = { capability: 'item.tag.add', item: change.item };
+  const collection = { capability: 'collection.create', library: 1 };
+  // A stray emoji tag character outside a flag sequence is invisible and refused like other controls.
+  for (const control of [
+    ...'\u0001\u061C\u200B\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2060\u2066\u2067\u2068\u2069\uFEFF',
+    '\u{E0041}',
+    '\u{E007F}',
+  ]) {
+    for (const invalid of [
+      { ...change, fields: { title: text + control } },
+      { ...tag, tag: text + control },
+      { ...collection, name: text + control },
+    ])
+      await assert.rejects(f.prepare([invalid]), { code: 'INVALID_INPUT' });
+  }
+  const batch = await f.prepare([
+    { ...change, fields: { title: text } },
+    { ...tag, tag: text },
+    { ...collection, name: text },
+  ]);
+  const resolved = await f.confirm(batch);
+  assert.equal(resolved.state, 'committed');
+  assert.equal(target.title, text);
+  assert.deepEqual(resolved.items[1]?.details, { tag: text });
+  assert.deepEqual(resolved.items[2]?.details, { name: text, parent: null });
+});
+
+test('metadata edits refuse invalid fields and no-ops and conflict on changed fields or creators', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720, 'book'));
+  const { change } = await metadataInput(f, target);
+  for (const fields of [
+    {},
+    { title: 'Generated 720' },
+    { title: '  Generated 720 ' },
+    { abstractNote: 'Metadata abstract', title: 'new' },
+    { extra: null },
+    { DOI: 'not valid for this type' },
+    { bogus: 'x' },
+    ...['itemType', 'dateAdded', 'dateModified', 'key', 'version'].map((field) => ({ [field]: 'refused' })),
+    { title: 'broken\nline' },
+    { extra: 'format\u2060character' },
+    { abstractNote: 'x'.repeat(NOTE_TEXT_BYTES + 1) },
+  ])
+    await assert.rejects(f.prepare([{ ...change, fields }]), { code: 'INVALID_INPUT' });
+  await assert.rejects(
+    f.prepare([{ ...change, fields: {}, creators: [{ creatorType: 'translator', name: 'Unsupported' }] }]),
+    { code: 'INVALID_INPUT' },
+  );
+  const edit = { ...change, fields: { extra: 'First line\r\nSecond line', title: 'New title' } };
+  await assert.rejects(f.prepare([edit, { ...change, fields: { title: 'Different' } }]), {
+    code: 'INVALID_INPUT',
+  });
+  const pending = await f.prepare([edit]);
+  target.creators = [{ creatorType: 'author', name: 'Outside creator' }];
+  target.commitOutside();
+  await assert.rejects(f.prepare([edit]), { code: 'STATE_CHANGED' });
+  const conflict = await f.confirm(pending);
+  assert.equal(conflict.state, 'conflict');
+  assert.equal(conflict.items[0]?.failureCode, 'STATE_CHANGED');
+  const next = await metadataInput(f, target);
+  const written = await f.confirm(await f.prepare([{ ...next.change, fields: edit.fields }]));
+  assert.equal(written.state, 'committed');
+  const undo = await f.undo({ batchId: written.batchId });
+  target.title = 'Outside title';
+  target.commitOutside();
+  assert.equal((await f.confirm(undo)).state, 'conflict');
+  assert.equal(target.title, 'Outside title');
+  assert.equal(target.getField('extra'), 'First line\r\nSecond line');
+});
+
+test('group metadata requires tier 2 and an oversized before-value stays visible in review without undo', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const both = libraryBinding({ ...binding.scope, libraries: [1, 2] }, [
+    binding.identities[0]!,
+    { libraryID: 2, type: 'group', groupID: 200 },
+  ]);
+  f.setAccess(both);
+  f.read.enable(both.scope, f.client);
+  await f.engine.setClientWrite(f.client, true, both);
+  f.read.z.Libraries.get(2).editable = true;
+  const target = f.enableItem(f.read.add(720, 'journalArticle', 2));
+  const huge = 'x'.repeat(BEFORE_BYTES);
+  target.fields.extra = huge;
+  target.commitOutside();
+  const { change, editable } = await metadataInput(f, target);
+  assert.deepEqual(editable.omittedFields, ['extra']);
+  const request = { ...change, fields: { extra: 'new' } };
+  await assert.rejects(f.prepare([request]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  const review = await f.prepare([request]);
+  assert.equal(review.items[0]?.tier, 2);
+  const entry = f.engine.pending()[0]?.items[0];
+  assert.equal(entry?.undoable, false);
+  assert.equal(entry?.metadata?.[0]?.before?.length, huge.length);
+  const committed = await f.confirm(review);
+  assert.equal(committed.items[0]?.undoState, 'unavailable');
+  await assert.rejects(f.undo({ batchId: review.batchId }), { code: 'FORBIDDEN' });
+});
+
+test('metadata rolls back touched cache data and reconciles an uncertain committed save', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  const { change } = await metadataInput(f, target);
+  const edit = { ...change, fields: { title: 'Updated' }, creators: [{ creatorType: 'author', name: 'A' }] };
+  const batch = await f.prepare([edit, f.create]);
+  f.mode('second-save-fails');
+  assert.equal((await f.confirm(batch)).state, 'unknown');
+  assert.equal(target.title, 'Generated 720');
+  assert.deepEqual(target.creators, []);
+  assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'failed');
+  f.mode('post-commit-error');
+  const uncertain = await f.confirm(await f.prepare([edit]));
+  assert.equal(uncertain.state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, uncertain.batchId)).state, 'committed');
+  assert.equal(target.title, 'Updated');
+  assert.deepEqual(target.creators, edit.creators);
+});
+
+test('replacement of an own note is automatic, continues provenance, and undoes to exact HTML', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.create]));
+  const own = f.durable.get(created.items[0]!.target.key)!.item;
+  const appended = await f.confirm(await f.prepare([f.append(own, 'First & second')]));
+  assert.equal(appended.state, 'committed');
+  const html = own.getNote();
+  await f.engine.setClientAutomatic(f.client, 'note.replace', true);
+  const replacement = await f.prepare([{ ...f.append(own), capability: 'note.replace' }]);
+  assert.equal(replacement.items[0]?.tier, 1);
+  const saved = await f.engine.status(f.client, replacement.batchId);
+  assert.equal(saved.approval, 'automatic');
+  assert.equal(saved.state, 'committed');
+  assert.equal(own.getNote(), '<p>&lt;script&gt;&amp;</p><p>next</p>');
+  assert.deepEqual(
+    (await f.engine.describeBatch(f.client, replacement.batchId)).get(ids(replacement)[0]!)?.details,
+    {
+      replacement: { beforeHTML: html, afterHTML: own.getNote() },
+    },
+  );
+  await f.engine.setClientAutomatic(f.client, 'note.append', true);
+  const next = await f.prepare([f.append(own, 'Later content')]);
+  assert.equal(next.items[0]?.tier, 1);
+  assert.equal((await f.engine.status(f.client, next.batchId)).approval, 'automatic');
+  const undo = await f.undo({ batchId: replacement.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(own.getNote(), html);
+});
+
+test('replacement of a user-created or externally edited note requires tier 2 and individual selection', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientAutomatic(f.client, 'note.replace', true);
+  const created = await f.confirm(await f.prepare([f.create]));
+  const own = f.durable.get(created.items[0]!.target.key)!.item;
+  f.update(own, original);
+  const edits = [own, f.first].map((note) => ({
+    ...f.append(note, 'Replacement'),
+    capability: 'note.replace',
+  }));
+  for (const edit of edits) await assert.rejects(f.prepare([edit]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  const review = await f.prepare(edits);
+  assert.deepEqual(
+    review.items.map(({ tier }) => tier),
+    [2, 2],
+  );
+  assert.equal(f.engine.pending()[0]?.items[0]?.beforeHTML, original);
+  assert.equal(f.engine.pending()[0]?.items[0]?.afterHTML, '<p>Replacement</p>');
+  const committed = await f.confirm(review, [ids(review)[1]!]);
+  assert.equal(committed.approval, 'user');
+  assert.deepEqual(
+    committed.items.map(({ state }) => state),
+    ['cancelled', 'committed'],
+  );
+  const undo = await f.undo({ batchId: review.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(f.first.getNote(), original);
+});
+
+test('another client’s note remains tier 2 for note replacement', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientWrite(f.other, true, binding);
+  const creation = await f.prepare([f.create], f.other);
+  assert.equal((await f.confirm(creation, ids(creation), f.other)).state, 'committed');
+  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const change = { ...f.append(note, 'Replacement'), capability: 'note.replace' };
+  await f.engine.setClientAutomatic(f.client, 'note.replace', true);
+  await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  const review = await f.prepare([change]);
+  assert.equal(review.items[0]?.tier, 2);
+  assert.equal(f.engine.pending()[0]?.id, review.batchId);
+  assert.equal((await f.confirm(review)).approval, 'user');
+});
+
+test('undoing a replacement preserves provenance for the next automatic replacement', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const creation = await f.confirm(await f.prepare([f.create]));
+  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const originalHTML = note.getNote();
+  await f.engine.setClientAutomatic(f.client, 'note.replace', true);
+  const replace = (text: string) => f.prepare([{ ...f.append(note, text), capability: 'note.replace' }]);
+  const first = await replace('First');
+  assert.equal((await f.engine.status(f.client, first.batchId)).approval, 'automatic');
+  const undo = await f.undo({ batchId: first.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), originalHTML);
+  const next = await replace('Second');
+  assert.equal(next.items[0]?.tier, 1);
+  assert.equal((await f.engine.status(f.client, next.batchId)).approval, 'automatic');
+  assert.equal(note.getNote(), '<p>Second</p>');
+});
+
+test('large automatic replacement batches evict oldest previews before undo data and leave room for settings undo', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const target = f.enableItem(f.read.add(720));
+  const { change } = await metadataInput(f, target);
+  const edited = await f.confirm(await f.prepare([{ ...change, fields: { title: 'Proposed metadata' } }]));
+  assert.equal(edited.state, 'committed');
+  const text = 'x'.repeat(2400);
+  const created = await f.confirm(
+    await f.prepare(Array.from({ length: BATCH_ITEMS }, () => ({ ...f.create, text }))),
+  );
+  assert.equal(created.state, 'committed');
+  const notes = created.items.map(({ target }) => f.durable.get(target.key)!.item);
+  const originalHTML = notes[0].getNote();
+  await f.engine.setClientAutomatic(f.client, 'note.replace', true);
+  const replacements: string[] = [];
+  const logged = (id: string) => f.log().batches.find((batch) => batch.id === id)!;
+  const previewBytes = (id: string) =>
+    logged(id).items.reduce((sum, row) => sum + historyPreviewBytes(row.details), 0);
+  assert.ok(previewBytes(edited.batchId) > 0);
+  for (let index = 0; index < 12; index++) {
+    await f.advance(HOUR_MS + 1);
+    const batch = await f.prepare(
+      notes.map((note) => ({ ...f.append(note, index + text), capability: 'note.replace' })),
+    );
+    const result = await f.engine.status(f.client, batch.batchId);
+    assert.equal(result.state, 'committed');
+    assert.equal(result.approval, 'automatic');
+    assert.ok(previewBytes(batch.batchId) <= BATCH_PREVIEW_BYTES);
+    replacements.push(batch.batchId);
+    if (index === 0) assert.ok(previewBytes(batch.batchId) > 0);
+  }
+  const oldest = logged(replacements[0]!);
+  assert.equal(previewBytes(oldest.id), 0);
+  assert.equal(previewBytes(edited.batchId), 0);
+  assert.ok(previewBytes(replacements.at(-1)!) > 0);
+  assert.ok(replacements.every((id) => logged(id).items.every(({ undoState }) => undoState === 'available')));
+  assert.ok(reservedBytes(f.log()) <= CLIENT_LOG_BYTES);
+  await f.engine.close();
+  const engine = new LibraryOperations(f.ports);
+  t.after(() => engine.close());
+  await engine.initialize();
+  const descriptions = await engine.describeBatch(f.client, oldest.id);
+  const first = oldest.items[0]!;
+  assert.deepEqual(descriptions.get(first.id)?.details, { replacement: null });
+  const metadata = await engine.status(f.client, edited.batchId);
+  assert.deepEqual(metadata.items[0]?.details, { fields: ['title'], creators: false });
+  const undo = await engine.undoFromSettings(f.client, { itemIds: [first.id, ids(metadata)[0]!] });
+  assert.equal(engine.pending()[0]?.items[0]?.afterHTML, originalHTML);
+  assert.equal(previewBytes(undo.batchId), 0);
+  assert.equal((await engine.confirm(undo.batchId, f.client, ids(undo))).state, 'committed');
+  assert.equal(notes[0].getNote(), originalHTML);
+  assert.equal(target.title, 'Generated 720');
+});
+
+test('dense metadata history drops terminal batches under byte pressure and permits settings undo', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const names = [
+    'title',
+    'abstractNote',
+    'extra',
+    'DOI',
+    'publicationTitle',
+    'journalAbbreviation',
+    'seriesTitle',
+    'seriesText',
+    'volume',
+    'issue',
+    'pages',
+    'language',
+    'archive',
+    'archiveLocation',
+    'libraryCatalog',
+    'shortTitle',
+  ];
+  Object.assign(f.read.z.ItemFields, {
+    getItemTypeFields: () => names.map((_, index) => index),
+    getName: (index: number) => names[index],
+  });
+  const targets = Array.from({ length: BATCH_ITEMS }, (_, index) => f.enableItem(f.read.add(720 + index)));
+  const changes: Awaited<ReturnType<typeof metadataInput>>['change'][] = [];
+  for (const target of targets) changes.push((await metadataInput(f, target)).change);
+  let firstBatch = '';
+  for (let index = 0; index < TERMINAL_BATCHES; index++) {
+    await f.advance(HOUR_MS + 1);
+    const fields = Object.fromEntries(names.map((field) => [field, 'Generated revision ' + index]));
+    const result = await f.confirm(await f.prepare(changes.map((change) => ({ ...change, fields }))));
+    assert.equal(result.state, 'committed');
+    if (index === 0) firstBatch = result.batchId;
+    const saved = f.log().batches.find((batch) => batch.id === result.batchId)!;
+    for (const [index, change] of changes.entries()) change.baseEtag = saved.items[index]!.afterGuard!;
+  }
+  assert.ok(f.log().batches.length < TERMINAL_BATCHES);
+  await assert.rejects(f.engine.status(f.client, firstBatch), { code: 'FORBIDDEN' });
+
+  const { change } = await metadataInput(f, targets[0]);
+  const originalTitle = targets[0].title;
+  const last = await f.confirm(await f.prepare([{ ...change, fields: { title: 'A new title' } }]));
+  const undo = await f.engine.undoFromSettings(f.client, { batchId: last.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(targets[0].title, originalTitle);
+  assert.ok(reservedBytes(f.log()) <= CLIENT_LOG_BYTES);
+});
+
+test('dense history of approved 255-character CJK tags and their inverses permits settings undo', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const tag = '\u6F22'.repeat(255);
+  const target = f.enableItem(f.read.add(800));
+  const change = { capability: 'item.tag.add', item: f.identity(target), tag };
+  const retained = await f.confirm(await f.prepare([change]));
+  assert.equal(retained.state, 'committed');
+  const changes = Array.from({ length: BATCH_ITEMS }, (_, index) => ({
+    ...change,
+    item: f.identity(f.enableItem(f.read.add(720 + index))),
+  }));
+  let firstBatch = '';
+  // Forward and inverse batches both retain the complete tag in every row.
+  for (let index = 0; index < TERMINAL_BATCHES / 2; index++) {
+    await f.advance(HOUR_MS + 1);
+    const batch = await f.confirm(await f.prepare(changes));
+    assert.equal(batch.state, 'committed');
+    if (index === 0) firstBatch = batch.batchId;
+    const undo = await f.engine.undoFromSettings(f.client, { batchId: batch.batchId });
+    assert.equal((await f.confirm(undo)).state, 'committed');
+  }
+  assert.ok(f.log().batches.length < TERMINAL_BATCHES);
+  await assert.rejects(f.engine.status(f.client, firstBatch), { code: 'FORBIDDEN' });
+  assert.equal((await f.engine.status(f.client, retained.batchId)).items[0]?.undoState, 'available');
+  assert.equal(target.manualTags.get(tag), 0);
+  const undo = await f.engine.undoFromSettings(f.client, { batchId: retained.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(target.manualTags.has(tag), false);
+  assert.ok(reservedBytes(f.log()) <= CLIENT_LOG_BYTES);
 });
 
 test('missing undo data forces review of the whole eligible batch and still permits manual execution', async (t) => {

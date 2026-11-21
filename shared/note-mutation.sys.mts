@@ -1,5 +1,6 @@
 /** Coordinates durable, at-most-one-attempt Library operation batches. */
 import { BridgeError } from './gateway-error.sys.mjs';
+import type { MetadataPreview } from './item-metadata.sys.mjs';
 import {
   allowsAutomatic,
   capabilityCatalog,
@@ -16,6 +17,7 @@ import {
 } from './library-read-contract.sys.mjs';
 import {
   BATCH_ITEMS,
+  BATCH_PREVIEW_BYTES,
   BEFORE_BYTES,
   CLIENT_LIMIT,
   CLIENT_LOG_BYTES,
@@ -26,11 +28,13 @@ import {
   REVIEW_MS,
   TERMINAL_BATCHES,
   batchArray,
+  batchBytes,
   batchState,
   beforeBytes,
   capabilityIds,
   copyDetails,
   emptyLog,
+  historyPreviewBytes,
   independentTargets,
   itemKey,
   mutationKey,
@@ -39,6 +43,7 @@ import {
   undoSelection,
   uuid,
   validateLog,
+  withoutHistoryPreview,
   type Batch,
   type ClientLog,
   type Failure,
@@ -59,6 +64,7 @@ export type ChangePreview = {
   afterHTML: string | null;
   text: string | null;
   labels?: OperationLabels;
+  metadata?: MetadataPreview[];
 };
 export type OperationLabels = { itemTitle?: string; collectionPath?: string; previousName?: string };
 export function describeChange(
@@ -67,10 +73,34 @@ export function describeChange(
   reverses: string | null,
   details: WriteDetails,
   labels?: OperationLabels,
+  metadata?: MetadataPreview[],
 ) {
   const title = labels?.itemTitle || itemKey(target);
   const add = capability.endsWith('.add') !== !!reverses;
-  const field = (label: string, text: string | null) => ({ label, text });
+  const field = (label: string, text: string | null, html = false) => ({ label, text, html });
+  if ('metadata' in details) {
+    const stored = details.metadata.filter((entry): entry is MetadataPreview => 'before' in entry);
+    return {
+      key: 'zmp-change-metadata-edit',
+      fields: [field('zmp-change-item', title)],
+      metadata: metadata ?? stored,
+      previewMissing: !metadata && !stored.length,
+    };
+  }
+  if ('replacement' in details)
+    return {
+      key: reverses ? 'zmp-note-restore' : 'zmp-note-replace',
+      fields: [
+        field('zmp-change-item', title),
+        ...(details.replacement
+          ? [
+              field('zmp-change-from', details.replacement.beforeHTML, true),
+              field('zmp-change-to', details.replacement.afterHTML, true),
+            ]
+          : []),
+      ],
+      previewMissing: !details.replacement,
+    };
   if ('tag' in details)
     return {
       key: add ? 'zmp-change-tag-add' : 'zmp-change-tag-remove',
@@ -488,7 +518,7 @@ export class LibraryOperations {
             : collection && capability.id.startsWith('collection.item.')
               ? { collection }
               : null;
-        if (details) {
+        if (details || capability.id === 'metadata.edit') {
           const key = mutationKey({ target: libraryItem(subject), details });
           if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
           targets.add(key);
@@ -655,11 +685,28 @@ export class LibraryOperations {
     };
     const work: Work[] = [];
     let undoBytes = 0;
+    let previewBytes = 0;
     const targets = new Set<string>();
     check();
     for (const [i, command] of commands.entries()) {
       const capability = policies[i]!;
-      const prepared = await this.ports.adapter.prepare(command, check);
+      const prepared = await this.ports.adapter.prepare(command, check).catch(async (error: unknown) => {
+        if (command.source && error instanceof BridgeError && error.code === 'NOTHING_TO_UNDO') {
+          check();
+          const source = command.source;
+          const original = log.batches.find((batch) => batch.items.includes(source));
+          if (original) {
+            this.updateBatch({
+              ...original,
+              items: original.items.map((item) =>
+                item === source ? { ...item, before: null, undoState: 'unavailable' } : item,
+              ),
+            });
+            await this.persist();
+          }
+        }
+        throw error;
+      });
       check();
       const identity = operatorUndo
         ? command.source?.identity
@@ -670,7 +717,11 @@ export class LibraryOperations {
         (command.source && JSON.stringify(identity) !== JSON.stringify(command.source.identity))
       )
         throw new BridgeError('FORBIDDEN');
-      const details = prepared.details ?? null;
+      let details = prepared.details ?? null;
+      const historyBytes = historyPreviewBytes(details);
+      if (command.source || previewBytes + historyBytes > BATCH_PREVIEW_BYTES)
+        details = withoutHistoryPreview(details);
+      else previewBytes += historyBytes;
       const key = mutationKey({ target: prepared.target, details });
       if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
       targets.add(key);
@@ -704,7 +755,10 @@ export class LibraryOperations {
         undoState: 'unavailable',
         failureCode: null,
       };
-      const preview = retainsBefore ? prepared.preview : { ...prepared.preview, beforeHTML: null };
+      const preview =
+        retainsBefore || capability.id === 'note.replace'
+          ? prepared.preview
+          : { ...prepared.preview, beforeHTML: null };
       work.push({ command, row, preview });
     }
     const now = this.ports.now(),
@@ -755,6 +809,34 @@ export class LibraryOperations {
   private makeRoom(log: ClientLog, incoming: Work[]) {
     let size = reservedBytes(log);
     if (size <= CLIENT_LOG_BYTES) return;
+    // Review snapshots live separately. Removing history excerpts never removes a guard or inverse.
+    const terminal = log.batches
+      .filter((batch) => batch.finishedAt !== null)
+      .sort((a, b) => a.finishedAt! - b.finishedAt!);
+    const olderOpen = log.batches.slice(0, -1).filter((batch) => batch.finishedAt === null);
+    const withoutPreviews = new Map<string, Batch>();
+    const strip = (item: OperationItem) => {
+      if (size <= CLIENT_LOG_BYTES) return item.details;
+      const minimal = withoutHistoryPreview(item.details);
+      size -= historyPreviewBytes(item.details, minimal);
+      return minimal;
+    };
+    const stripBatches = (batches: Batch[]) => {
+      for (const batch of batches) {
+        if (size <= CLIENT_LOG_BYTES) break;
+        const items = batch.items.map((item) => {
+          const details = strip(item);
+          return details === item.details ? item : { ...item, details };
+        });
+        if (items.some((item, index) => item !== batch.items[index]))
+          withoutPreviews.set(batch.id, { ...batch, items });
+      }
+    };
+    stripBatches(terminal);
+    for (const { row } of [...incoming].reverse()) row.details = strip(row);
+    stripBatches(olderOpen);
+    log.batches = log.batches.map((batch) => withoutPreviews.get(batch.id) ?? batch);
+    if (size <= CLIENT_LOG_BYTES) return;
     const pinned = new Set(
       log.batches
         .filter((batch) => batch.finishedAt === null)
@@ -777,21 +859,48 @@ export class LibraryOperations {
       }
       if (size <= CLIENT_LOG_BYTES) break;
     }
-    for (const { row, preview } of [...incoming].reverse()) {
+    const discarded = new Map<Work, { before: string; released: number }>();
+    for (const work of [...incoming].reverse()) {
       if (size <= CLIENT_LOG_BYTES) break;
+      const { row } = work;
       if (row.before === null) continue;
       const released = beforeBytes(row.before) - 4;
       if (released <= 0) continue;
       size -= released;
+      discarded.set(work, { before: row.before, released });
       row.before = null;
-      preview.beforeHTML = null;
     }
-    if (size > CLIENT_LOG_BYTES) throw new BridgeError('BUSY');
+    const needsBatchEviction = size > CLIENT_LOG_BYTES;
+    if (size > CLIENT_LOG_BYTES) {
+      const dropped = new Set<string>();
+      for (const original of terminal) {
+        const batch = withoutPreviews.get(original.id) ?? original;
+        if (batch.items.some((item) => item.undoState === 'available' && !evicted.has(item.id))) continue;
+        // The incoming batch stays in the array, so each removed batch also frees a comma.
+        size -= batchBytes(batch) + 1;
+        for (const item of batch.items) {
+          size += evicted.get(item.id) ?? 0;
+          evicted.delete(item.id);
+        }
+        dropped.add(batch.id);
+        if (size <= CLIENT_LOG_BYTES) break;
+      }
+      if (size > CLIENT_LOG_BYTES) throw new BridgeError('BUSY');
+      log.batches = log.batches.filter((batch) => !dropped.has(batch.id));
+    }
     // Keep older undo data if discarding an incoming value already freed enough space.
     for (const [id, released] of [...evicted].reverse()) {
       if (size + released > CLIENT_LOG_BYTES) continue;
       size += released;
       evicted.delete(id);
+    }
+    for (const [{ row, preview }, { before, released }] of [...discarded].reverse()) {
+      if (needsBatchEviction && size + released <= CLIENT_LOG_BYTES) {
+        row.before = before;
+        size += released;
+      } else if (row.capability !== 'note.replace') {
+        preview.beforeHTML = null;
+      }
     }
     log.batches = log.batches.map((batch) =>
       batch.items.some((item) => evicted.has(item.id))
@@ -993,9 +1102,21 @@ export class LibraryOperations {
           undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
           failureCode,
           reverses,
-          ...(details
-            ? { details: 'previousName' in details ? { name: details.name } : copyDetails(details) }
-            : {}),
+          ...(!details || 'replacement' in details
+            ? {}
+            : {
+                details:
+                  'metadata' in details
+                    ? {
+                        fields: details.metadata
+                          .map(({ field }) => field)
+                          .filter((field) => field !== 'creators'),
+                        creators: details.metadata.some(({ field }) => field === 'creators'),
+                      }
+                    : 'previousName' in details
+                      ? { name: details.name }
+                      : copyDetails(details),
+              }),
         }),
       ),
     };

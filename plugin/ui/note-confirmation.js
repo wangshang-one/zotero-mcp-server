@@ -29,22 +29,16 @@ window.addEventListener(
     cancelButton.focus();
 
     try {
-      const { notePreviewText } = ChromeUtils.importESModule(
+      const { documentNotePreview } = ChromeUtils.importESModule(
         'resource://zotero-mcp-library-read/ui/note-preview.sys.mjs',
       );
       const { describeChange } = ChromeUtils.importESModule(
         'resource://zotero-mcp-local/note-mutation.sys.mjs',
       );
-      const { operationField, renderOperationChange } = ChromeUtils.importESModule(
+      const { operationField, renderOperationChange, renderMetadataChanges } = ChromeUtils.importESModule(
         'resource://zotero-mcp-local/settings-ui.sys.mjs',
       );
-      const renderHTML = (html) =>
-        notePreviewText(html, (body) => {
-          const template = create('template');
-          // Template contents stay inert. Only extracted text enters the chrome document.
-          template.innerHTML = body;
-          return template.content;
-        });
+      const renderHTML = (html) => documentNotePreview(document, html);
       const addText = (section, key, text, highlighted = false) => {
         const heading = create('h3'),
           body = create('div');
@@ -69,16 +63,24 @@ window.addEventListener(
         const noteKind = {
           'note.create': item.reverses ? 'zmp-note-trash-created' : 'zmp-note-create',
           'note.append': item.reverses ? 'zmp-note-restore' : 'zmp-note-append',
+          'note.replace': item.reverses ? 'zmp-note-restore' : 'zmp-note-replace',
         }[item.capability];
-        if (item.details) {
+        if (noteKind) localize(kind, noteKind);
+        else if (item.details) {
           renderOperationChange(
             document,
             localize,
             kind,
-            describeChange(item.target, item.capability, item.reverses, item.details, item.labels),
+            describeChange(
+              item.target,
+              item.capability,
+              item.reverses,
+              item.details,
+              item.labels,
+              item.metadata,
+            ),
           );
-        } else if (noteKind) localize(kind, noteKind);
-        else kind.textContent = item.capability;
+        } else kind.textContent = item.capability;
         label.append(box, kind);
         if (item.tier === 2) {
           const tier = create('span');
@@ -87,7 +89,7 @@ window.addEventListener(
         }
         legend.append(label);
         section.append(legend);
-        if (!item.details) {
+        if (!item.details || noteKind) {
           if (item.parentTitle === null) localize(parent, 'zmp-note-no-parent');
           else parent.append(operationField(document, localize, 'zmp-note-parent-title', item.parentTitle));
           section.append(parent);
@@ -103,7 +105,13 @@ window.addEventListener(
         if (item.beforeHTML !== null)
           addText(section, 'zmp-note-existing-label', renderHTML(item.beforeHTML));
         if (item.afterHTML !== null)
-          addText(section, 'zmp-note-restored-label', renderHTML(item.afterHTML), true);
+          addText(
+            section,
+            item.reverses ? 'zmp-note-restored-label' : 'zmp-note-replacement-label',
+            renderHTML(item.afterHTML),
+            true,
+          );
+        if (item.metadata) renderMetadataChanges(document, localize, section, item.metadata);
         if (item.text !== null)
           addText(section, 'zmp-note-addition-label', item.text, item.beforeHTML !== null);
         get('items').append(section);

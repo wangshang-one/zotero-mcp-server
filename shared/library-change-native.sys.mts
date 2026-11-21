@@ -3,9 +3,14 @@ import { libraryChange, utf8Bytes } from './capability-catalog.sys.mjs';
 import { BridgeError } from './gateway-error.sys.mjs';
 import type { LibraryItem } from './library-read-contract.sys.mjs';
 import type { Command, OperationLabels, PreparedChange } from './note-mutation.sys.mjs';
-import { PREVIOUS_NAME_BYTES, type OperationItem, type WriteDetails } from './operation-log.sys.mjs';
+import {
+  isLibraryChangeDetails,
+  PREVIOUS_NAME_BYTES,
+  type OperationItem,
+  type LibraryChangeDetails,
+} from './operation-log.sys.mjs';
 
-type Target = Pick<OperationItem, 'capability' | 'target' | 'reverses'> & { details: WriteDetails };
+type Target = Pick<OperationItem, 'capability' | 'target' | 'reverses'> & { details: LibraryChangeDetails };
 type Check = () => void;
 const mismatch = (): never => {
   throw new BridgeError('STATE_CHANGED');
@@ -187,7 +192,7 @@ export class NativeLibraryChanges {
     const preview = { parentTitle: null, beforeHTML: null, afterHTML: null, text: null };
     if (command.source) {
       const { source } = command;
-      if (!source.details || !source.afterGuard) throw new BridgeError('FORBIDDEN');
+      if (!isLibraryChangeDetails(source.details) || !source.afterGuard) throw new BridgeError('FORBIDDEN');
       const row = { ...source, details: source.details, reverses: source.id };
       return {
         target: row.target,
@@ -200,7 +205,7 @@ export class NativeLibraryChanges {
     }
     const change = libraryChange(command.input);
     let target: LibraryItem;
-    let details: WriteDetails;
+    let details: LibraryChangeDetails;
     switch (change.capability) {
       case 'item.tag.add':
       case 'item.tag.remove':

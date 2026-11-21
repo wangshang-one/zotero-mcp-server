@@ -118,9 +118,26 @@ test('operation tools validate the discriminated batch and send only their fixed
     itemId = randomUUID();
   const item = { capability: 'note.create', parent: target, text: 'draft' };
   const collection = { libraryID: 1, key: 'COLL0001' };
+  const replace = { capability: 'note.replace', item: target, baseEtag: 'a'.repeat(64), text: 'replacement' };
+  const metadata = {
+    capability: 'metadata.edit',
+    item: target,
+    baseEtag: 'b'.repeat(64),
+    fields: { title: 'New', extra: 'A\nB', DOI: null },
+  };
   const changes = [
     item,
     { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
+    replace,
+    metadata,
+    { ...metadata, fields: {}, creators: [] },
+    {
+      ...metadata,
+      creators: [
+        { creatorType: 'author', firstName: 'A', lastName: 'B' },
+        { creatorType: 'editor', name: 'Group' },
+      ],
+    },
     { capability: 'item.tag.add', item: target, tag: ' metrics ' },
     { capability: 'item.tag.remove', item: target, tag: 'topic/name' },
     { capability: 'collection.item.add', collection, item: target },
@@ -132,6 +149,10 @@ test('operation tools validate the discriminated batch and send only their fixed
   const outputs = [
     { capability: 'note.create', target },
     { capability: 'note.append', target },
+    { capability: 'note.replace', target },
+    { capability: 'metadata.edit', target, details: { fields: ['DOI', 'extra', 'title'], creators: false } },
+    { capability: 'metadata.edit', target, details: { fields: [], creators: true } },
+    { capability: 'metadata.edit', target, details: { fields: ['DOI', 'extra', 'title'], creators: true } },
     { capability: 'item.tag.add', target, details: { tag: 'metrics' } },
     { capability: 'item.tag.remove', target, details: { tag: 'topic/name' } },
     { capability: 'collection.item.add', target, details: { collection } },
@@ -198,13 +219,53 @@ test('operation tools validate the discriminated batch and send only their fixed
     for (const [name, args] of [
       ['library_prepare', { items: [{ capability: 'trash.empty' }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
+      ['library_prepare', { items: [{ ...replace, baseEtag: 'stale' }] }],
+      ['library_prepare', { items: [{ ...replace, text: '\0' }] }],
+      ['library_prepare', { items: [{ ...replace, parent: target }] }],
+      ['library_prepare', { items: [{ ...metadata, baseEtag: 'bad' }] }],
+      ['library_prepare', { items: [{ ...metadata, fields: {} }] }],
+      ['library_prepare', { items: [{ ...metadata, fields: { dateModified: 'x' } }] }],
+      ['library_prepare', { items: [{ ...metadata, fields: { title: 1 } }] }],
+      [
+        'library_prepare',
+        { items: [{ ...metadata, fields: JSON.parse('{"title":"New","__proto__":"x"}') }] },
+      ],
+      ['library_prepare', { items: [{ ...metadata, fields: { title: 'A\nB' } }] }],
+      ['library_prepare', { items: [{ ...metadata, fields: { extra: 'A\u2060B' } }] }],
+      ['library_prepare', { items: [{ ...metadata, fields: { title: 'é'.repeat(32769) } }] }],
+      ['library_prepare', { items: [{ ...metadata, text: 'unexpected' }] }],
+      ['library_prepare', { items: [{ ...metadata, creators: null }] }],
+      ['library_prepare', { items: [{ ...metadata, creators: [{ creatorType: 'author', lastName: 'B' }] }] }],
+      [
+        'library_prepare',
+        {
+          items: [
+            { ...metadata, creators: [{ creatorType: 'author', name: 'A', firstName: 'A', lastName: 'B' }] },
+          ],
+        },
+      ],
+      [
+        'library_prepare',
+        { items: [{ ...metadata, creators: [{ creatorType: 'author', name: 'A', fieldMode: 1 }] }] },
+      ],
+      [
+        'library_prepare',
+        {
+          items: [
+            {
+              ...metadata,
+              creators: Array.from({ length: 101 }, () => ({ creatorType: 'author', name: 'A' })),
+            },
+          ],
+        },
+      ],
       ['library_prepare', { items: [{ ...item, token: 'not-an-argument' }] }],
       ['library_prepare', { items: [{ ...item, baseEtag: 'a'.repeat(64) }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: ' ' }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.remove', item: target, tag: 'x'.repeat(256) }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: '\tmetrics' }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: 'metrics\u202E' }] }],
-      ['library_prepare', { items: [{ capability: 'collection.create', library: 1, name: 'A\u200DB' }] }],
+      ['library_prepare', { items: [{ capability: 'collection.create', library: 1, name: 'A\u2060B' }] }],
       [
         'library_prepare',
         { items: [{ capability: 'item.tag.remove', item: target, tag: 'metrics', type: 0 }] },

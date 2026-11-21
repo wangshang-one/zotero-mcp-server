@@ -81,13 +81,16 @@ test('the shipped plugin JavaScript only loads packaged add-on modules', async (
       .map((name) => posix.basename(name).replace(/\.mts$/, '.mjs')),
   );
   packaged.add('live-settings.sys.mjs');
+  packaged.add('ui/note-preview.sys.mjs');
   for (const file of [
     'plugin/live-bootstrap.js',
     'plugin/live-settings.sys.mjs',
     'plugin/ui/confirmation.js',
   ]) {
     const loads = [
-      ...(await source(file)).matchAll(/resource:\/\/zotero-mcp-(?:local|library-read)\/([a-z0-9.-]+)/g),
+      ...(await source(file)).matchAll(
+        /resource:\/\/zotero-mcp-(?:local|library-read)\/((?:ui\/)?[a-z0-9.-]+)/g,
+      ),
     ].map((match) => match[1]!);
     assert.ok(loads.length > 0, file);
     for (const name of loads)

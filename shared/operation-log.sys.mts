@@ -1,5 +1,12 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import {
+  isMetadataField,
+  METADATA_PREVIEW_LENGTH,
+  NOTE_HISTORY_LENGTH,
+  parseMetadataBefore,
+  type MetadataPreview,
+} from './item-metadata.sys.mjs';
+import {
   allowsAutomatic,
   etag,
   operationName,
@@ -52,16 +59,26 @@ export const undoStates = ['unavailable', 'available', 'undone', 'evicted'] as c
 export type UndoState = (typeof undoStates)[number];
 export const failures = ['STATE_CHANGED', 'FORBIDDEN', 'CANCELLED', 'NATIVE_FAILED'] as const;
 export type Failure = (typeof failures)[number];
-export type WriteDetails =
+export type LibraryChangeDetails =
   | { tag: string }
   | { collection: LibraryItem }
   | { name: string; parent: LibraryItem | null }
   | { name: string; previousName: string | null };
+export type WriteDetails =
+  | LibraryChangeDetails
+  | { metadata: (MetadataPreview | { field: string })[] }
+  | { replacement: { beforeHTML: string | null; afterHTML: string } | null };
+export const BATCH_PREVIEW_BYTES = 64 * 1024;
+export function isLibraryChangeDetails(details: WriteDetails | null): details is LibraryChangeDetails {
+  return details !== null && !('metadata' in details || 'replacement' in details);
+}
 export type NoteTransition = { before: string; after: string };
 export function targetsItem(details: WriteDetails | null) {
   return details !== null && ('tag' in details || 'collection' in details);
 }
 export function copyDetails(details: WriteDetails): WriteDetails {
+  if ('metadata' in details) return { metadata: details.metadata.map((entry) => ({ ...entry })) };
+  if ('replacement' in details) return { replacement: details.replacement && { ...details.replacement } };
   if ('collection' in details) return { collection: { ...details.collection } };
   if ('parent' in details) return { name: details.name, parent: details.parent && { ...details.parent } };
   return { ...details };
@@ -153,7 +170,7 @@ export const capabilityIds = (items: readonly OperationItem[]) => [
 export const itemKey = (item: LibraryItem) => item.libraryID + ':' + item.key;
 export function mutationKey({ details, target }: Pick<OperationItem, 'details' | 'target'>) {
   const key = itemKey(target);
-  if (!details) return 'item:' + key;
+  if (!isLibraryChangeDetails(details)) return 'item:' + key;
   if ('tag' in details) return 'tag:' + key + ':' + details.tag;
   if ('collection' in details) return 'membership:' + itemKey(details.collection) + ':' + key;
   return 'collection:' + key;
@@ -184,6 +201,17 @@ export function independentTargets(items: readonly OperationItem[]) {
 }
 const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 export const beforeBytes = (value: string) => bytes(value);
+export const batchBytes = (batch: Batch) => bytes(batch);
+export function withoutHistoryPreview(details: WriteDetails | null): WriteDetails | null {
+  if (details && 'metadata' in details && details.metadata.some((entry) => 'before' in entry))
+    return { metadata: details.metadata.map(({ field }) => ({ field })) };
+  if (details && 'replacement' in details && details.replacement) return { replacement: null };
+  return details;
+}
+
+export function historyPreviewBytes(details: WriteDetails | null, minimal = withoutHistoryPreview(details)) {
+  return details === minimal ? 0 : bytes(details) - bytes(minimal);
+}
 export function reservedBytes(log: ClientLog) {
   // Reserve room to seal an after-guard, settle a failure and flip grant flags.
   const grant = log.grant;
@@ -204,6 +232,9 @@ export function reservedBytes(log: ClientLog) {
 function invalid(): never {
   throw new BridgeError('STATE_STORE_UNAVAILABLE');
 }
+function validPreview(value: unknown, limit: number): value is string | null {
+  return value === null || (typeof value === 'string' && value.length <= limit);
+}
 function validateDetails(value: unknown, capability: string, libraryID: number): WriteDetails | null {
   const name = (value: unknown) => {
     const trimmed = operationName(value);
@@ -216,6 +247,47 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
     return identity;
   };
   switch (capability) {
+    case 'metadata.edit': {
+      const { metadata } = exact(value, 'metadata');
+      if (!Array.isArray(metadata) || !metadata.length) invalid();
+      const hasPreview = Object.hasOwn(metadata[0] ?? {}, 'before');
+      const entries = metadata.map((entry): MetadataPreview | { field: string } => {
+        const { field, before, after, rawBefore, rawAfter } = hasPreview
+          ? exact(entry, 'field,before,after', 'rawBefore,rawAfter')
+          : exact(entry, 'field');
+        if (typeof field !== 'string' || !(field === 'creators' || isMetadataField(field))) invalid();
+        if (!hasPreview) return { field };
+        if (!validPreview(before, METADATA_PREVIEW_LENGTH) || !validPreview(after, METADATA_PREVIEW_LENGTH))
+          invalid();
+        if (rawBefore === undefined && rawAfter === undefined) return { field, before, after };
+        if (
+          field === 'creators' ||
+          !validPreview(rawBefore, METADATA_PREVIEW_LENGTH) ||
+          !validPreview(rawAfter, METADATA_PREVIEW_LENGTH)
+        )
+          invalid();
+        return { field, before, after, rawBefore, rawAfter };
+      });
+      const fields = entries.map(({ field }) => field).filter((field) => field !== 'creators');
+      if (
+        entries.some(({ field }, index) => field === 'creators' && index !== entries.length - 1) ||
+        fields.some((field, index) => index > 0 && field <= fields[index - 1]!)
+      )
+        invalid();
+      return { metadata: entries };
+    }
+    case 'note.replace': {
+      const { replacement } = exact(value, 'replacement');
+      if (replacement === null) return { replacement };
+      const { beforeHTML, afterHTML } = exact(replacement, 'beforeHTML,afterHTML');
+      if (
+        !validPreview(beforeHTML, NOTE_HISTORY_LENGTH) ||
+        typeof afterHTML !== 'string' ||
+        afterHTML.length > NOTE_HISTORY_LENGTH
+      )
+        invalid();
+      return { replacement: { beforeHTML, afterHTML } };
+    }
     case 'item.tag.add':
     case 'item.tag.remove':
       return { tag: name(exact(value, 'tag').tag) };
@@ -279,6 +351,11 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     (row.state !== 'conflict' && row.state !== 'failed' && row.failureCode !== null)
   )
     invalid();
+  if (details && 'metadata' in details && typeof row.before === 'string')
+    parseMetadataBefore(
+      row.before,
+      details.metadata.map(({ field }) => field),
+    );
   const subject = libraryItem(row.subject),
     identity = libraryIdentity(row.identity);
   if (
@@ -295,9 +372,10 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
   }
   const baseGuard = row.baseGuard === null ? null : etag(row.baseGuard);
   const creates = capability.id === 'note.create' || capability.id === 'collection.create';
-  if ((inverse || capability.id === 'note.append' || (details && !creates)) && baseGuard === null) invalid();
+  if ((inverse || capability.noteEffect === 'edit' || (details && !creates)) && baseGuard === null) invalid();
   if (!inverse && creates && baseGuard !== null) invalid();
-  if (details && row.afterGuard !== null && row.afterGuard !== row.afterHash) invalid();
+  if (isLibraryChangeDetails(details) && row.afterGuard !== null && row.afterGuard !== row.afterHash)
+    invalid();
   if (details) {
     const expected = !inverse && 'parent' in details && details.parent ? details.parent : target;
     if (itemKey(subject) !== itemKey(expected)) invalid();

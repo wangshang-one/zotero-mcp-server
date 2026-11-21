@@ -90,6 +90,34 @@ test('metadata pages more than twice, count/filter/order stable; no notes, annot
     f.close();
   }
 });
+test('large item details with many creators fit without repeating the abstract', async () => {
+  const f = libraryFixture();
+  try {
+    f.enable();
+    const target = f.add(720);
+    const abstract = 'A'.repeat(64000);
+    const title = 'T'.repeat(768);
+    target.title = title;
+    target.fields.abstractNote = abstract;
+    target.creators = Array.from({ length: 60 }, () => ({ creatorType: 'author', name: 'C'.repeat(2850) }));
+    const query = { kind: 'detail', item: { libraryID: 1, key: target.key } } as const;
+    const basic = await f.gateway.libraryRead.query('one', query, signal());
+    const detail = await f.gateway.libraryRead.query('one', { ...query, editable: true }, signal());
+    assert.ok(basic.data.state === 'present' && basic.data.row.type === 'item');
+    assert.ok(detail.data.state === 'present' && detail.data.row.type === 'item' && detail.data.row.editable);
+    const { editable, ...row } = detail.data.row;
+    assert.deepEqual(row, basic.data.row);
+    assert.equal(row.title.length, title.length);
+    assert.equal(row.fields.abstractNote?.length, abstract.length);
+    assert.equal(row.creators.length, 60);
+    assert.ok(editable.reusedFields.includes('abstractNote'));
+    assert.equal(Object.hasOwn(editable.fields, 'abstractNote'), false);
+    assert.ok(new TextEncoder().encode(JSON.stringify(detail)).length < 256 * 1024);
+  } finally {
+    f.close();
+  }
+});
+
 test('attachment listings need no body consent; notes and annotations use separate consent and correct parent identities', async () => {
   const f = libraryFixture();
   try {
@@ -505,6 +533,17 @@ test('real SDK exposes six strictly read-only Library tools without Tracker and 
     const result = await client.callTool({ name: 'library_items', arguments: { libraryID: 1, limit: 2 } });
     assert.equal(result.isError, undefined);
     assert.ok(result.structuredContent);
+    const detail = await client.callTool({
+      name: 'library_details',
+      arguments: { item: item(), editable: true },
+    });
+    assert.equal(detail.isError, undefined);
+    assert.ok(JSON.stringify(detail.structuredContent).includes('"reusedFields"'));
+    const invalidFlag = await client.callTool({
+      name: 'library_details',
+      arguments: { item: item(), editable: 'yes' },
+    });
+    assert.equal(invalidFlag.isError, true);
     const hidden = await client.callTool({
       name: 'library_text',
       arguments: { item: item(10), mode: 'indexed' },

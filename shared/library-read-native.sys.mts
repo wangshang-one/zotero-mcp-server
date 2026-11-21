@@ -3,6 +3,7 @@
  * Zotero's getAllIDs itself materializes its directory before our 10000-ID
  * guard: this upstream allocation is not a pre-allocation memory guarantee. */
 import { BridgeError } from './gateway-error.sys.mjs';
+import { editableMetadata } from './item-metadata-native.sys.mjs';
 import {
   metadataFields,
   noteEtag,
@@ -134,7 +135,12 @@ export class NativeLibraryReader implements LibraryReadAPI {
     }
     return false;
   }
-  private async row(item: any, scope: LibraryScope, check: () => void): Promise<LibraryRow | undefined> {
+  private async row(
+    item: any,
+    scope: LibraryScope,
+    check: () => void,
+    includeEditable = false,
+  ): Promise<LibraryRow | undefined> {
     const identity = this.itemIdentity(item),
       parent = item.parentKey ? { libraryID: item.libraryID, key: item.parentKey } : null;
     if (item.isNote()) {
@@ -185,7 +191,7 @@ export class NativeLibraryReader implements LibraryReadAPI {
     const fields: Record<string, string> = {};
     for (const field of metadataFields) {
       const value = item.getField(field);
-      if (value) fields[field] = String(value);
+      if (value && (!includeEditable || String(value).length <= 65536)) fields[field] = String(value);
     }
     const collections: string[] = [];
     for (const id of item.getCollections()) {
@@ -198,12 +204,13 @@ export class NativeLibraryReader implements LibraryReadAPI {
       )
         collections.push(collection.key);
     }
-    return {
+    const title = String(item.getField('title') || '');
+    const row: Extract<LibraryRow, { type: 'item' }> = {
       type: 'item',
       item: identity,
       parent,
       itemType: item.itemType,
-      title: item.getField('title') || '',
+      title,
       fields,
       creators: item.getCreatorsJSON().map((creator: any) => ({
         creatorType: creator.creatorType || '',
@@ -214,6 +221,34 @@ export class NativeLibraryReader implements LibraryReadAPI {
       tags: item.getTags().map((tag: any) => String(tag.tag)),
       collections: collections.sort(),
     };
+    if (includeEditable) {
+      const editable = {
+        ...editableMetadata(this.zotero, item, this.io.hash),
+        reusedFields: [] as string[],
+        omittedFields: [] as string[],
+      };
+      const encoder = new TextEncoder();
+      // Leave room for the editable field directory and the enclosing result.
+      let remaining = 250 * 1024 - encoder.encode(JSON.stringify(row)).length;
+      for (const [name, value] of Object.entries(editable.fields)) {
+        if (
+          (name === 'title' && value === title) ||
+          (Object.hasOwn(fields, name) && fields[name] === value)
+        ) {
+          editable.reusedFields.push(name);
+        } else {
+          const size = encoder.encode(JSON.stringify({ [name]: value })).length;
+          if (value === null || (value.length <= 65536 && size <= remaining)) {
+            remaining -= size;
+            continue;
+          }
+          editable.omittedFields.push(name);
+        }
+        delete editable.fields[name];
+      }
+      row.editable = editable;
+    }
+    return row;
   }
   private async ids(libraryID: number, collections: boolean, check: () => void): Promise<number[]> {
     check();
@@ -269,7 +304,7 @@ export class NativeLibraryReader implements LibraryReadAPI {
       const target = await this.get(query.item, check);
       if (!target) return { state: 'not-found' };
       if (query.kind === 'detail') {
-        const row = await this.row(target, scope, check);
+        const row = await this.row(target, scope, check, query.editable === true);
         return row ? { state: 'present', row } : { state: 'not-found' };
       }
       if (query.kind === 'text') return this.text(target, query, check);

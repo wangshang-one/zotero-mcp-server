@@ -41,3 +41,18 @@ export function notePreviewText(html, parseBody) {
   }
   return parts.join('').trimEnd();
 }
+
+/**
+ * @param {Pick<Document, 'createElementNS'>} doc
+ * @param {string} html
+ */
+export function documentNotePreview(doc, html) {
+  return notePreviewText(html, (body) => {
+    const template = /** @type {HTMLTemplateElement} */ (
+      doc.createElementNS('http://www.w3.org/1999/xhtml', 'template')
+    );
+    // Template contents stay inert. Only extracted text enters the chrome document.
+    template.innerHTML = body;
+    return template.content;
+  });
+}

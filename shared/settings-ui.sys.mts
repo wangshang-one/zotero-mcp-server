@@ -2,6 +2,7 @@ import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './lib
 import { describeChange, type OperationReview, type OperationResult } from './note-mutation.sys.mjs';
 import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
 import type { UndoSelection } from './operation-log.sys.mjs';
+import type { MetadataPreview } from './item-metadata.sys.mjs';
 
 export type SettingsSource = 'citation-tracker' | 'zotero-library';
 export type SettingsAvailability =
@@ -90,12 +91,13 @@ export function operationField(
   localize: (element: Element, key: string) => void,
   label: string,
   text: string | null,
+  emptyKey = 'zmp-change-value-unavailable',
 ) {
   const field = doc.createElementNS(html, 'span');
   const heading = doc.createElementNS(html, 'span');
   const value = doc.createElementNS(html, 'bdi');
   localize(heading, label);
-  if (text === null) localize(value, 'zmp-change-value-unavailable');
+  if (text === null) localize(value, emptyKey);
   else value.textContent = text;
   field.append(heading, ' ', value);
   return field;
@@ -105,12 +107,52 @@ export function renderOperationChange(
   doc: Pick<Document, 'createElementNS'>,
   localize: (element: Element, key: string) => void,
   target: Element,
-  { key, fields }: ReturnType<typeof describeChange>,
+  { key, fields, previewMissing }: ReturnType<typeof describeChange>,
+  renderNoteHTML?: (html: string) => string,
 ) {
   const action = doc.createElementNS(html, 'span');
   localize(action, key);
   target.replaceChildren(action);
-  for (const field of fields) target.append(' · ', operationField(doc, localize, field.label, field.text));
+  for (const field of fields) {
+    const text = field.html && field.text !== null ? (renderNoteHTML?.(field.text) ?? null) : field.text;
+    const value = operationField(doc, localize, field.label, text);
+    if (field.html) value.classList.add('zmp-operation-value');
+    target.append(' · ', value);
+  }
+  if (previewMissing) {
+    const marker = doc.createElementNS(html, 'span');
+    localize(marker, 'zmp-change-preview-removed');
+    target.append(' · ', marker);
+  }
+}
+
+export function renderMetadataChanges(
+  doc: Pick<Document, 'createElementNS'>,
+  localize: (element: Element, key: string) => void,
+  target: Element,
+  metadata: MetadataPreview[],
+) {
+  const list = doc.createElementNS(html, 'dl');
+  for (const { field, before, after, rawBefore, rawAfter } of metadata) {
+    const title = doc.createElementNS(html, 'dt');
+    if (field === 'creators') localize(title, 'zmp-change-creators');
+    else title.textContent = field;
+    const values = doc.createElementNS(html, 'dd');
+    for (const [label, text] of [
+      ['zmp-change-from', before],
+      ['zmp-change-to', after],
+      ['zmp-change-raw-before', rawBefore],
+      ['zmp-change-raw-after', rawAfter],
+    ] as const) {
+      if (text === undefined) continue;
+      const row = doc.createElementNS(html, 'div');
+      row.classList.add('zmp-operation-value');
+      row.append(operationField(doc, localize, label, text || null, 'zmp-change-value-empty'));
+      values.append(row);
+    }
+    list.append(title, values);
+  }
+  target.append(list);
 }
 
 export function settingsSourceKey(source: SettingsSource): string {
@@ -150,6 +192,7 @@ export function mountPreferences(
   dialogURL: string,
   onDispose: () => void = () => {},
   openNoteReview?: (id: string) => void,
+  renderNoteHTML?: (html: string) => string,
 ) {
   const doc = win.document as LocalizedDocument,
     root = doc.getElementById('zmp-settings')!;
@@ -505,7 +548,11 @@ export function mountPreferences(
               if (backend.undoOperation && batch.items.some((item) => item.undoState === 'available'))
                 details.append(undo({ batchId: batch.batchId }, 'zmp-operation-undo-batch'));
               let description = descriptions.get(batch.batchId);
-              if (!description && backend.operationDescriptions && batch.items.some((item) => item.details)) {
+              if (
+                !description &&
+                backend.operationDescriptions &&
+                batch.items.some((item) => item.details || item.capability === 'note.replace')
+              ) {
                 description = backend.operationDescriptions(client.clientId, batch.batchId);
                 descriptions.set(batch.batchId, description);
                 // A failed description is not cached, so the next expand retries it.
@@ -516,30 +563,28 @@ export function mountPreferences(
                 });
               }
               for (const item of batch.items) {
-                const row = doc.createElementNS(html, 'p');
+                const row = doc.createElementNS(html, 'div');
                 const status = doc.createElementNS(html, 'span'),
                   availability = doc.createElementNS(html, 'span');
                 localize(status, 'zmp-operation-state-' + item.state);
                 localize(availability, 'zmp-operation-undo-' + item.undoState);
                 const change = doc.createElementNS(html, 'span');
                 change.textContent = item.capability + ' · ' + item.target.libraryID + ':' + item.target.key;
-                if (item.details && description) {
+                if ((item.details || item.capability === 'note.replace') && description) {
                   void description.then(
                     (entries) => {
                       const entry = entries.get(item.itemId);
                       if (!entry || disposed || signature !== operationKey) return;
-                      renderOperationChange(
-                        doc,
-                        localize,
-                        change,
-                        describeChange(
-                          item.target,
-                          item.capability,
-                          item.reverses,
-                          entry.details,
-                          entry.labels,
-                        ),
+                      const description = describeChange(
+                        item.target,
+                        item.capability,
+                        item.reverses,
+                        entry.details,
+                        entry.labels,
                       );
+                      renderOperationChange(doc, localize, change, description, renderNoteHTML);
+                      if (description.metadata)
+                        renderMetadataChanges(doc, localize, row, description.metadata);
                     },
                     () => {},
                   );
@@ -618,6 +663,7 @@ export function mountPreferences(
         typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code) ? code : 'ACTION_FAILED',
       );
       if (code === 'NOTE_WRITE_GRANT_LIMIT') localize(get('feedback'), 'zmp-client-write-limit');
+      else if (code === 'NOTHING_TO_UNDO') localize(get('feedback'), 'zmp-operation-nothing-to-undo');
       else message(code === 'PAIRING_INVALID' ? 'expired' : 'error');
     } finally {
       busy = false;

@@ -119,6 +119,9 @@ export async function registerLiveSettings(rootURI, backend, connection) {
     const { mountPreferences } = ChromeUtils.importESModule(
       'resource://zotero-mcp-library-read/settings-ui.sys.mjs',
     );
+    const { documentNotePreview } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-library-read/ui/note-preview.sys.mjs',
+    );
     settings = {
       attach(window) {
         if (disposed) throw new Error('PROVIDER_UNAVAILABLE');
@@ -128,6 +131,7 @@ export async function registerLiveSettings(rootURI, backend, connection) {
           'chrome://zotero-mcp-library-read/content/ui/confirmation.xhtml',
           () => disposers.delete(remove),
           (id) => openNoteReview(id, window),
+          (html) => documentNotePreview(window.document, html),
         );
         disposers.add(remove);
         const doc = window.document,

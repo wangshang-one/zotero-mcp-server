@@ -34,6 +34,7 @@ export function memoryStore(initial?: unknown) {
   };
 }
 export function libraryFixture(limits: GatewayLimits = {}) {
+  const itemFields = ['title', 'abstractNote', 'extra', 'DOI', 'publicationTitle', 'date', 'accessDate'];
   const calls = { content: 0, note: 0, annotation: 0, files: 0, pdf: 0, unregister: 0 },
     items = new Map<number, any>(),
     collections = new Map<number, any>(),
@@ -54,6 +55,7 @@ export function libraryFixture(limits: GatewayLimits = {}) {
       parentID,
       parentKey: parentID ? key(parentID) : false,
       itemType: kind,
+      itemTypeID: kind === 'book' ? 2 : 1,
       deleted: false,
       title: 'Generated ' + id,
       fields: { abstractNote: 'Metadata abstract' },
@@ -173,6 +175,16 @@ export function libraryFixture(limits: GatewayLimits = {}) {
     ItemTypes: {
       getID: (name: string) =>
         ['journalArticle', 'book', 'note', 'annotation', 'attachment'].includes(name) ? 1 : false,
+    },
+    ItemFields: {
+      getItemTypeFields: (type: number) => (type === 1 ? [0, 1, 2, 3, 4, 5, 6] : [0, 1, 2, 5, 6]),
+      getName: (id: number) => itemFields[id],
+      getID: (name: string) => itemFields.indexOf(name),
+      isDate: (id: number) => itemFields[id] === 'date',
+    },
+    Date: { isMultipart: (value: string) => /^\d{4}-\d{2}-\d{2} /.test(value) },
+    CreatorTypes: {
+      getTypesForItemType: () => [{ name: 'author' }, { name: 'editor' }],
     },
     Groups: {
       getGroupIDFromLibraryID: (id: number) =>

@@ -1,6 +1,7 @@
 /** Library contract 1, carried only by the version 1 bridge.
  * Scope is a durable part of consent, never supplied by model arguments. */
 import { BridgeError } from './gateway-error.sys.mjs';
+import { isMetadataField, metadataNamePattern, type MetadataFields } from './item-metadata.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
 export function noteEtag(
   item: LibraryItem & { dateModified: string },
@@ -118,7 +119,7 @@ export type LibraryQuery =
   | ({ kind: 'libraries' } & Page)
   | ({ kind: 'items'; libraryID: number; search?: string; collection?: string; itemType?: string } & Page)
   | ({ kind: 'collections'; libraryID: number } & Page)
-  | { kind: 'detail'; item: LibraryItem }
+  | { kind: 'detail'; item: LibraryItem; editable?: boolean }
   | ({ kind: 'children'; item: LibraryItem; content: 'attachments' | 'notes' | 'annotations' } & Page)
   | { kind: 'text'; item: LibraryItem; mode: 'indexed' | 'pdf-page'; pageIndex?: number; cursor?: string };
 export type LibrarySourceQuery = LibraryQuery & { offset: number };
@@ -127,7 +128,7 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
     const raw = exact(
       value,
       'kind',
-      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex',
+      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable',
     );
     const required =
       raw.kind === 'libraries'
@@ -150,11 +151,12 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
         : raw.kind === 'text'
           ? 'pageIndex,cursor'
           : raw.kind === 'detail'
-            ? ''
+            ? 'editable'
             : 'cursor',
     );
     if ('libraryID' in raw && !positive(raw.libraryID)) throw new Error();
     if ('item' in raw) libraryItem(raw.item);
+    if ('editable' in raw && typeof raw.editable !== 'boolean') throw new Error();
     if ('limit' in raw && (!positive(raw.limit) || raw.limit > 50)) throw new Error();
     if ('cursor' in raw && (typeof raw.cursor !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.cursor)))
       throw new Error();
@@ -181,6 +183,7 @@ export function validateLibraryQuery(value: unknown): LibraryQuery {
     for (const key of [
       'libraryID',
       'item',
+      'editable',
       'content',
       'mode',
       'pageIndex',
@@ -221,6 +224,13 @@ export type LibraryRow =
       itemType: string;
       title: string;
       fields: Record<string, string>;
+      editable?: {
+        etag: string;
+        fields: MetadataFields;
+        reusedFields: string[];
+        omittedFields: string[];
+        creatorTypes: string[];
+      };
       creators: { creatorType: string; firstName: string; lastName: string; name: string }[];
       tags: string[];
       collections: string[];
@@ -267,7 +277,7 @@ function boundedString(value: unknown, max = 65536): asserts value is string {
   if (typeof value !== 'string') throw new BridgeError('INVALID_OUTPUT');
   if (value.length > max) throw new BridgeError('RESULT_TOO_LARGE');
 }
-export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryRow {
+export function projectLibraryRow(value: unknown, scope: LibraryScope, editable = false): LibraryRow {
   const raw = value as Record<string, unknown>;
   const shape =
     raw?.type === 'library'
@@ -284,7 +294,7 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryR
                 ? 'type,item,parent,annotationType,text,comment,color,pageLabel,pageIndex'
                 : '';
   if (!shape) throw new BridgeError('INVALID_OUTPUT');
-  exact(raw, shape);
+  exact(raw, editable && raw.type === 'item' ? shape + ',editable' : shape);
   const id = raw.type === 'library' ? raw.libraryID : libraryItem(raw.item).libraryID;
   if (!scope.libraries.includes(id as number)) throw new BridgeError('INVALID_OUTPUT');
   if ('parent' in raw && raw.parent !== null && libraryItem(raw.parent).libraryID !== id)
@@ -311,6 +321,45 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryR
   if (raw.type === 'item') {
     const fields = exact(raw.fields, '', metadataFields.join(','));
     Object.values(fields).forEach((value) => boundedString(value));
+    if (Object.hasOwn(raw, 'editable')) {
+      const {
+        etag,
+        fields: extraFields,
+        reusedFields,
+        omittedFields,
+        creatorTypes,
+      } = exact(raw.editable, 'etag,fields,reusedFields,omittedFields,creatorTypes');
+      if (
+        typeof etag !== 'string' ||
+        !/^[a-f0-9]{64}$/.test(etag) ||
+        !extraFields ||
+        typeof extraFields !== 'object' ||
+        Array.isArray(extraFields) ||
+        !Array.isArray(reusedFields) ||
+        !reusedFields.every(
+          (field) =>
+            typeof field === 'string' &&
+            isMetadataField(field) &&
+            (field === 'title' || Object.hasOwn(fields, field)) &&
+            !Object.hasOwn(extraFields, field),
+        ) ||
+        !Array.isArray(omittedFields) ||
+        !omittedFields.every(
+          (field) =>
+            typeof field === 'string' &&
+            isMetadataField(field) &&
+            !Object.hasOwn(extraFields, field) &&
+            !reusedFields.includes(field),
+        ) ||
+        !Array.isArray(creatorTypes) ||
+        !creatorTypes.every((type) => typeof type === 'string' && metadataNamePattern.test(type))
+      )
+        throw new BridgeError('INVALID_OUTPUT');
+      for (const [field, value] of Object.entries(extraFields)) {
+        if (!isMetadataField(field)) throw new BridgeError('INVALID_OUTPUT');
+        if (value !== null) boundedString(value);
+      }
+    }
     if (
       !Array.isArray(raw.creators) ||
       raw.creators.length > 512 ||
@@ -391,7 +440,7 @@ export function projectLibraryResult(
     if (raw?.state === 'present') {
       exact(raw, 'state,row');
       if (query.kind !== 'detail') throw new Error();
-      const row = projectLibraryRow(raw.row, scope);
+      const row = projectLibraryRow(raw.row, scope, query.editable === true);
       if (!('item' in row) || JSON.stringify(row.item) !== JSON.stringify(query.item)) throw new Error();
       return { state: 'present', row };
     }

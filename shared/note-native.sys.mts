@@ -2,6 +2,8 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import { libraryChangeIds, noteChange, type LibraryChange } from './capability-catalog.sys.mjs';
 import { NativeLibraryChanges } from './library-change-native.sys.mjs';
+import { NativeItemMetadata } from './item-metadata-native.sys.mjs';
+import { NOTE_HISTORY_LENGTH, previewExcerpt } from './item-metadata.sys.mjs';
 import {
   BatchConflict,
   type AppliedChange,
@@ -10,7 +12,12 @@ import {
   type PreparedChange,
 } from './note-mutation.sys.mjs';
 import { noteEtag, type LibraryItem } from './library-read-contract.sys.mjs';
-import { BEFORE_BYTES, beforeBytes, type OperationItem } from './operation-log.sys.mjs';
+import {
+  BEFORE_BYTES,
+  beforeBytes,
+  isLibraryChangeDetails,
+  type OperationItem,
+} from './operation-log.sys.mjs';
 
 type Hash = (text: string) => string;
 
@@ -39,11 +46,13 @@ function mismatch(): never {
 
 export class NativeNoteAdapter implements OperationAdapter {
   private readonly libraryChanges: NativeLibraryChanges;
+  private readonly metadata: NativeItemMetadata;
   constructor(
     private readonly zotero: any,
     private readonly hash: Hash,
   ) {
     this.libraryChanges = new NativeLibraryChanges(zotero, hash);
+    this.metadata = new NativeItemMetadata(zotero, hash);
   }
 
   private lookup(identity: LibraryItem) {
@@ -84,15 +93,15 @@ export class NativeNoteAdapter implements OperationAdapter {
     check();
     if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
       return this.libraryChanges.prepare(command, check);
+    if (command.capability === 'metadata.edit') return this.metadata.prepare(command, check);
     const { libraryID, key } = command.subject;
     if (key === undefined) throw new BridgeError('INVALID_INPUT');
     const item = await this.lookup({ libraryID, key });
     check();
+    const replacement = command.capability === 'note.replace';
     if (command.source) {
-      if (command.capability !== 'note.create' && command.capability !== 'note.append')
-        throw new BridgeError('INVALID_INPUT');
       const source = command.source;
-      if (!source.afterGuard || (command.capability === 'note.append' && source.before === null))
+      if (!source.afterGuard || (command.capability !== 'note.create' && source.before === null))
         throw new BridgeError('FORBIDDEN');
       const guard = command.undoGuard ?? source.afterGuard;
       const parent = await this.parent(item, check, false);
@@ -108,6 +117,7 @@ export class NativeNoteAdapter implements OperationAdapter {
         baseGuard: guard,
         before: null,
         afterHash: source.before === null ? source.afterHash : this.hash(source.before),
+        ...(replacement ? { details: this.replacementDetails(beforeHTML, source.before!) } : {}),
         preview: {
           parentTitle: await this.title(parent, check),
           beforeHTML,
@@ -141,20 +151,28 @@ export class NativeNoteAdapter implements OperationAdapter {
       target,
       before: retained,
       baseGuard: create ? null : change.baseEtag,
-      afterHash: this.hash(before === null ? addition : append(before, addition)),
+      afterHash: this.hash(before === null || replacement ? addition : append(before, addition)),
+      ...(replacement ? { details: this.replacementDetails(before, addition) } : {}),
       preview: {
         parentTitle: await this.title(parent, check),
-        beforeHTML: retained,
-        afterHTML: null,
-        text: change.text,
+        beforeHTML: replacement ? before : retained,
+        afterHTML: replacement ? addition : null,
+        text: replacement ? null : change.text,
+      },
+    };
+  }
+
+  private replacementDetails(beforeHTML: string | null, afterHTML: string) {
+    return {
+      replacement: {
+        beforeHTML: previewExcerpt(beforeHTML, NOTE_HISTORY_LENGTH),
+        afterHTML: previewExcerpt(afterHTML, NOTE_HISTORY_LENGTH)!,
       },
     };
   }
 
   private async checkTarget(row: OperationItem, check: () => void) {
     check();
-    if (row.capability !== 'note.create' && row.capability !== 'note.append')
-      throw new BridgeError('INVALID_INPUT');
     const item = await this.lookup(row.subject);
     check();
     if (!item || item.hasChanged()) mismatch();
@@ -176,7 +194,9 @@ export class NativeNoteAdapter implements OperationAdapter {
   }
 
   async describe(row: OperationItem, check: () => void) {
-    return row.details ? this.libraryChanges.describe({ ...row, details: row.details }, check) : {};
+    if (isLibraryChangeDetails(row.details))
+      return this.libraryChanges.describe({ ...row, details: row.details }, check);
+    return row.capability === 'metadata.edit' ? this.metadata.describe(row, check) : {};
   }
 
   private noteAfter(item: any) {
@@ -206,9 +226,11 @@ export class NativeNoteAdapter implements OperationAdapter {
         for (const { row } of work) {
           try {
             items.push(
-              row.details
-                ? await this.libraryChanges.preflight({ ...row, details: row.details }, check)
-                : await this.checkTarget(row, check),
+              row.capability === 'metadata.edit'
+                ? await this.metadata.preflight(row, check)
+                : isLibraryChangeDetails(row.details)
+                  ? await this.libraryChanges.preflight({ ...row, details: row.details }, check)
+                  : await this.checkTarget(row, check),
             );
           } catch (error) {
             if (!(error instanceof BridgeError) || error.code !== 'STATE_CHANGED') throw error;
@@ -241,7 +263,11 @@ export class NativeNoteAdapter implements OperationAdapter {
       for (const [index, { command, row }] of work.entries()) {
         check();
         const state = items[index]!;
-        if (row.details && 'collection' in state) {
+        if ('metadataSelection' in state) {
+          after.push(await this.metadata.apply(command, row, state, check, saveStarted, track));
+          continue;
+        }
+        if (isLibraryChangeDetails(row.details) && 'collection' in state) {
           after.push(
             await this.libraryChanges.apply(
               { ...row, details: row.details },
@@ -276,7 +302,7 @@ export class NativeNoteAdapter implements OperationAdapter {
         } else if (command.source) item.setNote(command.source.before!);
         else {
           const addition = paragraphs(noteChange(command.input).text);
-          item.setNote(create ? addition : append(body!, addition));
+          item.setNote(create || row.capability === 'note.replace' ? addition : append(body!, addition));
         }
         saveStarted();
         await item.save();
@@ -331,7 +357,11 @@ export class NativeNoteAdapter implements OperationAdapter {
       const observations = [];
       for (const row of rows) {
         check();
-        if (row.details) {
+        if (row.capability === 'metadata.edit') {
+          observations.push(await this.metadata.reconcile(row, check));
+          continue;
+        }
+        if (isLibraryChangeDetails(row.details)) {
           observations.push(await this.libraryChanges.reconcile({ ...row, details: row.details }, check));
           continue;
         }

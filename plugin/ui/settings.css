@@ -8,6 +8,10 @@
 .zmp-confirm-content {
   overflow-wrap: anywhere;
 }
+.zmp-operation-value {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .zmp-confirm-content {
   overflow: auto;
   width: 40em;

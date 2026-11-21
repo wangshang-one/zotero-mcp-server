@@ -19,6 +19,14 @@ import {
   undoStates,
   type OperationRoute,
 } from '../shared/operation-log.sys.mjs';
+import {
+  CREATOR_NAME_LENGTH,
+  MAX_CREATORS,
+  METADATA_TEXT_BYTES,
+  isMetadataField,
+  isMetadataText,
+  metadataNamePattern,
+} from '../shared/item-metadata.sys.mjs';
 
 const item = z.strictObject({
   libraryID: z.number().int().positive().safe(),
@@ -31,7 +39,18 @@ const name = z.string().refine((value) => {
   } catch {
     return false;
   }
-}, 'Expected a name or tag of 1 to 255 characters after trimming, without control or format characters.');
+}, 'Expected a name or tag of 1 to 255 characters after trimming. Soft hyphen, ZWNJ, ZWJ and emoji tag characters are allowed. Other control and format characters are refused.');
+const creatorType = z.string().regex(metadataNamePattern);
+const creatorName = z
+  .string()
+  .max(CREATOR_NAME_LENGTH)
+  .refine((text) => isMetadataText('', text));
+const creator = z.union([
+  z.strictObject({ creatorType, name: creatorName.refine((name) => !!name.trim()) }),
+  z
+    .strictObject({ creatorType, firstName: creatorName, lastName: creatorName })
+    .refine(({ firstName, lastName }) => !!(firstName.trim() || lastName.trim())),
+]);
 const inputFields = {
   item,
   optionalCollection: item.optional(),
@@ -43,6 +62,19 @@ const inputFields = {
     .min(1)
     .max(NOTE_TEXT_BYTES)
     .refine((text) => text.trim().length > 0 && !text.includes('\0') && utf8Bytes(text) <= NOTE_TEXT_BYTES),
+  metadataFields: z.preprocess(
+    // Zod's record parser silently drops this property before checking its keys.
+    (value) => (Object.hasOwn(value ?? {}, '__proto__') ? undefined : value),
+    z
+      .record(
+        z.string().regex(metadataNamePattern).refine(isMetadataField),
+        z.string().max(METADATA_TEXT_BYTES).nullable(),
+      )
+      .refine((fields) =>
+        Object.entries(fields).every(([field, text]) => text === null || isMetadataText(field, text)),
+      ),
+  ),
+  optionalCreators: z.array(creator).max(MAX_CREATORS).optional(),
 };
 const writeCapabilities = (capabilityCatalog as readonly Capability[]).filter(isWriteCapability);
 const changeSchemas = writeCapabilities.map((capability) =>
@@ -55,7 +87,14 @@ const changeSchemas = writeCapabilities.map((capability) =>
 );
 const [firstChange, ...otherChanges] = changeSchemas;
 if (!firstChange) throw new Error('MISSING_WRITE_CAPABILITY');
-const changeInput = z.discriminatedUnion('capability', [firstChange, ...otherChanges]);
+const changeInput = z
+  .discriminatedUnion('capability', [firstChange, ...otherChanges])
+  .refine(
+    (value) =>
+      value.capability !== 'metadata.edit' ||
+      ('creators' in value && !!value.creators) ||
+      ('fields' in value && Object.keys(value.fields as object).length > 0),
+  );
 const uuid = z.string().uuid();
 const capabilityId = z.enum(writeCapabilities.map((capability) => capability.id));
 const size = z.number().int().min(1).max(BATCH_ITEMS);
@@ -84,6 +123,10 @@ const detailsSchemas = {
   'collection.item.remove': z.strictObject({ collection: item }),
   'collection.create': z.strictObject({ name, parent: item.nullable() }),
   'collection.rename': z.strictObject({ name }),
+  'metadata.edit': z.strictObject({
+    fields: z.array(z.string().regex(metadataNamePattern).refine(isMetadataField)),
+    creators: z.boolean(),
+  }),
 };
 const resultItems = writeCapabilities.map(({ id }) => {
   const details = detailsSchemas[id as keyof typeof detailsSchemas];
@@ -155,7 +198,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 note, manual-tag, collection-membership or collection changes. Get collection identities from library_collections and note append baseEtag from a Library note read. Personal-library writes are tier 1 except edits to notes without intact client provenance. Tier 1 can run automatically only with per-capability opt-in and available undo. Group writes and other tier 2 changes require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
+        'Prepare 1 to 50 note, metadata, manual-tag, collection-membership or collection changes. Get collection identities from library_collections and baseEtag for edits from library_details. Pass editable: true for metadata etags. Metadata always opens native review. Other tier 1 writes can run automatically with per-capability opt-in and available undo. Group writes and edits to notes without intact client provenance require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
       inputSchema: z.strictObject({ items: z.array(changeInput).min(1).max(BATCH_ITEMS) }),
       outputSchema: operationBatchSchema,
       annotations,
@@ -177,7 +220,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_undo',
     {
       description:
-        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before reversing notes, tags, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
+        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before restoring notes or metadata or reversing tag, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
       inputSchema: undoInput,
       outputSchema: operationBatchSchema,
       annotations: { ...annotations, destructiveHint: true },

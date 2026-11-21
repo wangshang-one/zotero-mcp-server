@@ -7,6 +7,13 @@ import {
   type LibraryItem,
 } from './library-read-contract.sys.mjs';
 import { validateTrackerReadQuery } from './tracker-read-contract.sys.mjs';
+import {
+  hasDisallowedControls,
+  metadataCreatorsInput,
+  metadataFieldsInput,
+  type Creator,
+  type MetadataFields,
+} from './item-metadata.sys.mjs';
 
 export const NOTE_TEXT_BYTES = 64 * 1024;
 export const hashPattern = /^[a-f0-9]{64}$/;
@@ -29,13 +36,21 @@ export function etag(value: unknown): string {
 }
 
 export function operationName(value: unknown): string {
-  if (typeof value !== 'string' || /[\p{Cc}\p{Cf}]/u.test(value)) throw new BridgeError('INVALID_INPUT');
+  if (typeof value !== 'string' || hasDisallowedControls(value)) throw new BridgeError('INVALID_INPUT');
   const name = value.trim();
   if (!name.length || name.length > 255) throw new BridgeError('INVALID_INPUT');
   return name;
 }
 
-type InputField = 'item' | 'optionalCollection' | 'library' | 'name' | 'noteText' | 'etag';
+type InputField =
+  | 'item'
+  | 'optionalCollection'
+  | 'library'
+  | 'name'
+  | 'noteText'
+  | 'etag'
+  | 'metadataFields'
+  | 'optionalCreators';
 type FieldValue = {
   item: LibraryItem;
   optionalCollection: LibraryItem | undefined;
@@ -43,6 +58,8 @@ type FieldValue = {
   name: string;
   noteText: string;
   etag: string;
+  metadataFields: MetadataFields;
+  optionalCreators: Creator[] | undefined;
 };
 type Fields = Readonly<Record<string, InputField>>;
 type Input<F extends Fields> = { [K in keyof F]: FieldValue[F[K]] };
@@ -66,14 +83,6 @@ export type Capability =
       inputSchema: ((input: unknown) => unknown) | null;
       objects: readonly string[];
       undo: 'none';
-    }
-  | {
-      id: 'metadata.edit';
-      tier: 1;
-      autoAllowed: false;
-      inputSchema: null;
-      objects: readonly string[];
-      undo: Exclude<UndoStrategy, 'none'>;
     };
 
 const noteCapabilities = [
@@ -97,7 +106,27 @@ const noteCapabilities = [
     undo: { action: 'restore-note-html', storesBefore: true },
     targetField: 'item',
   },
+  {
+    id: 'note.replace',
+    tier: 1,
+    autoAllowed: true,
+    noteEffect: 'edit',
+    inputSchema: { item: 'item', baseEtag: 'etag', text: 'noteText' },
+    objects: ['note'],
+    undo: { action: 'restore-note-html', storesBefore: true },
+    targetField: 'item',
+  },
 ] as const satisfies readonly Capability[];
+
+const metadataEdit = {
+  id: 'metadata.edit',
+  tier: 1,
+  autoAllowed: false,
+  inputSchema: { item: 'item', baseEtag: 'etag', fields: 'metadataFields', creators: 'optionalCreators' },
+  objects: ['item-metadata'],
+  undo: { action: 'restore-metadata', storesBefore: true },
+  targetField: 'item',
+} as const satisfies Capability;
 
 const libraryChanges = [
   {
@@ -175,14 +204,7 @@ export const capabilityCatalog = [
   },
   ...noteCapabilities,
   ...libraryChanges,
-  {
-    id: 'metadata.edit',
-    tier: 1,
-    autoAllowed: false,
-    inputSchema: null,
-    objects: ['item-metadata'],
-    undo: { action: 'restore-metadata', storesBefore: true },
-  },
+  metadataEdit,
   {
     id: 'trash.empty',
     tier: 'reserved',
@@ -266,8 +288,8 @@ const NEW_NAME_CAPABILITIES = new Set(['item.tag.add', 'collection.create', 'col
 
 export function validateWrite(item: unknown, capability: WriteCapability) {
   const fields = Object.entries(capability.inputSchema);
-  const required = fields.filter(([, kind]) => kind !== 'optionalCollection').map(([key]) => key);
-  const optional = fields.filter(([, kind]) => kind === 'optionalCollection').map(([key]) => key);
+  const required = fields.filter(([, kind]) => !kind.startsWith('optional')).map(([key]) => key);
+  const optional = fields.filter(([, kind]) => kind.startsWith('optional')).map(([key]) => key);
   const raw = exact(item, ['capability', ...required].join(','), optional.join(','));
   if (raw.capability !== capability.id) throw new BridgeError('INVALID_INPUT');
   const validators = {
@@ -286,8 +308,10 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     },
     noteText,
     etag,
+    metadataFields: metadataFieldsInput,
+    optionalCreators: metadataCreatorsInput,
   };
-  return {
+  const input: Record<string, unknown> & { capability: string } = {
     capability: capability.id,
     ...Object.fromEntries(
       fields
@@ -295,6 +319,13 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
         .map(([key, kind]) => [key, validators[kind](raw[key])]),
     ),
   };
+  if (
+    capability.id === metadataEdit.id &&
+    !Object.keys(input.fields as MetadataFields).length &&
+    !input.creators
+  )
+    throw new BridgeError('INVALID_INPUT');
+  return input;
 }
 
 type NoteCapability = (typeof noteCapabilities)[number];
@@ -306,6 +337,12 @@ export type NoteChange = Change<NoteCapability>;
 export function noteChange(value: unknown): NoteChange {
   const id = (value as { capability?: unknown })?.capability;
   return validateWrite(value, writeCapability(noteCapabilities, id)) as NoteChange;
+}
+
+export function metadataChange(value: unknown) {
+  return validateWrite(value, metadataEdit) as { capability: 'metadata.edit' } & Input<
+    typeof metadataEdit.inputSchema
+  >;
 }
 
 export type LibraryChange = Change<LibraryCapability>;
