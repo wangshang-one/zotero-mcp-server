@@ -91,3 +91,9 @@ Short, numbered and dated. A later decision may supersede an earlier one; the ea
     - When the AI writes new content into a reviewed note, the status returns to `unreviewed` automatically. The AI can never set `reviewed`.
     - Right-click **Mark all reviewed** sets the single status on the selected items; **Refresh review state** stays.
     - Existing v1 notes with the old per-part statuses must still read correctly (migration or tolerant parsing is part of the work package).
+
+24. **2026-11-21: First dictionary and SI units with prefixes (refines decision 21).** Agreed with the user:
+    - The first dictionary has 46 fields in five categories: laser output, pump, solid-state gain medium, fiber gain medium, and nonlinear conversion. See [notebook-dictionary.md](notebook-dictionary.md). Optional fields stay out for now. Solid-state geometry and fibre lasers are separate categories, so a fibre is not chosen twice.
+    - Every number is stored in an SI base unit (`s`, `J`, `W`, `Hz`, `m`), with no per-field exception; wavelengths are stored in `m` too. Cells may use one prefix from f, p, n, µ/μ/u, m, k, M or G, for example `8 ns` or `1030 nm`. The program converts cells to the base unit for queries and plots and keeps the written text in the note. A cell with a different quantity is invalid. `%`, `at.%`, `dB/m` and dimensionless fields take no prefix.
+    - One field per quantity. Pulse duration is a single field. Q-switched pulses are usually written in ns and mode-locked pulses in fs or ps, so the user sees familiar numbers.
+    - Enum fields gain an `other` value, and the result's Basis row describes the case.
