@@ -5,6 +5,7 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import {
   metadataFields,
+  noteEtag,
   type LibraryIdentity,
   type LibraryDirectoryEntry,
   type LibraryItem,
@@ -17,6 +18,7 @@ import {
 // Zotero's dynamic privileged API is deliberately confined to this adapter.
 export type NativeZotero = Record<string, any>;
 export type NativeLibraryIO = {
+  hash(text: string): string;
   stat(path: string): Promise<{ type: string; size: number; lastModified: number }>;
   read(path: string, options: { maxBytes: number }): Promise<Uint8Array>;
   yield(): Promise<void>;
@@ -138,7 +140,13 @@ export class NativeLibraryReader implements LibraryReadAPI {
     if (item.isNote()) {
       if (!scope.notes) return undefined;
       await this.load(item, ['note'], check);
-      return { type: 'note', item: identity, parent, note: item.getNote() };
+      const html: string = item.getNote();
+      // Large notes still need an etag for append, even when the read body does not fit.
+      const note =
+        html.length <= 65536 && new TextEncoder().encode(JSON.stringify(html)).length <= 240 * 1024
+          ? html
+          : null;
+      return { type: 'note', item: identity, parent, note, etag: noteEtag(item, html, this.io.hash) };
     }
     if (item.isAnnotation()) {
       if (!scope.notes) return undefined;

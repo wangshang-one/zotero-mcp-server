@@ -12,5 +12,5 @@
     "types": [],
     "lib": ["ES2023", "DOM"]
   },
-  "files": ["globals.d.ts", "live-bootstrap.js", "live-settings.sys.mjs"]
+  "files": ["globals.d.ts", "live-bootstrap.js", "live-settings.sys.mjs", "ui/note-preview.sys.mjs"]
 }

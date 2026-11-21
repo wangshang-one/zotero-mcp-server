@@ -1,5 +1,6 @@
 /** Bounded Zotero loopback transport. */
 import { createController } from './gateway-core.sys.mjs';
+import { SOCKET_REQUEST_BYTES, SOCKET_RESPONSE_BYTES } from './bridge-protocol.sys.mjs';
 export function createNativeReadSocket(ports: {
   component(contract: string, type: string): any;
   thread: unknown;
@@ -39,40 +40,61 @@ export function createNativeReadSocket(ports: {
       const output = transport.openOutputStream(0, 1024, 4),
         binary = ports.component('@mozilla.org/binaryinputstream;1', 'nsIBinaryInputStream');
       binary.setInputStream(input);
-      const bytes: number[] = [];
-      let length = -1;
+      const header = new Uint8Array(8);
+      let headerBytes = 0,
+        body: Uint8Array | undefined,
+        bodyBytes = 0;
+      function readInto(target: Uint8Array, offset: number, length: number) {
+        if (offset === 0 && length === target.length) {
+          binary.readArrayBuffer(length, target.buffer);
+          return;
+        }
+        const chunk = new Uint8Array(length);
+        binary.readArrayBuffer(length, chunk.buffer);
+        target.set(chunk, offset);
+      }
       const callback = {
         async onInputStreamReady() {
           if (closed) return;
           try {
-            const available = input.available();
-            if (!available || available > 4104 - bytes.length) {
+            let available = input.available();
+            if (
+              !available ||
+              available > (body ? body.length - bodyBytes : SOCKET_REQUEST_BYTES + 8 - headerBytes)
+            ) {
               close();
               return;
             }
-            bytes.push(...binary.readByteArray(available));
-            if (bytes.length >= 4 && [90, 77, 80, 49].some((byte, i) => bytes[i] !== byte)) {
-              close();
-              return;
-            }
-            if (bytes.length >= 8 && length < 0) {
-              length = new DataView(new Uint8Array(bytes.slice(4, 8)).buffer).getUint32(0);
-              if (length < 2 || length > 4096) {
+            if (!body) {
+              const take = Math.min(available, 8 - headerBytes);
+              readInto(header, headerBytes, take);
+              headerBytes += take;
+              available -= take;
+              if (headerBytes < 8) {
+                input.asyncWait(callback, 0, 0, ports.thread);
+                return;
+              }
+              const length = new DataView(header.buffer).getUint32(4);
+              if (
+                [90, 77, 80, 49].some((byte, i) => header[i] !== byte) ||
+                length < 2 ||
+                length > SOCKET_REQUEST_BYTES ||
+                available > length
+              ) {
                 close();
                 return;
               }
+              body = new Uint8Array(length);
             }
-            if (length >= 0 && bytes.length > length + 8) {
-              close();
-              return;
+            if (available) {
+              readInto(body, bodyBytes, available);
+              bodyBytes += available;
             }
-            if (length < 0 || bytes.length < length + 8) {
+            if (bodyBytes < body.length) {
               input.asyncWait(callback, 0, 0, ports.thread);
               return;
             }
-            const request = JSON.parse(
-              new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array(bytes.slice(8))),
-            );
+            const request = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(body));
             if (!request || typeof request !== 'object' || Array.isArray(request)) {
               close();
               return;
@@ -89,12 +111,13 @@ export function createNativeReadSocket(ports: {
             );
             const result = await ports.handle(request, cancellation.signal);
             if (closed) return;
-            let body = new TextEncoder().encode(JSON.stringify(result));
-            if (body.length > 256 * 1024) body = new TextEncoder().encode('{"error":"RESULT_TOO_LARGE"}');
-            const frame = new Uint8Array(body.length + 8);
+            let response = new TextEncoder().encode(JSON.stringify(result));
+            if (response.length > SOCKET_RESPONSE_BYTES)
+              response = new TextEncoder().encode('{"error":"RESULT_TOO_LARGE"}');
+            const frame = new Uint8Array(response.length + 8);
             frame.set([90, 77, 80, 49]);
-            new DataView(frame.buffer).setUint32(4, body.length);
-            frame.set(body, 8);
+            new DataView(frame.buffer).setUint32(4, response.length);
+            frame.set(response, 8);
             const stream = ports.component('@mozilla.org/io/string-input-stream;1', 'nsIStringInputStream');
             // Avoid spread/apply argument limits for large but bounded responses.
             let encoded = '';

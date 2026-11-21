@@ -1,10 +1,11 @@
 /** Common Node ZMP1 framing and loopback request transport. */
 import { connect } from 'node:net';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import { SOCKET_REQUEST_BYTES, SOCKET_RESPONSE_BYTES } from '../shared/bridge-protocol.sys.mjs';
 
 export function frame(value: unknown): Buffer {
   const body = Buffer.from(JSON.stringify(value));
-  if (body.length > 4096) throw new BridgeError('REQUEST_TOO_LARGE');
+  if (body.length > SOCKET_REQUEST_BYTES) throw new BridgeError('REQUEST_TOO_LARGE');
   const header = Buffer.alloc(8);
   header.write('ZMP1');
   header.writeUInt32BE(body.length, 4);
@@ -20,7 +21,7 @@ export function socketFrameRequest(
   if (
     !Number.isSafeInteger(limits.maxResponseBytes) ||
     limits.maxResponseBytes < 2 ||
-    limits.maxResponseBytes > 256 * 1024 ||
+    limits.maxResponseBytes > SOCKET_RESPONSE_BYTES ||
     !Number.isSafeInteger(limits.timeoutMs) ||
     limits.timeoutMs < 1 ||
     limits.timeoutMs > 12000

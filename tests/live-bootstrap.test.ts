@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
+import { NOTE_LEDGER_BYTES, type NoteStore } from '../shared/note-mutation.sys.mjs';
 
 function deferred() {
   let resolve!: () => void;
@@ -19,6 +20,7 @@ async function fixture(
     hostFailure?: boolean;
     closeFailure?: boolean;
     oldInstance?: boolean;
+    noteLedger?: string;
   } = {},
 ) {
   const counters = {
@@ -41,6 +43,8 @@ async function fixture(
     alerts: string[] = [];
   const instance = '11111111-1111-4111-8111-111111111111';
   const instancePath = 'profile/zotero-mcp-server-wangshang-one/instance.json';
+  const ledgerPath = 'profile/zotero-mcp-server-wangshang-one/note-ledger.json';
+  const ledgerReads: number[] = [];
   const files = new Map<string, string>([
     [
       instancePath,
@@ -55,6 +59,7 @@ async function fixture(
       JSON.stringify({ schemaVersion: 1, instanceId: instance, enabled: false }),
     ],
   ]);
+  if (options.noteLedger !== undefined) files.set(ledgerPath, options.noteLedger);
   class Source {
     private closed = false;
     constructor() {
@@ -80,14 +85,17 @@ async function fixture(
     'library-read-native.sys.mjs': { NativeLibraryReader: Source },
     'note-native.sys.mjs': { NativeNoteAdapter: class {} },
     'note-read-host.sys.mjs': {
-      createNoteReadHost(ports: { source: Source }) {
+      NOTE_LEDGER_BYTES,
+      createNoteReadHost(ports: { source: Source; noteStore: NoteStore }) {
         counters.hosts++;
         if (options.hostFailure) throw new Error('generated construction failure');
         let closed = false;
         return {
           backend: { pause: async () => {}, setServiceEnabled: async () => {} },
           router: {},
-          initialize: async () => {},
+          async initialize() {
+            await ports.noteStore.load();
+          },
           async close() {
             if (closed) return;
             closed = true;
@@ -172,9 +180,10 @@ async function fixture(
       async stat(path: string) {
         const value = files.get(path);
         if (value === undefined) throw { name: 'NotFoundError' };
-        return { type: 'regular', size: value.length };
+        return { type: 'regular', size: Buffer.byteLength(value) };
       },
-      async read(path: string) {
+      async read(path: string, options: { maxBytes: number }) {
+        if (path === ledgerPath) ledgerReads.push(options.maxBytes);
         return new TextEncoder().encode(files.get(path));
       },
       async writeUTF8(path: string, text: string) {
@@ -200,6 +209,8 @@ async function fixture(
     notifications,
     alerts,
     instanceText: () => files.get(instancePath),
+    ledgerText: () => files.get(ledgerPath),
+    ledgerReads,
     zotero,
     start: () => {
       context.startup({ rootURI: 'generated://addon/' });
@@ -207,6 +218,28 @@ async function fixture(
     stop: () => context.shutdown() as Promise<void>,
   };
 }
+
+test(
+  'bootstrap bounds ledger reads at 2 MiB and preserves oversize files without reading them',
+  { timeout: 3000 },
+  async () => {
+    const exact = '{}' + ' '.repeat(NOTE_LEDGER_BYTES - 2);
+    const f = await fixture({ noteLedger: exact });
+    f.start();
+    await f.ready;
+    await f.stop();
+    assert.deepEqual(f.ledgerReads, [NOTE_LEDGER_BYTES + 1]);
+    assert.equal(f.ledgerText(), exact);
+
+    const tooLarge = exact + ' ';
+    const g = await fixture({ noteLedger: tooLarge });
+    g.start();
+    await g.failed;
+    await g.stop();
+    assert.deepEqual(g.ledgerReads, []);
+    assert.equal(g.ledgerText(), tooLarge);
+  },
+);
 
 test('an earlier instance record requires re-pairing and is preserved', { timeout: 3000 }, async () => {
   const f = await fixture({ oldInstance: true });

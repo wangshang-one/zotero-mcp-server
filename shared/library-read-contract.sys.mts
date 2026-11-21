@@ -2,6 +2,13 @@
  * Scope is a durable part of consent, never supplied by model arguments. */
 import { BridgeError } from './gateway-error.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
+export function noteEtag(
+  item: LibraryItem & { dateModified: string },
+  html: string,
+  hash: (text: string) => string,
+) {
+  return hash(JSON.stringify([item.libraryID, item.key, item.dateModified, html]));
+}
 export type LibraryScope = { libraries: number[]; notes: boolean; text: boolean };
 export type LibraryIdentity = { libraryID: number; type: 'user' | 'group'; groupID: number | null };
 export type LibraryDirectoryEntry = {
@@ -219,7 +226,7 @@ export type LibraryRow =
       collections: string[];
     }
   | { type: 'attachment'; item: LibraryItem; parent: LibraryItem | null; title: string; contentType: string }
-  | { type: 'note'; item: LibraryItem; parent: LibraryItem | null; note: string }
+  | { type: 'note'; item: LibraryItem; parent: LibraryItem | null; note: string | null; etag: string }
   | {
       type: 'annotation';
       item: LibraryItem;
@@ -272,7 +279,7 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryR
           : raw?.type === 'attachment'
             ? 'type,item,parent,title,contentType'
             : raw?.type === 'note'
-              ? 'type,item,parent,note'
+              ? 'type,item,parent,note,etag'
               : raw?.type === 'annotation'
                 ? 'type,item,parent,annotationType,text,comment,color,pageLabel,pageIndex'
                 : '';
@@ -299,7 +306,6 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryR
     'text',
     'comment',
     'color',
-    'note',
   ])
     if (key in raw) boundedString(raw[key]);
   if (raw.type === 'item') {
@@ -325,6 +331,11 @@ export function projectLibraryRow(value: unknown, scope: LibraryScope): LibraryR
   }
   if ((raw.type === 'note' || raw.type === 'annotation') && !scope.notes)
     throw new BridgeError('INVALID_OUTPUT');
+  if (raw.type === 'note') {
+    if (typeof raw.etag !== 'string' || !/^[a-f0-9]{64}$/.test(raw.etag))
+      throw new BridgeError('INVALID_OUTPUT');
+    if (raw.note !== null) boundedString(raw.note);
+  }
   if (raw.type === 'annotation') {
     if (raw.pageLabel !== null) boundedString(raw.pageLabel, 256);
     if (raw.pageIndex !== null && (!Number.isSafeInteger(raw.pageIndex) || (raw.pageIndex as number) < 0))

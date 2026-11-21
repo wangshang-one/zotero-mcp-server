@@ -16,7 +16,7 @@ The add-on does not start an MCP server, a system service or a login item. Model
 - **Model to bridge.** Tool arguments never carry identity, scope, authorization, SQL, paths or operation names. The token comes from the bridge's trusted reader closure. The bridge stores it in the leased client directory and checks the directory and file DACL through System32 `icacls` and ownership through the Windows PowerShell `Get-Acl` cmdlet. The add-on stores only token digests. Management (sources, scope, pairing approval, client note write switches, revocation, note confirmation) has no MCP tool.
 - **Bridge to add-on.** A bounded loopback socket on a fixed port. Every request after `bridge.hello` is wrapped in `bridge.call` with the expected instance UUID and bridge version. The instance UUID is a binding, not cryptographic host authentication; another program under the same Windows account is not kept out.
 - **Add-on to sources.** Library is built in. Tracker is associated through the fixed AddonManager record, the current `Zotero.CitationTracker` instance and its API object together. A source that disappears keeps its approvals but cannot be read.
-- **User to add-on.** Only the native settings pane and XUL dialogs can approve pairing, change scope, toggle a client's note write access or confirm a note. Client names and previews are shown as plain text.
+- **User to add-on.** The native settings pane and XUL dialogs own pairing, scope, write grants and note approval. A new pending note opens a review in the main Zotero window. The dialog extracts existing note text from an inert HTML document and displays all preview content as text. Cancel or close defers the next review from that client for ten seconds. The dialog can pause the same client grant the settings pane controls.
 
 ## File map
 
@@ -47,6 +47,12 @@ Revocation, pause, turning the service or a source off, changing scope and disab
 4. Unknown, older or damaged state is refused and preserved, never guessed, migrated or reset.
 5. Budgets (time, bytes, concurrency, cursors) are enforced by the gateway and the source; exceeding them fails, results are never silently truncated. Cancelled work keeps its slot until the source task settles.
 6. Cursors are bound to client, approval, source instance, full query and data revision; revocation, unload, data change or restart invalidates them.
-7. Notes: plain text only, one native confirmation per operation, at most one execution attempt per operation ID, `unknown` is never retried.
+7. Notes use per-note etags independently of the Library read revision. Native approval runs a single Zotero transaction that creates a child note or appends escaped paragraphs while preserving existing HTML. Each operation ID gets at most one save attempt.
 8. Reads never write to Zotero or Tracker, mark items read, change monitoring, download, index, OCR or contact the network.
 9. Diagnostics carry fixed codes only, never credentials, content, exception text or paths.
+
+## Note recovery
+
+The note coordinator serializes confirmation, grant changes and ledger writes. It keeps the preview in memory, checks permission and expiry within the native transaction, and writes a durable marker immediately before the save. In-process failures before the save settle definitively. A crash across the save boundary or a later failure leaves the marker available for status reconciliation against the authorized native note. The ledger and Zotero commit separately. Time and count pruning apply to terminal results, and unresolved markers remain available.
+
+No reliable editor-open API has been established for this build. The transaction detects saved changes through the etag. An open editor can still hold unsaved text or save again after the append.

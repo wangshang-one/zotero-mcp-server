@@ -1,22 +1,39 @@
-/** Limited note mutations. This is a durable at-most-one-attempt ledger, not
- * an atomic transaction spanning Zotero and plugin files. Unknown never retries. */
+/** Durable, at-most-one-attempt note changes. Only native confirmation can write. */
 import { BridgeError } from './gateway-error.sys.mjs';
 import {
   exact,
+  libraryIdentity,
   libraryItem,
   validateLibraryBinding,
   type LibraryItem,
   type LibraryBinding,
+  type LibraryIdentity,
 } from './library-read-contract.sys.mjs';
+
+const hashPattern = /^[a-f0-9]{64}$/;
+export const NOTE_TEXT_BYTES = 64 * 1024;
+export const NOTE_BEFORE_BYTES = 1024 * 1024;
+export const NOTE_LEDGER_BYTES = 2 * 1024 * 1024;
+const REVIEW_MS = 30 * 60 * 1000;
+const RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const TERMINAL_LIMIT = 200;
+const CLIENT_TERMINAL_LIMIT = 50;
+const PENDING_LIMIT = 8;
+const PEER_RESERVE_BYTES = 8 * 1024;
+const FINALIZATION_BYTES = 64;
+const encoder = new TextEncoder();
+export const noteBytes = (value: string) => encoder.encode(value).length;
+
 export type NoteChange =
   | { kind: 'create'; parent: LibraryItem; text: string }
-  | { kind: 'edit'; item: LibraryItem; text: string };
+  | { kind: 'append'; item: LibraryItem; baseEtag: string; text: string };
+
 export function noteChange(value: unknown): NoteChange {
-  const raw = exact(value, 'kind,text', 'parent,item');
+  const raw = exact(value, 'kind,text', 'parent,item,baseEtag');
   if (
     typeof raw.text !== 'string' ||
     !raw.text.trim() ||
-    new TextEncoder().encode(raw.text).length > 2500 ||
+    noteBytes(raw.text) > NOTE_TEXT_BYTES ||
     raw.text.includes('\0')
   )
     throw new BridgeError('INVALID_INPUT');
@@ -24,30 +41,41 @@ export function noteChange(value: unknown): NoteChange {
     exact(raw, 'kind,parent,text');
     return { kind: 'create', parent: libraryItem(raw.parent), text: raw.text };
   }
-  if (raw.kind === 'edit') {
-    exact(raw, 'kind,item,text');
-    return { kind: 'edit', item: libraryItem(raw.item), text: raw.text };
+  if (raw.kind === 'append') {
+    exact(raw, 'kind,item,baseEtag,text');
+    if (typeof raw.baseEtag !== 'string' || !hashPattern.test(raw.baseEtag))
+      throw new BridgeError('INVALID_INPUT');
+    return { kind: 'append', item: libraryItem(raw.item), baseEtag: raw.baseEtag, text: raw.text };
   }
   throw new BridgeError('INVALID_INPUT');
 }
+
+type Fingerprint = { hash: string; bytes: number };
 export type NotePreview = {
   target: LibraryItem;
-  parent: LibraryItem | null;
-  before: string | null;
-  after: string;
-  version: string;
+  parentTitle: string | null;
+  beforeHTML: string | null;
+  after: Fingerprint;
 };
-export type NoteOperation = {
+const terminalStates = ['cancelled', 'expired', 'conflict', 'failed', 'committed'] as const;
+type TerminalState = (typeof terminalStates)[number];
+export type NoteState = 'pending' | 'unknown' | TerminalState;
+type FailureCode = 'STATE_CHANGED' | 'FORBIDDEN' | 'CANCELLED' | 'NATIVE_FAILED';
+type OperationFields = {
   id: string;
   client: string;
-  epoch: string;
-  binding: LibraryBinding;
-  change: NoteChange;
-  preview: NotePreview;
+  kind: NoteChange['kind'];
+  target: LibraryItem;
+  identity: LibraryIdentity;
   expiresAt: number;
-  state: 'prepared' | 'approved' | 'executing' | 'committed' | 'cancelled' | 'expired' | 'unknown';
-  failureCode?: 'STATE_CHANGED' | 'FORBIDDEN' | 'CANCELLED' | 'NATIVE_FAILED';
+  base: Fingerprint | null;
+  after: Fingerprint | null;
 };
+type NoteOperation = OperationFields &
+  (
+    | { state: 'pending' | 'unknown'; finishedAt: null; failureCode?: never }
+    | { state: TerminalState; finishedAt: number; failureCode?: FailureCode }
+  );
 export type NoteLedger = {
   schemaVersion: 1;
   instanceId: string;
@@ -59,12 +87,45 @@ export interface NoteStore {
   load(): Promise<unknown>;
   save(value: NoteLedger): Promise<void>;
 }
+function ledgerBytes(value: NoteLedger) {
+  return noteBytes(JSON.stringify(value));
+}
+function reservedLedgerBytes(value: NoteLedger) {
+  // Leave room to settle each pending/unknown row and switch each enabled grant off.
+  const open = value.operations.filter((row) => row.finishedAt === null).length;
+  return (
+    ledgerBytes(value) + open * FINALIZATION_BYTES + value.grants.filter((grant) => grant.enabled).length
+  );
+}
 export interface NoteAdapter {
   prepare(change: NoteChange, check: () => void): Promise<NotePreview>;
-  execute(change: NoteChange, preview: NotePreview, check: () => void): Promise<void>;
+  execute(
+    change: NoteChange,
+    preview: NotePreview,
+    check: () => void,
+    armSave: () => Promise<void>,
+    saveStarted: () => void,
+  ): Promise<void>;
+  reconcile(
+    row: Pick<NoteOperation, 'kind' | 'target' | 'base' | 'after'>,
+    check: () => void,
+  ): Promise<'committed' | 'failed' | 'unknown'>;
 }
+type PendingPayload = { binding: LibraryBinding; change: NoteChange; preview: NotePreview };
+export type NoteReview = Pick<NoteOperation, 'id' | 'client' | 'kind' | 'target' | 'expiresAt'> &
+  Pick<NotePreview, 'beforeHTML' | 'parentTitle'> & { text: string };
+
 const uuid = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+const timestamp = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+function fingerprint(value: unknown, max: number) {
+  if (value === null) return null;
+  const raw = exact(value, 'hash,bytes');
+  if (typeof raw.hash !== 'string' || !hashPattern.test(raw.hash) || !timestamp(raw.bytes) || raw.bytes > max)
+    throw new BridgeError('STATE_STORE_UNAVAILABLE');
+  return { hash: raw.hash, bytes: raw.bytes };
+}
 function validate(value: unknown, instanceId: string): NoteLedger {
   if (
     value &&
@@ -75,11 +136,12 @@ function validate(value: unknown, instanceId: string): NoteLedger {
     throw new BridgeError('RE_PAIR_REQUIRED');
   const raw = exact(value, 'format,schemaVersion,instanceId,grants,operations');
   if (
+    raw.format !== 'zotero-mcp-note-ledger' ||
+    raw.schemaVersion !== 1 ||
     raw.instanceId !== instanceId ||
     !Array.isArray(raw.grants) ||
     raw.grants.length > 128 ||
-    !Array.isArray(raw.operations) ||
-    raw.operations.length > 256
+    !Array.isArray(raw.operations)
   )
     throw new BridgeError('STATE_STORE_UNAVAILABLE');
   const grants = raw.grants.map((value) => {
@@ -88,49 +150,66 @@ function validate(value: unknown, instanceId: string): NoteLedger {
       throw new BridgeError('STATE_STORE_UNAVAILABLE');
     return { client: row.client, binding: validateLibraryBinding(row.binding), enabled: row.enabled };
   });
-  const operations = raw.operations.map((value) => {
-    const row = exact(value, 'id,client,epoch,binding,change,preview,expiresAt,state', 'failureCode'),
-      preview = exact(row.preview, 'target,parent,before,after,version');
-    if (
-      row.failureCode !== undefined &&
-      (!['STATE_CHANGED', 'FORBIDDEN', 'CANCELLED', 'NATIVE_FAILED'].includes(row.failureCode as string) ||
-        row.state !== 'unknown')
-    )
-      throw new BridgeError('STATE_STORE_UNAVAILABLE');
+  const pendingCounts = new Map<string, number>();
+  const operations = raw.operations.map((value): NoteOperation => {
+    const row = exact(
+      value,
+      'id,client,kind,target,identity,expiresAt,base,after,state,finishedAt',
+      'failureCode',
+    );
     if (
       !uuid(row.id) ||
       !uuid(row.client) ||
-      !uuid(row.epoch) ||
-      !Number.isSafeInteger(row.expiresAt) ||
-      (row.expiresAt as number) < 0 ||
-      !['prepared', 'approved', 'executing', 'committed', 'cancelled', 'expired', 'unknown'].includes(
-        row.state as string,
-      ) ||
-      !(preview.before === null || typeof preview.before === 'string') ||
-      typeof preview.after !== 'string' ||
-      typeof preview.version !== 'string' ||
-      preview.version.length > 4096 ||
-      [preview.before, preview.after].some(
-        (text) => typeof text === 'string' && new TextEncoder().encode(text).length > 65536,
-      )
+      !timestamp(row.expiresAt) ||
+      (row.kind !== 'create' && row.kind !== 'append')
+    )
+      throw new BridgeError('STATE_STORE_UNAVAILABLE');
+    const base = fingerprint(row.base, NOTE_BEFORE_BYTES);
+    const after = fingerprint(row.after, NOTE_BEFORE_BYTES + 7 * NOTE_TEXT_BYTES + 7);
+    if (
+      (row.kind === 'create' && base !== null) ||
+      (row.kind === 'append' && !base && row.state !== 'conflict') ||
+      (!after && row.state !== 'conflict')
+    )
+      throw new BridgeError('STATE_STORE_UNAVAILABLE');
+    const identity = libraryIdentity(row.identity);
+    const target = libraryItem(row.target);
+    if (identity.libraryID !== target.libraryID) throw new BridgeError('STATE_STORE_UNAVAILABLE');
+    const common: OperationFields = {
+      id: row.id,
+      client: row.client,
+      kind: row.kind,
+      target,
+      identity,
+      expiresAt: row.expiresAt,
+      base,
+      after,
+    };
+    if (row.state === 'pending') {
+      const count = (pendingCounts.get(row.client) ?? 0) + 1;
+      if (count > PENDING_LIMIT) throw new BridgeError('STATE_STORE_UNAVAILABLE');
+      pendingCounts.set(row.client, count);
+    }
+    if (row.state === 'pending' || row.state === 'unknown') {
+      if (row.finishedAt !== null || 'failureCode' in row) throw new BridgeError('STATE_STORE_UNAVAILABLE');
+      return { ...common, state: row.state, finishedAt: null };
+    }
+    if (!terminalStates.includes(row.state as TerminalState) || !timestamp(row.finishedAt))
+      throw new BridgeError('STATE_STORE_UNAVAILABLE');
+    const failureCode = row.failureCode;
+    if (
+      failureCode !== undefined &&
+      failureCode !== 'STATE_CHANGED' &&
+      failureCode !== 'FORBIDDEN' &&
+      failureCode !== 'CANCELLED' &&
+      failureCode !== 'NATIVE_FAILED'
     )
       throw new BridgeError('STATE_STORE_UNAVAILABLE');
     return {
-      id: row.id,
-      client: row.client,
-      epoch: row.epoch,
-      binding: validateLibraryBinding(row.binding),
-      change: noteChange(row.change),
-      preview: {
-        target: libraryItem(preview.target),
-        parent: preview.parent === null ? null : libraryItem(preview.parent),
-        before: preview.before as string | null,
-        after: preview.after,
-        version: preview.version,
-      },
-      expiresAt: row.expiresAt as number,
-      state: row.state as NoteOperation['state'],
-      ...(row.failureCode ? { failureCode: row.failureCode as NoteOperation['failureCode'] } : {}),
+      ...common,
+      state: row.state as TerminalState,
+      finishedAt: row.finishedAt,
+      ...(failureCode ? { failureCode } : {}),
     };
   });
   if (
@@ -140,26 +219,29 @@ function validate(value: unknown, instanceId: string): NoteLedger {
     throw new BridgeError('STATE_STORE_UNAVAILABLE');
   return { schemaVersion: 1, format: 'zotero-mcp-note-ledger', instanceId, grants, operations };
 }
+
 export class NoteMutations {
   private value: NoteLedger;
-  private epoch: string;
   private tail: Promise<void> = Promise.resolve();
   private faulted = false;
   private closed = false;
   private ready = false;
   private queued = 0;
+  private cancelMaintenance?: () => void;
+  private readonly payloads = new Map<string, PendingPayload>();
   private readonly changing = new Map<string, symbol>();
+
   constructor(
     private readonly ports: {
       instanceId: string;
       id(): string;
       now(): number;
+      schedule(callback: () => void, ms: number): () => void;
       store: NoteStore;
       adapter: NoteAdapter;
       access(client: string, item: LibraryItem): LibraryBinding;
     },
   ) {
-    this.epoch = ports.id();
     this.value = {
       schemaVersion: 1,
       instanceId: ports.instanceId,
@@ -168,9 +250,10 @@ export class NoteMutations {
       operations: [],
     };
   }
-  private queue<T>(action: () => Promise<T>): Promise<T> {
-    if (this.closed || this.faulted || this.queued >= 16)
-      return Promise.reject(new BridgeError(this.queued >= 16 ? 'BUSY' : 'STATE_STORE_UNAVAILABLE'));
+
+  private queue<T>(action: () => Promise<T>, maintenance = false): Promise<T> {
+    if (this.closed || this.faulted) return Promise.reject(new BridgeError('STATE_STORE_UNAVAILABLE'));
+    if (!maintenance && this.queued >= 16) return Promise.reject(new BridgeError('BUSY'));
     this.queued++;
     const result = this.tail.then(() => {
       if (this.closed || this.faulted) throw new BridgeError('STATE_STORE_UNAVAILABLE');
@@ -184,29 +267,87 @@ export class NoteMutations {
       this.queued--;
     });
   }
+
+  private finish(row: NoteOperation, state: TerminalState, failureCode?: FailureCode): NoteOperation {
+    const now = this.ports.now();
+    const finishedAt = state === 'expired' ? Math.min(now, row.expiresAt) : now;
+    const finished = { ...row, state, finishedAt, ...(failureCode ? { failureCode } : {}) };
+    this.payloads.delete(row.id);
+    this.value.operations = this.value.operations.filter((operation) => operation.id !== row.id);
+    this.value.operations.push(finished);
+    return finished;
+  }
+
+  private prune(restart = false) {
+    const now = this.ports.now();
+    const expired = this.value.operations.filter(
+      (row) => row.state === 'pending' && (restart || row.expiresAt <= now),
+    );
+    for (const row of expired) this.finish(row, 'expired');
+    const terminal = this.value.operations
+      .filter((row) => row.finishedAt !== null)
+      .sort((a, b) => a.finishedAt! - b.finishedAt!);
+    const keep = new Set<NoteOperation>();
+    const counts = new Map<string, number>();
+    for (const row of terminal.reverse()) {
+      if (keep.size === TERMINAL_LIMIT || row.finishedAt! + RETENTION_MS <= now) break;
+      const count = counts.get(row.client) ?? 0;
+      if (count >= CLIENT_TERMINAL_LIMIT) continue;
+      keep.add(row);
+      counts.set(row.client, count + 1);
+    }
+    this.value.operations = this.value.operations.filter((row) => row.finishedAt === null || keep.has(row));
+    return expired.length > 0 || keep.size !== terminal.length;
+  }
+
+  private scheduleMaintenance() {
+    this.cancelMaintenance?.();
+    if (this.closed) return;
+    let deadline = Infinity;
+    for (const row of this.value.operations) {
+      if (row.state === 'pending') deadline = Math.min(deadline, row.expiresAt);
+      if (row.finishedAt !== null) deadline = Math.min(deadline, row.finishedAt + RETENTION_MS);
+    }
+    if (deadline === Infinity) return;
+    const delay = Math.max(0, Math.min(deadline - this.ports.now(), 24 * 60 * 60 * 1000));
+    this.cancelMaintenance = this.ports.schedule(() => {
+      void this.queue(async () => {
+        if (this.prune()) await this.persist();
+        else this.scheduleMaintenance();
+      }, true).catch(() => {});
+    }, delay);
+  }
+
   private async persist() {
+    // A save marker is written while its Zotero transaction is open. Pending
+    // and unknown rows are never evicted to make space for a terminal result.
+    this.prune();
     try {
       const snapshot = validate(this.value, this.ports.instanceId);
-      if (new TextEncoder().encode(JSON.stringify(snapshot)).length > 1024 * 1024) throw new Error();
+      if (ledgerBytes(snapshot) > NOTE_LEDGER_BYTES) throw new BridgeError('STATE_STORE_UNAVAILABLE');
       await this.ports.store.save(snapshot);
     } catch {
       this.faulted = true;
       throw new BridgeError('STATE_STORE_UNAVAILABLE');
     }
+    this.scheduleMaintenance();
   }
-  async initialize() {
+
+  initialize() {
     return this.queue(async () => {
       if (this.ready) throw new BridgeError('STATE_STORE_UNAVAILABLE');
       const loaded = await this.ports.store.load();
-      if (loaded !== undefined) this.value = validate(loaded, this.ports.instanceId);
-      for (const row of this.value.operations) {
-        if (row.state === 'executing') row.state = 'unknown';
-        else if (row.state === 'prepared' || row.state === 'approved') row.state = 'expired';
+      if (loaded !== undefined) {
+        const snapshot = validate(loaded, this.ports.instanceId);
+        if (ledgerBytes(snapshot) > NOTE_LEDGER_BYTES) throw new BridgeError('STATE_STORE_UNAVAILABLE');
+        this.value = snapshot;
       }
+      this.prune(true);
       await this.persist();
       this.ready = true;
     });
   }
+
   private get available() {
     return this.ready && !this.closed && !this.faulted;
   }
@@ -224,18 +365,16 @@ export class NoteMutations {
   }
   private authorized(client: string, change: NoteChange, binding?: LibraryBinding) {
     if (!this.canWrite(client)) throw new BridgeError('FORBIDDEN');
-    const item = change.kind === 'create' ? change.parent : change.item,
-      current = this.ports.access(client, item),
-      grant = this.value.grants.find((row) => row.client === client);
+    const current = this.ports.access(client, change.kind === 'create' ? change.parent : change.item);
     if (
       !current.scope.notes ||
-      !grant ||
-      JSON.stringify(grant.binding) !== JSON.stringify(current) ||
+      !this.canWrite(client, current) ||
       (binding && JSON.stringify(binding) !== JSON.stringify(current))
     )
       throw new BridgeError('FORBIDDEN');
     return current;
   }
+
   /** Trusted settings rebind writes to the current effective Library scope. */
   setClientWrite(client: string, enabled: boolean, binding?: LibraryBinding) {
     return this.updateClientWrite(client, enabled ? 'enable' : 'pause', binding);
@@ -253,28 +392,38 @@ export class NoteMutations {
         if (!binding?.scope.notes) throw new BridgeError('FORBIDDEN');
         if (!grant && this.value.grants.length >= 128) throw new BridgeError('NOTE_WRITE_GRANT_LIMIT');
         const current = validateLibraryBinding(binding);
-        if (grant) {
-          grant.binding = current;
-          grant.enabled = true;
-        } else this.value.grants.push({ client, binding: current, enabled: true });
+        const nextGrant = { client, binding: current, enabled: true };
+        const grants = grant
+          ? this.value.grants.map((entry) => (entry === grant ? nextGrant : entry))
+          : [...this.value.grants, nextGrant];
+        if (reservedLedgerBytes({ ...this.value, grants }) > NOTE_LEDGER_BYTES) throw new BridgeError('BUSY');
+        this.value.grants = grants;
       } else {
         if (!grant) return;
         if (action === 'revoke') this.value.grants = this.value.grants.filter((row) => row !== grant);
         else grant.enabled = false;
         for (const row of this.value.operations)
-          if (row.client === client && (row.state === 'prepared' || row.state === 'approved'))
-            row.state = 'cancelled';
+          if (row.client === client && row.state === 'pending') this.finish(row, 'cancelled');
       }
       await this.persist();
-    }).finally(() => {
+    }, true).finally(() => {
       if (this.changing.get(client) === change) this.changing.delete(client);
     });
   }
+
   prepare(client: string, input: unknown, signal: AbortSignal) {
     const change = noteChange(input);
     return this.queue(async () => {
       const binding = this.authorized(client, change);
-      if (this.value.operations.length >= 256) throw new BridgeError('BUSY');
+      const libraryID = (change.kind === 'create' ? change.parent : change.item).libraryID;
+      const identity = binding.identities.find((entry) => entry.libraryID === libraryID);
+      if (!identity) throw new BridgeError('FORBIDDEN');
+      if (this.prune()) await this.persist();
+      if (
+        this.value.operations.filter((row) => row.client === client && row.state === 'pending').length >=
+        PENDING_LIMIT
+      )
+        throw new BridgeError('BUSY');
       const check = () => {
         if (signal.aborted) throw new BridgeError('CANCELLED');
         this.authorized(client, change, binding);
@@ -285,108 +434,172 @@ export class NoteMutations {
       const row: NoteOperation = {
         id: this.ports.id(),
         client,
-        epoch: this.epoch,
-        binding,
-        change,
-        preview,
-        expiresAt: this.ports.now() + 120000,
-        state: 'prepared',
+        kind: change.kind,
+        target: preview.target,
+        identity,
+        base:
+          change.kind === 'append' ? { hash: change.baseEtag, bytes: noteBytes(preview.beforeHTML!) } : null,
+        after: preview.after,
+        expiresAt: this.ports.now() + REVIEW_MS,
+        state: 'pending',
+        finishedAt: null,
       };
-      this.value.operations.push(row);
+      const counts = new Map<string, number>();
+      for (const operation of this.value.operations)
+        counts.set(operation.client, (counts.get(operation.client) ?? 0) + 1);
+      const own = counts.get(client) ?? 0;
+      const hasMostRows = own > 0 && [...counts.values()].every((count) => count <= own);
+      const limit = NOTE_LEDGER_BYTES - (hasMostRows ? PEER_RESERVE_BYTES : 0);
+      const operations = [...this.value.operations, row];
+      if (reservedLedgerBytes({ ...this.value, operations }) > limit) throw new BridgeError('BUSY');
+      this.value.operations = operations;
+      this.payloads.set(row.id, { binding, change, preview });
       await this.persist();
-      return this.result(row, true);
+      return this.result(row);
     });
   }
+
   private find(client: string, id: unknown) {
     if (!uuid(id)) throw new BridgeError('INVALID_INPUT');
     const row = this.value.operations.find((row) => row.id === id && row.client === client);
     if (!row) throw new BridgeError('FORBIDDEN');
     return row;
   }
-  private result(row: NoteOperation, preview = false) {
+
+  private result(row: NoteOperation) {
     return {
       schema: 'library.note.operation.v1' as const,
       operationId: row.id,
       state: row.state,
-      target: { ...row.preview.target },
+      kind: row.kind,
+      target: { ...row.target },
       expiresAt: row.expiresAt,
       ...(row.failureCode ? { failureCode: row.failureCode } : {}),
-      ...(preview ? { preview: JSON.parse(JSON.stringify(row.preview)), kind: row.change.kind } : {}),
       retryAllowed: false as const,
     };
   }
-  pending() {
+
+  pending(): NoteReview[] {
     if (!this.available) return [];
-    return this.value.operations
-      .filter(
-        (row) => this.canWrite(row.client) && row.state === 'prepared' && row.expiresAt > this.ports.now(),
-      )
-      .map((row) => ({
-        id: row.id,
-        client: row.client,
-        kind: row.change.kind,
-        expiresAt: row.expiresAt,
-        preview: JSON.parse(JSON.stringify(row.preview)) as NotePreview,
-      }));
+    return this.value.operations.flatMap((row) => {
+      if (row.state !== 'pending' || row.expiresAt <= this.ports.now()) return [];
+      const payload = this.payloads.get(row.id);
+      if (!payload) return [];
+      try {
+        this.authorized(row.client, payload.change, payload.binding);
+      } catch {
+        return [];
+      }
+      const { id, client, kind, expiresAt, target } = row;
+      const { beforeHTML, parentTitle } = payload.preview;
+      return [
+        {
+          id,
+          client,
+          kind,
+          expiresAt,
+          target: { ...target },
+          beforeHTML,
+          parentTitle,
+          text: payload.change.text,
+        },
+      ];
+    });
   }
+
   confirm(id: string, client: string, accept: boolean) {
     return this.queue(async () => {
+      if (this.prune()) await this.persist();
       const row = this.find(client, id);
-      if (row.state !== 'prepared' || row.epoch !== this.epoch || row.expiresAt <= this.ports.now())
-        throw new BridgeError('STATE_CHANGED');
-      this.authorized(client, row.change, row.binding);
-      row.state = accept ? 'approved' : 'cancelled';
-      await this.persist();
-    });
-  }
-  status(client: string, id: unknown) {
-    return this.queue(async () => {
-      const row = this.find(client, id);
-      this.ports.access(client, row.preview.target);
-      if (['prepared', 'approved'].includes(row.state) && row.expiresAt <= this.ports.now()) {
-        row.state = 'expired';
+      if (row.state !== 'pending') return this.result(row);
+      const payload = this.payloads.get(row.id)!;
+      const { change, preview, binding } = payload;
+      if (!accept) {
+        const result = this.finish(row, 'cancelled');
         await this.persist();
-      }
-      return this.result(row);
-    });
-  }
-  execute(client: string, id: unknown, signal: AbortSignal) {
-    return this.queue(async () => {
-      const row = this.find(client, id);
-      this.authorized(client, row.change, row.binding);
-      if (['committed', 'cancelled', 'expired', 'unknown'].includes(row.state)) return this.result(row);
-      if (row.state !== 'approved') throw new BridgeError('NOT_APPROVED');
-      if (row.expiresAt <= this.ports.now() || row.epoch !== this.epoch) {
-        row.state = 'expired';
-        await this.persist();
-        return this.result(row);
+        return this.result(result);
       }
       const check = () => {
-        if (signal.aborted) throw new BridgeError('CANCELLED');
-        this.authorized(client, row.change, row.binding);
-        if (row.expiresAt <= this.ports.now()) throw new BridgeError('STATE_CHANGED');
+        if (row.expiresAt <= this.ports.now()) throw new ReviewExpired();
+        this.authorized(client, change, binding);
       };
-      check();
-      row.state = 'executing';
-      await this.persist();
-      // No awaiting after an uncertain attempt can reset this to approved.
+      let saveStarted = false;
+      let result: NoteOperation;
       try {
         check();
-        await this.ports.adapter.execute(row.change, row.preview, check);
-        row.state = 'committed';
+        await this.ports.adapter.execute(
+          change,
+          preview,
+          check,
+          async () => {
+            // A crash from this point requires read-only reconciliation.
+            this.value.operations = this.value.operations.map((entry) =>
+              entry === row ? { ...row, state: 'unknown' } : entry,
+            );
+            this.payloads.delete(row.id);
+            await this.persist();
+          },
+          () => {
+            saveStarted = true;
+          },
+        );
+        result = this.finish(row, 'committed');
       } catch (error) {
-        row.state = 'unknown';
-        row.failureCode =
-          error instanceof BridgeError && ['STATE_CHANGED', 'FORBIDDEN', 'CANCELLED'].includes(error.code)
-            ? (error.code as NoteOperation['failureCode'])
-            : 'NATIVE_FAILED';
+        if (this.faulted) throw error;
+        if (saveStarted) return this.result(this.find(client, id));
+        const code = error instanceof BridgeError ? error.code : undefined;
+        result =
+          error instanceof ReviewExpired
+            ? this.finish(row, 'expired')
+            : code === 'STATE_CHANGED'
+              ? this.finish(row, 'conflict', code)
+              : this.finish(
+                  row,
+                  'failed',
+                  code === 'FORBIDDEN' || code === 'CANCELLED' ? code : 'NATIVE_FAILED',
+                );
       }
       await this.persist();
-      return this.result(row);
+      return this.result(result);
+    }, true);
+  }
+
+  status(client: string, id: unknown) {
+    return this.queue(async () => {
+      if (this.prune()) await this.persist();
+      const row = this.find(client, id);
+      const check = () => {
+        if (!this.available) throw new BridgeError('FORBIDDEN');
+        const access = this.ports.access(client, row.target);
+        if (
+          !access.scope.notes ||
+          !access.identities.some((entry) => JSON.stringify(entry) === JSON.stringify(row.identity))
+        )
+          throw new BridgeError('FORBIDDEN');
+      };
+      check();
+      if (row.state !== 'unknown') return this.result(row);
+      let state: Awaited<ReturnType<NoteAdapter['reconcile']>>;
+      try {
+        state = await this.ports.adapter.reconcile(row, check);
+      } catch {
+        state = 'unknown';
+      }
+      check();
+      if (state === 'unknown') return this.result(row);
+      const result = this.finish(row, state);
+      await this.persist();
+      check();
+      return this.result(result);
     });
   }
+
   async close() {
     this.closed = true;
+    this.cancelMaintenance?.();
     await this.tail;
+    this.payloads.clear();
   }
 }
+
+class ReviewExpired extends Error {}

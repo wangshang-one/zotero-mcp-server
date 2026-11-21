@@ -49,6 +49,8 @@ export function libraryFixture(limits: GatewayLimits = {}) {
       id,
       key: key(id),
       libraryID,
+      version: 0,
+      dateModified: '2026-11-21 00:00:00',
       parentID,
       parentKey: parentID ? key(parentID) : false,
       itemType: kind,
@@ -234,6 +236,7 @@ export function libraryFixture(limits: GatewayLimits = {}) {
     },
   };
   const io = {
+    hash: pairingRuntime.hash,
     async stat(path: string) {
       calls.files++;
       const file = files.get(path);

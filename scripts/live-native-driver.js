@@ -197,22 +197,17 @@ async function run() {
         }
         case 'approve-note':
         case 'cancel-note': {
-          const button = () =>
-            Array.from(el('note-list').children).find(
-              (row) => row.getAttribute('data-operation-id') === input.operationId,
-            );
-          await until('note-pending-button', button);
-          button().dispatchEvent(new win.Event('command', { bubbles: true }));
           await until('note-dialog', () => findDialog('zmp-note-confirmation'));
           const dialog = findDialog('zmp-note-confirmation'),
-            preview = dialog.document.getElementById('zmp-note-preview').textContent;
+            addition = dialog.document.getElementById('zmp-note-addition'),
+            snapshot = dialog.arguments[0].snapshot;
           check(
             'native-note-default-cancel-and-text-only',
             dialog.document.getElementById('zmp-note-confirmation').defaultButton === 'cancel' &&
-              preview.includes(input.operationId) &&
-              preview.includes('version') &&
-              preview.includes('after') &&
-              !dialog.document.querySelector('#zmp-note-preview script'),
+              snapshot.id === input.operationId &&
+              addition.textContent === snapshot.text &&
+              addition.childElementCount === 0 &&
+              addition.classList.contains('zmp-note-highlight') === (snapshot.kind === 'append'),
           );
           await capture('live-note-' + input.id, dialog);
           dialog.document.dispatchEvent(
@@ -221,6 +216,17 @@ async function run() {
               cancelable: true,
             }),
           );
+          if (input.expected) {
+            await until(
+              'note-dialog-result',
+              () =>
+                dialog.document.getElementById('zmp-note-error').getAttribute('data-l10n-id') ===
+                'zmp-note-result-' + input.expected,
+            );
+            dialog.document.dispatchEvent(
+              new dialog.Event('dialogcancel', { bubbles: true, cancelable: true }),
+            );
+          }
           await until('note-dialog-closed', () => dialog.closed);
           break;
         }

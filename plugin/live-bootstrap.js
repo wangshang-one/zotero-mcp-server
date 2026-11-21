@@ -207,7 +207,7 @@ function createRun(rootURI, previous) {
     const { NativeNoteAdapter } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-native.sys.mjs',
     );
-    const { createNoteReadHost } = ChromeUtils.importESModule(
+    const { createNoteReadHost, NOTE_LEDGER_BYTES } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-read-host.sys.mjs',
     );
     const { createNativeReadSocket } = ChromeUtils.importESModule(
@@ -222,6 +222,7 @@ function createRun(rootURI, previous) {
     const { AddonManager } = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),
       { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
     source = new NativeLibraryReader(Zotero, {
+      hash,
       stat: (path) => IOUtils.stat(path),
       read: (path, options) => IOUtils.read(path, options),
       yield: () => Zotero.Promise.delay(0),
@@ -257,8 +258,8 @@ function createRun(rootURI, previous) {
       pairingStore: store('authority', 128 * 1024),
       scopeStore: store('library-scope', 8192),
       serviceStore,
-      noteStore: store('note-ledger', 1024 * 1024),
-      noteAdapter: new NativeNoteAdapter(Zotero, () => source.revision()),
+      noteStore: store('note-ledger', NOTE_LEDGER_BYTES),
+      noteAdapter: new NativeNoteAdapter(Zotero, hash),
       source,
       userLibraryID: Zotero.Libraries.userLibraryID,
       directory: () => source.directory(),
@@ -299,6 +300,7 @@ function createRun(rootURI, previous) {
     disposeSettings = await registerLiveSettings(rootURI, host.backend, {
       instanceId: identity.instanceId,
       port,
+      runtime,
     });
     current();
     link = createSettingsLink(() => Zotero.Utilities.Internal.openPreferences('zotero-mcp-read-preferences'));

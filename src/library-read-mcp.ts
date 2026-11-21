@@ -38,7 +38,15 @@ const rows = z.discriminatedUnion('type', [
   z
     .object({ type: z.literal('attachment'), item: identity, parent, title: text, contentType: text })
     .strict(),
-  z.object({ type: z.literal('note'), item: identity, parent, note: text }).strict(),
+  z
+    .object({
+      type: z.literal('note'),
+      item: identity,
+      parent,
+      note: text.nullable(),
+      etag: z.string().regex(/^[a-f0-9]{64}$/),
+    })
+    .strict(),
   z
     .object({
       type: z.literal('annotation'),

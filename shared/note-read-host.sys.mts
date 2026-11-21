@@ -4,6 +4,7 @@ import { NoteMutations, type NoteAdapter, type NoteStore } from './note-mutation
 import { BridgeError } from './gateway-error.sys.mjs';
 import { exact, type LibraryBinding } from './library-read-contract.sys.mjs';
 import { wireErrorCode } from './bridge-protocol.sys.mjs';
+export { NOTE_LEDGER_BYTES } from './note-mutation.sys.mjs';
 export function createNoteReadHost(
   ports: Parameters<typeof createLibraryReadHost>[0] & { noteStore: NoteStore; noteAdapter: NoteAdapter },
 ) {
@@ -26,6 +27,7 @@ export function createNoteReadHost(
     instanceId: ports.instanceId,
     id: ports.pairingRuntime.id,
     now: ports.runtime.now,
+    schedule: ports.runtime.schedule,
     store: ports.noteStore,
     adapter: ports.noteAdapter,
     access: (client, item) => {
@@ -44,6 +46,7 @@ export function createNoteReadHost(
       return read.gateway.libraryRead.mutationBinding(client, item);
     },
   });
+  const pendingListeners = new Set<() => void>();
   const wrapped = {
     ...backend,
     view() {
@@ -75,6 +78,12 @@ export function createNoteReadHost(
       await notes.revokeClient(client);
     },
     noteOperations: () => notes.pending(),
+    onNotePending(listener: () => void) {
+      pendingListeners.add(listener);
+      return () => {
+        pendingListeners.delete(listener);
+      };
+    },
     confirmNote: (id: string, client: string, accept: boolean) => notes.confirm(id, client, accept),
   };
   return {
@@ -97,10 +106,8 @@ export function createNoteReadHost(
               };
             return result;
           }
-          if (
-            raw?.operation !== 'bridge.call' ||
-            !(raw.request as { operation?: string })?.operation?.startsWith('note.')
-          )
+          const name = (raw?.request as { operation?: unknown })?.operation;
+          if (raw?.operation !== 'bridge.call' || typeof name !== 'string' || !name.startsWith('note.'))
             return read.router.handle(input, signal);
           exact(raw, 'operation,instanceId,bridgeVersion,request');
           if (raw.instanceId !== ports.instanceId) throw new BridgeError('INSTANCE_MISMATCH');
@@ -115,11 +122,18 @@ export function createNoteReadHost(
           const principal = read.authority.authorize(request.token);
           if (!principal.sources.includes('zotero-library')) throw new BridgeError('FORBIDDEN');
           let result;
-          if (operation === 'note.prepare')
+          if (operation === 'note.prepare') {
             result = await notes.prepare(principal.clientId, request.change, signal);
-          else if (operation === 'note.execute')
-            result = await notes.execute(principal.clientId, request.operationId, signal);
-          else if (operation === 'note.status')
+            if (result.state === 'pending') {
+              for (const listener of pendingListeners) {
+                try {
+                  listener();
+                } catch {
+                  // The durable pending operation is still available in settings.
+                }
+              }
+            }
+          } else if (operation === 'note.status')
             result = await notes.status(principal.clientId, request.operationId);
           else throw new BridgeError('INVALID_OPERATION');
           read.recordUse(principal.clientId);
@@ -139,6 +153,7 @@ export function createNoteReadHost(
       }
     },
     async close() {
+      pendingListeners.clear();
       const stopped = read.close();
       await notes.close();
       await stopped;

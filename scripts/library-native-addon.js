@@ -214,6 +214,7 @@ async function run(rootURI) {
   const { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
   const calls = { files: 0, reads: 0 };
   const source = new NativeLibraryReader(Zotero, {
+    hash,
     async stat(path) {
       calls.files++;
       return IOUtils.stat(path);

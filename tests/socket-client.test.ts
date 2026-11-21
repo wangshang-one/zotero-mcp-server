@@ -4,6 +4,8 @@ import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { socketFrameRequest, frame } from '../src/socket-transport.js';
 import { requireAvailableNativePort } from '../shared/native-port-probe.sys.mjs';
+import { createNativeReadSocket } from '../shared/native-read-socket.sys.mjs';
+import { SOCKET_REQUEST_BYTES } from '../shared/bridge-protocol.sys.mjs';
 
 async function serve(handler: (socket: Socket) => void, action: (port: number) => Promise<void>) {
   const peers = new Set<Socket>();
@@ -103,6 +105,96 @@ test('common transport rejects a declaration above the configured response limit
       );
     },
   );
+});
+
+test('the bridge and native framing accept exactly 1 MiB and reject an oversized request', async () => {
+  const text = 'x'.repeat(SOCKET_REQUEST_BYTES - Buffer.byteLength(JSON.stringify({ text: '' })));
+  const outgoing = frame({ text });
+  assert.equal(outgoing.readUInt32BE(4), 1024 * 1024);
+  assert.throws(() => frame({ text: text + 'x' }), /REQUEST_TOO_LARGE/);
+  const oversized = Buffer.from(outgoing.subarray(0, 8));
+  oversized.writeUInt32BE(SOCKET_REQUEST_BYTES + 1, 4);
+
+  let accept!: (server: unknown, transport: object) => void;
+  let input!: { read(size: number): Uint8Array };
+  const requests: unknown[] = [];
+  const socket = createNativeReadSocket({
+    component(contract) {
+      if (contract.includes('server-socket'))
+        return {
+          init(this: { port: number }, port: number) {
+            this.port = port;
+          },
+          asyncListen(listener: { onSocketAccepted: typeof accept }) {
+            accept = listener.onSocketAccepted;
+          },
+          close() {},
+        };
+      if (contract.includes('binaryinputstream'))
+        return {
+          setInputStream(stream: typeof input) {
+            input = stream;
+          },
+          readArrayBuffer(size: number, buffer: ArrayBuffer) {
+            assert.equal(buffer.byteLength, size);
+            new Uint8Array(buffer).set(input.read(size));
+          },
+        };
+      return { setByteStringData() {} };
+    },
+    thread: {},
+    asyncInput: {},
+    schedule: () => () => {},
+    copy: (_input, _output, done) => done(0),
+    async handle(request) {
+      requests.push(request);
+      return {};
+    },
+  });
+  socket.start(23129);
+  async function send(chunks: Uint8Array[]) {
+    let next!: { onInputStreamReady(): Promise<void> };
+    let chunk: Uint8Array;
+    let closed = false;
+    accept(null, {
+      openInputStream: () => ({
+        QueryInterface() {
+          return this;
+        },
+        available: () => chunk.length,
+        read(size: number) {
+          const prefix = chunk.subarray(0, size);
+          chunk = chunk.subarray(size);
+          return prefix;
+        },
+        asyncWait(callback: typeof next) {
+          next = callback;
+        },
+        close() {
+          closed = true;
+        },
+      }),
+      openOutputStream: () => ({}),
+      close() {
+        closed = true;
+      },
+    });
+    for (const bytes of chunks) {
+      chunk = bytes;
+      await next.onInputStreamReady();
+    }
+    assert.ok(closed);
+    assert.equal(socket.connections, 0);
+  }
+  try {
+    await send([outgoing.subarray(0, 3), outgoing.subarray(3, 17), outgoing.subarray(17)]);
+    await send([oversized]);
+    await send([Buffer.concat([outgoing, Buffer.from('x')])]);
+    assert.equal(requests.length, 1);
+    assert.deepEqual(requests[0], { text });
+  } finally {
+    socket.stop();
+  }
 });
 
 test('port preflight sends no bytes, rejects existing listeners and treats only refusal as available', async () => {

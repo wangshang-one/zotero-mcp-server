@@ -1,5 +1,5 @@
 import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './library-read-contract.sys.mjs';
-import type { NotePreview } from './note-mutation.sys.mjs';
+import type { NoteReview, NoteState } from './note-mutation.sys.mjs';
 
 export type SettingsSource = 'citation-tracker' | 'zotero-library';
 export type SettingsAvailability =
@@ -54,14 +54,9 @@ export interface SettingsBackend {
   libraryScope?(): { scope: LibraryScope; directory: LibraryDirectoryEntry[] };
   setLibraryScope?(scope: LibraryScope): Promise<void>;
   setClientWrite?(client: string, enabled: boolean): Promise<void>;
-  noteOperations?(): {
-    id: string;
-    client: string;
-    kind: 'create' | 'edit';
-    expiresAt: number;
-    preview: NotePreview;
-  }[];
-  confirmNote?(id: string, client: string, accept: boolean): Promise<void>;
+  noteOperations?(): NoteReview[];
+  confirmNote?(id: string, client: string, accept: boolean): Promise<{ state: NoteState }>;
+  onNotePending?(listener: () => void): () => void;
 }
 type LocalizedDocument = Document & {
   l10n: {
@@ -114,6 +109,7 @@ export function mountPreferences(
   backend: SettingsBackend,
   dialogURL: string,
   onDispose: () => void = () => {},
+  openNoteReview?: (id: string) => void,
 ) {
   const doc = win.document as LocalizedDocument,
     root = doc.getElementById('zmp-settings')!;
@@ -199,7 +195,7 @@ export function mountPreferences(
       get(id + '-status').hidden = !view.availability;
       if (view.availability) localize(get(id + '-status'), settingsSourceStatus(view, source));
     }
-    if (backend.noteOperations && backend.confirmNote) {
+    if (backend.noteOperations && openNoteReview) {
       get('note-operations').hidden = false;
       const pending = backend.noteOperations(),
         signature = JSON.stringify(pending.map((row) => row.id));
@@ -209,35 +205,9 @@ export function mountPreferences(
         for (const row of pending) {
           const button = doc.createElementNS(xul, 'button');
           const name = view.clients.find((client) => client.clientId === row.client)?.name ?? row.client;
-          button.setAttribute(
-            'label',
-            name + ' · ' + row.preview.target.libraryID + ':' + row.preview.target.key,
-          );
+          button.setAttribute('label', name + ' · ' + row.target.libraryID + ':' + row.target.key);
           button.setAttribute('data-operation-id', row.id);
-          button.addEventListener('command', () => {
-            if (dialogs.size) {
-              [...dialogs][0]?.focus();
-              return;
-            }
-            const dialog = win.openDialog(
-              dialogURL.replace('confirmation.xhtml', 'note-confirmation.xhtml'),
-              'zotero-mcp-note-confirmation',
-              'chrome,centerscreen,resizable,dialog=no',
-              {
-                snapshot: { ...row, name },
-                accept: () => backend.confirmNote!(row.id, row.client, true),
-                cancel: () => backend.confirmNote!(row.id, row.client, false),
-              },
-            );
-            dialogs.add(dialog);
-            dialog.addEventListener(
-              'unload',
-              () => {
-                dialogs.delete(dialog);
-              },
-              { once: true },
-            );
-          });
+          button.addEventListener('command', () => openNoteReview(row.id));
           get('note-list').append(button);
         }
       }

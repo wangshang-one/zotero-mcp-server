@@ -110,6 +110,7 @@ for (const entry of [
   'settings.css',
   'note-confirmation.xhtml',
   'note-confirmation.js',
+  'note-preview.sys.mjs',
 ])
   add('addon/ui/' + entry, await plain(join(root, 'plugin/ui', entry)));
 for (const locale of ['en-US', 'zh-CN'])

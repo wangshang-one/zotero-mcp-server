@@ -1,5 +1,8 @@
 /** Portable Socket application contract (version 1).
  * Independent of MCP and provider lifecycle revisions. */
+export const SOCKET_REQUEST_BYTES = 1024 * 1024;
+export const SOCKET_RESPONSE_BYTES = 256 * 1024;
+
 export type LibraryBridgeIdentity = {
   instanceId: string;
   bridgeVersion: 1;

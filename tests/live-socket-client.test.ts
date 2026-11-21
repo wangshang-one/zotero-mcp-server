@@ -269,13 +269,25 @@ test('MCP tool listing registers note tools only for clients with a write grant'
       await server.connect(fromServer);
       await client.connect(fromClient);
       const { tools } = await client.listTools();
-      assert.equal(tools.length, noteWrite ? 12 : 9);
+      if (noteWrite)
+        assert.equal(
+          tools.find(({ name }) => name === 'library_note_result')?.annotations?.readOnlyHint,
+          false,
+        );
       assert.deepEqual(
-        tools
-          .map(({ name }) => name)
-          .filter((name) => name.includes('note'))
-          .sort(),
-        noteWrite ? ['library_execute_note', 'library_note_result', 'library_prepare_note'] : [],
+        tools.map(({ name }) => name).sort(),
+        [
+          'library_libraries',
+          'library_items',
+          'library_details',
+          'library_collections',
+          'library_children',
+          'library_text',
+          'tracker_records',
+          'tracker_details',
+          'tracker_relations',
+          ...(noteWrite ? ['library_note_result', 'library_prepare_note'] : []),
+        ].sort(),
       );
     } finally {
       await client.close();

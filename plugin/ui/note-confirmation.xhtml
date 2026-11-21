@@ -3,10 +3,34 @@
 <?xml-stylesheet href="chrome://zotero/skin/zotero.css"?>
 <window xmlns="http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul" xmlns:html="http://www.w3.org/1999/xhtml" width="680" height="650" data-l10n-id="zmp-note-confirm-title">
   <linkset><html:link rel="localization" href="zotero-mcp-local.ftl"/></linkset>
-  <dialog id="zmp-note-confirmation" buttons="accept,cancel" defaultButton="cancel" flex="1">
+  <html:style>
+    .zmp-note-text { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 140px; overflow: auto; }
+    .zmp-note-highlight { background: Mark; color: MarkText; padding: 8px; }
+    #zmp-note-parent, #zmp-note-client { overflow-wrap: anywhere; }
+  </html:style>
+  <dialog id="zmp-note-confirmation" buttons="accept,cancel,extra1" defaultButton="cancel" flex="1">
     <description data-l10n-id="zmp-note-confirm-warning"/>
-    <html:pre id="zmp-note-preview" style="white-space:pre-wrap;overflow:auto;overflow-wrap:anywhere;max-height:450px"/>
-    <description id="zmp-note-error"/>
+    <html:dl>
+      <html:dt data-l10n-id="zmp-note-client-label"/>
+      <html:dd id="zmp-note-client"/>
+      <html:dt data-l10n-id="zmp-note-kind-label"/>
+      <html:dd id="zmp-note-kind"/>
+      <html:dt data-l10n-id="zmp-note-parent-label"/>
+      <html:dd id="zmp-note-parent"/>
+      <html:dt data-l10n-id="zmp-note-target-label"/>
+      <html:dd id="zmp-note-target"/>
+    </html:dl>
+    <html:div style="overflow:auto; min-height:100px; max-height:340px">
+      <html:section id="zmp-note-existing-section" hidden="hidden">
+        <html:h3 data-l10n-id="zmp-note-existing-label"/>
+        <html:div class="zmp-note-text" id="zmp-note-existing"/>
+      </html:section>
+      <html:section>
+        <html:h3 data-l10n-id="zmp-note-addition-label"/>
+        <html:div class="zmp-note-text" id="zmp-note-addition"/>
+      </html:section>
+    </html:div>
+    <description id="zmp-note-error" role="status"/>
   </dialog>
   <script src="chrome://zotero-mcp-library-read/content/ui/note-confirmation.js"/>
 </window>

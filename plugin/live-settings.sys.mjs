@@ -1,12 +1,87 @@
 /** Native preferences registration for the local product, not a test driver. */
 const { classes: Cc, interfaces: Ci } = Components;
+const NOTE_REVIEW_COOLDOWN_MS = 10_000;
 export async function registerLiveSettings(rootURI, backend, connection) {
   const resource = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler),
     disposers = new Set();
   let pane,
     chrome,
     settings,
+    noteDialog,
+    cancelNoteWake,
     disposed = false;
+  const cooldowns = new Map();
+  const showNextNote = () => {
+    void Promise.resolve()
+      .then(() => {
+        if (!disposed && !noteDialog) openNoteReview();
+      })
+      .catch(() => {
+        // The request remains available in preferences if the main window is unavailable.
+      });
+  };
+  function openNoteReview(id, fallbackWindow) {
+    if (disposed) return;
+    if (noteDialog) {
+      if (id) noteDialog.focus();
+      return;
+    }
+    const now = connection.runtime.now();
+    for (const [client, until] of cooldowns) {
+      if (until <= now) cooldowns.delete(client);
+    }
+    const pending = backend.noteOperations?.() ?? [];
+    const row = pending.find(
+      (entry) => (id === undefined || entry.id === id) && !cooldowns.has(entry.client),
+    );
+    if (id === undefined || row) {
+      cancelNoteWake?.();
+      cancelNoteWake = undefined;
+    }
+    if (!row) {
+      if (id === undefined && pending.length) {
+        const earliest = Math.min(...pending.map((entry) => cooldowns.get(entry.client)));
+        cancelNoteWake = connection.runtime.schedule(showNextNote, earliest - now);
+      }
+      return;
+    }
+    const window = Zotero.getMainWindow() ?? fallbackWindow;
+    if (!window) return;
+    const name = backend.view().clients.find((client) => client.clientId === row.client)?.name ?? row.client;
+    const confirm = (accept) => backend.confirmNote(row.id, row.client, accept);
+    let committed = false,
+      cancellation;
+    const cancel = () => (cancellation ??= confirm(false));
+    noteDialog = window.openDialog(
+      'chrome://zotero-mcp-library-read/content/ui/note-confirmation.xhtml',
+      'zotero-mcp-note-confirmation',
+      'chrome,centerscreen,resizable,dialog=no',
+      {
+        snapshot: { ...row, name },
+        async accept() {
+          const result = await confirm(true);
+          committed = result.state === 'committed';
+          return result;
+        },
+        cancel,
+        pause: () => backend.setClientWrite(row.client, false),
+      },
+    );
+    noteDialog.addEventListener(
+      'unload',
+      () => {
+        noteDialog = undefined;
+        if (disposed) return;
+        if (committed) showNextNote();
+        else {
+          cooldowns.set(row.client, connection.runtime.now() + NOTE_REVIEW_COOLDOWN_MS);
+          // Closing the window is equivalent to declining a still-pending review.
+          void cancel().then(showNextNote, showNextNote);
+        }
+      },
+      { once: true },
+    );
+  }
   const dispose = () => {
     if (disposed) return;
     disposed = true;
@@ -20,6 +95,8 @@ export async function registerLiveSettings(rootURI, backend, connection) {
     };
     for (const remove of disposers) release(remove);
     disposers.clear();
+    release(() => cancelNoteWake?.());
+    release(() => noteDialog?.close());
     release(() => {
       if (settings && Zotero.__mcpTrackerSettings === settings) delete Zotero.__mcpTrackerSettings;
     });
@@ -45,6 +122,7 @@ export async function registerLiveSettings(rootURI, backend, connection) {
           backend,
           'chrome://zotero-mcp-library-read/content/ui/confirmation.xhtml',
           () => disposers.delete(remove),
+          (id) => openNoteReview(id, window),
         );
         disposers.add(remove);
         const doc = window.document,
@@ -62,6 +140,10 @@ export async function registerLiveSettings(rootURI, backend, connection) {
       src: rootURI + 'ui/preferences.xhtml',
       image: 'chrome://zotero/skin/20/universal/cog.svg',
     });
+    if (backend.onNotePending) {
+      disposers.add(backend.onNotePending(showNextNote));
+      showNextNote();
+    }
     return dispose;
   } catch (error) {
     try {
