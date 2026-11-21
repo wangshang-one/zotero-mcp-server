@@ -31,9 +31,12 @@ The bridge registers 12 static MCP tools (`library_*`, `tracker_*`, three note t
 
 ## Development
 
+Run the formatting, type and regression checks below before committing.
+
 ```powershell
 $env:PATH = "$env:LOCALAPPDATA\Programs\nodejs-24.19.0;$env:PATH"
 npm.cmd ci --ignore-scripts
+npm.cmd run format:check  # checks Prettier formatting
 npm.cmd run typecheck     # TypeScript sources and tests, plus checkJs over the shipped plugin JavaScript
 npm.cmd test              # builds dist/ and runs the Node regression suite (no Zotero, no system credentials)
 npm.cmd run export:local  # checks the environment, builds, builds the credential helper and packages

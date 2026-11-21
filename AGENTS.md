@@ -7,7 +7,7 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 - Use Node.js 24.19 from `%LOCALAPPDATA%\Programs\nodejs-24.19.0`, prepended to `PATH` for the current process only: `$env:PATH = "$env:LOCALAPPDATA\Programs\nodejs-24.19.0;$env:PATH"`. Use `npm.cmd`.
 - Never change the persistent `PATH`, the system Node (24.15), execution policy, global npm packages or other system settings.
 - Do not add or upgrade dependencies without the user's approval. Install with `npm.cmd ci --ignore-scripts`.
-- Before handing work back, run `npm.cmd run typecheck` and `npm.cmd test`; for packaging changes also `npm.cmd run export:local`.
+- Before handing work back or committing, run `npm.cmd run format:check`, `npm.cmd run typecheck` and `npm.cmd test`. For packaging changes, also run `npm.cmd run export:local`.
 
 ## Data safety
 

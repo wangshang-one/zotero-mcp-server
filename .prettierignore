@@ -1,0 +1,14 @@
+dist/
+node_modules/
+.artifacts/
+.scaffold/
+licenses/
+LICENSE
+NOTICE
+THIRD_PARTY_NOTICES.md
+package-lock.json
+*.ftl
+*.xhtml
+native/
+*.md
+docs/

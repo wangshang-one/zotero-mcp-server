@@ -1,94 +1,302 @@
 ﻿// Product startup owns one lifetime. Late work from a stopped lifetime cannot
 // construct a source, reopen listening, or publish a settings API after unload.
-const {classes:Cc,interfaces:Ci}=Components;
+const { classes: Cc, interfaces: Ci } = Components;
 let activeRun;
-function install(){}function uninstall(){}
-function startup({rootURI}){
-  const previous=activeRun,run=createRun(rootURI,previous);activeRun=run;
+function install() {}
+function uninstall() {}
+function startup({ rootURI }) {
+  const previous = activeRun,
+    run = createRun(rootURI, previous);
+  activeRun = run;
   // Do not make Zotero's add-on startup wait on its own initializationPromise.
 }
-function shutdown(){return activeRun?.stop()??Promise.resolve();}
-function createRun(rootURI,previous){
-  let host,source,transport,resource,disposeSettings,link,hostClosing,disposing,closing;
-  let stopping=false,cleanupFailed=false;
-  const current=()=>{if(stopping||activeRun!==run)throw new Error('MCP_STARTUP_CANCELLED');};
-  const wait=async action=>{current();const value=await action();current();return value;};
-  const safely=action=>{try{return action();}catch{cleanupFailed=true;}};
-  function restrict(){
-    stopping=true;
-    if(link){const owned=link;link=undefined;
-      safely(()=>{if(Zotero.MCPServer?.settings===owned)delete Zotero.MCPServer;});
-      safely(()=>owned.dispose());
-      safely(()=>Services.obs.notifyObservers(null,'zotero-mcp-server-settings-lifecycle','invalidating'));
+function shutdown() {
+  return activeRun?.stop() ?? Promise.resolve();
+}
+function createRun(rootURI, previous) {
+  let host, source, transport, resource, disposeSettings, link, hostClosing, disposing, closing;
+  let stopping = false,
+    cleanupFailed = false;
+  const current = () => {
+    if (stopping || activeRun !== run) throw new Error('MCP_STARTUP_CANCELLED');
+  };
+  const wait = async (action) => {
+    current();
+    const value = await action();
+    current();
+    return value;
+  };
+  const safely = (action) => {
+    try {
+      return action();
+    } catch {
+      cleanupFailed = true;
     }
-    if(disposeSettings){const remove=disposeSettings;disposeSettings=undefined;safely(remove);}
-    safely(()=>transport?.stop());
-    if(host&&!hostClosing){
-      hostClosing=Promise.resolve(safely(()=>host.close()));
+  };
+  function restrict() {
+    stopping = true;
+    if (link) {
+      const owned = link;
+      link = undefined;
+      safely(() => {
+        if (Zotero.MCPServer?.settings === owned) delete Zotero.MCPServer;
+      });
+      safely(() => owned.dispose());
+      safely(() =>
+        Services.obs.notifyObservers(null, 'zotero-mcp-server-settings-lifecycle', 'invalidating'),
+      );
+    }
+    if (disposeSettings) {
+      const remove = disposeSettings;
+      disposeSettings = undefined;
+      safely(remove);
+    }
+    safely(() => transport?.stop());
+    if (host && !hostClosing) {
+      hostClosing = Promise.resolve(safely(() => host.close()));
       // Observe a failed close immediately, while initialization is still settling.
-      hostClosing.catch(()=>{});
+      hostClosing.catch(() => {});
     }
   }
-  function dispose(){
-    if(!disposing)disposing=(async()=>{
-      restrict();
-      if(hostClosing){try{await hostClosing;}catch{cleanupFailed=true;}}
-      // Also owns the Notifier subscription if host construction failed halfway.
-      safely(()=>source?.close());source=undefined;host=undefined;
-      safely(()=>resource?.setSubstitution('zotero-mcp-local',null));resource=undefined;
-      if(cleanupFailed)throw new Error('MCP_SHUTDOWN_FAILED');
-    })();
+  function dispose() {
+    if (!disposing)
+      disposing = (async () => {
+        restrict();
+        if (hostClosing) {
+          try {
+            await hostClosing;
+          } catch {
+            cleanupFailed = true;
+          }
+        }
+        // Also owns the Notifier subscription if host construction failed halfway.
+        safely(() => source?.close());
+        source = undefined;
+        host = undefined;
+        safely(() => resource?.setSubstitution('zotero-mcp-local', null));
+        resource = undefined;
+        if (cleanupFailed) throw new Error('MCP_SHUTDOWN_FAILED');
+      })();
     return disposing;
   }
-  const run={ready:undefined,stop(){
-    if(closing)return closing;
-    let done,failed;closing=new Promise((resolve,reject)=>{done=resolve;failed=reject;});
-    // Revoke immediately, before waiting for any startup I/O or native cleanup.
-    restrict();
-    void run.ready.then(dispose,dispose).then(done,failed);return closing;
-  }};
-  run.ready=Promise.resolve().then(async()=>{
-    // A replacement cannot acquire the old run's fixed resource namespaces.
-    if(previous)await previous.stop();current();await initialize();
-  }).catch(async()=>{
-    const cancelled=stopping||activeRun!==run;
-    await dispose().catch(()=>{});
-    if(!cancelled)Services.prompt.alert(null,'Zotero MCP Server','Local bridge initialization failed. Existing state was preserved. Check the selected port and reload the add-on. / 本地桥接初始化失败，原状态已保留。请检查端口并重新加载插件。');
-  });
-  async function initialize(){
-    await wait(()=>Zotero.initializationPromise);
-    const component=(contract,type)=>Cc[contract].createInstance(Ci[type]),id=()=>Services.uuid.generateUUID().toString().replace(/[{}]/g,''),secret=()=>Array.from(component('@mozilla.org/security/random-generator;1','nsIRandomGenerator').generateRandomBytes(32),byte=>byte.toString(16).padStart(2,'0')).join('');
-    const hash=value=>{const bytes=new TextEncoder().encode(value),digest=component('@mozilla.org/security/hash;1','nsICryptoHash');digest.init(digest.SHA256);digest.update(bytes,bytes.length);return Array.from(digest.finish(false),char=>char.charCodeAt(0).toString(16).padStart(2,'0')).join('');};
-    const runtime={now:Date.now,createId:id,schedule(callback,ms){const timer=component('@mozilla.org/timer;1','nsITimer');timer.initWithCallback(callback,ms,0);return()=>timer.cancel();}};
-    const directory=PathUtils.join(Services.dirsvc.get('ProfD',Ci.nsIFile).path,'zotero-mcp-server-wangshang-one');await wait(()=>IOUtils.makeDirectory(directory,{ignoreExisting:true}));
-    const store=(name,max)=>{const path=PathUtils.join(directory,name+'.json');let known;
-      const load=async()=>{try{const stat=await IOUtils.stat(path);if(stat.type!=='regular'||stat.size>max)throw new Error();const bytes=await IOUtils.read(path,{maxBytes:max+1});if(bytes.length>max)throw new Error();const text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);known=text;return JSON.parse(text);}catch(error){if(error.name==='NotFoundError'){known=undefined;return undefined;}throw error;}};
-      return {load,async save(value){const expected=known;await load();if(known!==expected)throw new Error('STATE_CHANGED');const text=JSON.stringify(value);if(new TextEncoder().encode(text).length>max)throw new Error();await IOUtils.writeUTF8(path,text,{tmpPath:path+'.tmp-'+id(),flush:true});known=text;}};};
-    const identityStore=store('instance',2048);let identity=await wait(()=>identityStore.load());
-    if(identity===undefined){identity={schemaVersion:1,instanceId:id()};await wait(()=>identityStore.save(identity));if(JSON.stringify(await wait(()=>identityStore.load()))!==JSON.stringify(identity))throw new Error();}
-    if(Object.keys(identity).sort().join(',')!=='instanceId,schemaVersion'||identity.schemaVersion!==1||!/^[a-f0-9-]{36}$/.test(identity.instanceId))throw new Error();
-    const port=Services.prefs.getIntPref('extensions.zotero-mcp-server-wangshang-one.port',23129);if(port<1024||port>65535)throw new Error();
-    resource=Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler);resource.setSubstitution('zotero-mcp-local',Services.io.newURI(rootURI));
-    const {NativeLibraryReader}=ChromeUtils.importESModule('resource://zotero-mcp-local/library-read-native.sys.mjs');
-    const {NativeNoteAdapter}=ChromeUtils.importESModule('resource://zotero-mcp-local/note-native.sys.mjs');
-    const {createNoteReadHost}=ChromeUtils.importESModule('resource://zotero-mcp-local/note-read-host.sys.mjs');
-    const {createNativeReadSocket}=ChromeUtils.importESModule('resource://zotero-mcp-local/native-read-socket.sys.mjs');
-    const {requireAvailableNativePort}=ChromeUtils.importESModule('resource://zotero-mcp-local/native-port-probe.sys.mjs');
-    const {createSettingsLink}=ChromeUtils.importESModule('resource://zotero-mcp-local/settings-link.sys.mjs');
-    const {AddonManager}=ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),{NetUtil}=ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
-    source=new NativeLibraryReader(Zotero,{stat:path=>IOUtils.stat(path),read:(path,options)=>IOUtils.read(path,options),yield:()=>Zotero.Promise.delay(0)});current();
-    const serviceStore=store('service',2048),available=()=>requireAvailableNativePort({connect:target=>Cc['@mozilla.org/network/socket-transport-service;1'].getService(Ci.nsISocketTransportService).createTransport([], '127.0.0.1',target,null,null),thread:Services.tm.currentThread,asyncOutput:Ci.nsIAsyncOutputStream,connectedStatus:Ci.nsISocketTransport.STATUS_CONNECTED_TO,refusedStatus:Components.results.NS_ERROR_CONNECTION_REFUSED,schedule:runtime.schedule},port);
-    host=createNoteReadHost({instanceId:identity.instanceId,runtime,pairingRuntime:{now:Date.now,id,secret,code:()=>String(parseInt(secret().slice(0,8),16)%1000000).padStart(6,'0'),hash,equal:(a,b)=>a===b},
-      pairingStore:store('authority',128*1024),scopeStore:store('library-scope',8192),serviceStore,noteStore:store('note-ledger',1024*1024),noteAdapter:new NativeNoteAdapter(Zotero,()=>source.revision()),source,userLibraryID:Zotero.Libraries.userLibraryID,directory:()=>source.directory(),
-      tracker:{manager:AddonManager,observers:Services.obs,currentSource:()=>Zotero.CitationTracker},startListening:()=>transport.start(port),stopListening:()=>transport?.stop(),listening:()=>!!transport?.listening});
-    transport=createNativeReadSocket({component,thread:Services.tm.currentThread,asyncInput:Ci.nsIAsyncInputStream,handle:(...args)=>host.router.handle(...args),schedule:runtime.schedule,copy:(...args)=>NetUtil.asyncCopy(...args),onStopped:()=>{void host?.backend.pause().catch(()=>{});}});
-    if((await wait(()=>serviceStore.load()))?.enabled===true)await wait(available);await wait(()=>host.initialize());
-    const setEnabled=host.backend.setServiceEnabled;host.backend.setServiceEnabled=async enabled=>{current();if(enabled&&!transport.listening)await wait(available);current();await setEnabled(enabled);};
-    const {registerLiveSettings}=ChromeUtils.importESModule('resource://zotero-mcp-local/live-settings.sys.mjs');
+  const run = {
+    ready: undefined,
+    stop() {
+      if (closing) return closing;
+      let done, failed;
+      closing = new Promise((resolve, reject) => {
+        done = resolve;
+        failed = reject;
+      });
+      // Revoke immediately, before waiting for any startup I/O or native cleanup.
+      restrict();
+      void run.ready.then(dispose, dispose).then(done, failed);
+      return closing;
+    },
+  };
+  run.ready = Promise.resolve()
+    .then(async () => {
+      // A replacement cannot acquire the old run's fixed resource namespaces.
+      if (previous) await previous.stop();
+      current();
+      await initialize();
+    })
+    .catch(async () => {
+      const cancelled = stopping || activeRun !== run;
+      await dispose().catch(() => {});
+      if (!cancelled)
+        Services.prompt.alert(
+          null,
+          'Zotero MCP Server',
+          'Local bridge initialization failed. Existing state was preserved. Check the selected port and reload the add-on. / 本地桥接初始化失败，原状态已保留。请检查端口并重新加载插件。',
+        );
+    });
+  async function initialize() {
+    await wait(() => Zotero.initializationPromise);
+    const component = (contract, type) => Cc[contract].createInstance(Ci[type]),
+      id = () => Services.uuid.generateUUID().toString().replace(/[{}]/g, ''),
+      secret = () =>
+        Array.from(
+          component('@mozilla.org/security/random-generator;1', 'nsIRandomGenerator').generateRandomBytes(32),
+          (byte) => byte.toString(16).padStart(2, '0'),
+        ).join('');
+    const hash = (value) => {
+      const bytes = new TextEncoder().encode(value),
+        digest = component('@mozilla.org/security/hash;1', 'nsICryptoHash');
+      digest.init(digest.SHA256);
+      digest.update(bytes, bytes.length);
+      return Array.from(digest.finish(false), (char) =>
+        char.charCodeAt(0).toString(16).padStart(2, '0'),
+      ).join('');
+    };
+    const runtime = {
+      now: Date.now,
+      createId: id,
+      schedule(callback, ms) {
+        const timer = component('@mozilla.org/timer;1', 'nsITimer');
+        timer.initWithCallback(callback, ms, 0);
+        return () => timer.cancel();
+      },
+    };
+    const directory = PathUtils.join(
+      Services.dirsvc.get('ProfD', Ci.nsIFile).path,
+      'zotero-mcp-server-wangshang-one',
+    );
+    await wait(() => IOUtils.makeDirectory(directory, { ignoreExisting: true }));
+    const store = (name, max) => {
+      const path = PathUtils.join(directory, name + '.json');
+      let known;
+      const load = async () => {
+        try {
+          const stat = await IOUtils.stat(path);
+          if (stat.type !== 'regular' || stat.size > max) throw new Error();
+          const bytes = await IOUtils.read(path, { maxBytes: max + 1 });
+          if (bytes.length > max) throw new Error();
+          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+          known = text;
+          return JSON.parse(text);
+        } catch (error) {
+          if (error.name === 'NotFoundError') {
+            known = undefined;
+            return undefined;
+          }
+          throw error;
+        }
+      };
+      return {
+        load,
+        async save(value) {
+          const expected = known;
+          await load();
+          if (known !== expected) throw new Error('STATE_CHANGED');
+          const text = JSON.stringify(value);
+          if (new TextEncoder().encode(text).length > max) throw new Error();
+          await IOUtils.writeUTF8(path, text, { tmpPath: path + '.tmp-' + id(), flush: true });
+          known = text;
+        },
+      };
+    };
+    const identityStore = store('instance', 2048);
+    let identity = await wait(() => identityStore.load());
+    if (identity === undefined) {
+      identity = { schemaVersion: 1, instanceId: id() };
+      await wait(() => identityStore.save(identity));
+      if (JSON.stringify(await wait(() => identityStore.load())) !== JSON.stringify(identity))
+        throw new Error();
+    }
+    if (
+      Object.keys(identity).sort().join(',') !== 'instanceId,schemaVersion' ||
+      identity.schemaVersion !== 1 ||
+      !/^[a-f0-9-]{36}$/.test(identity.instanceId)
+    )
+      throw new Error();
+    const port = Services.prefs.getIntPref('extensions.zotero-mcp-server-wangshang-one.port', 23129);
+    if (port < 1024 || port > 65535) throw new Error();
+    resource = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler);
+    resource.setSubstitution('zotero-mcp-local', Services.io.newURI(rootURI));
+    const { NativeLibraryReader } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/library-read-native.sys.mjs',
+    );
+    const { NativeNoteAdapter } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/note-native.sys.mjs',
+    );
+    const { createNoteReadHost } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/note-read-host.sys.mjs',
+    );
+    const { createNativeReadSocket } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/native-read-socket.sys.mjs',
+    );
+    const { requireAvailableNativePort } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/native-port-probe.sys.mjs',
+    );
+    const { createSettingsLink } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/settings-link.sys.mjs',
+    );
+    const { AddonManager } = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),
+      { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
+    source = new NativeLibraryReader(Zotero, {
+      stat: (path) => IOUtils.stat(path),
+      read: (path, options) => IOUtils.read(path, options),
+      yield: () => Zotero.Promise.delay(0),
+    });
+    current();
+    const serviceStore = store('service', 2048),
+      available = () =>
+        requireAvailableNativePort(
+          {
+            connect: (target) =>
+              Cc['@mozilla.org/network/socket-transport-service;1']
+                .getService(Ci.nsISocketTransportService)
+                .createTransport([], '127.0.0.1', target, null, null),
+            thread: Services.tm.currentThread,
+            asyncOutput: Ci.nsIAsyncOutputStream,
+            connectedStatus: Ci.nsISocketTransport.STATUS_CONNECTED_TO,
+            refusedStatus: Components.results.NS_ERROR_CONNECTION_REFUSED,
+            schedule: runtime.schedule,
+          },
+          port,
+        );
+    host = createNoteReadHost({
+      instanceId: identity.instanceId,
+      runtime,
+      pairingRuntime: {
+        now: Date.now,
+        id,
+        secret,
+        code: () => String(parseInt(secret().slice(0, 8), 16) % 1000000).padStart(6, '0'),
+        hash,
+        equal: (a, b) => a === b,
+      },
+      pairingStore: store('authority', 128 * 1024),
+      scopeStore: store('library-scope', 8192),
+      serviceStore,
+      noteStore: store('note-ledger', 1024 * 1024),
+      noteAdapter: new NativeNoteAdapter(Zotero, () => source.revision()),
+      source,
+      userLibraryID: Zotero.Libraries.userLibraryID,
+      directory: () => source.directory(),
+      tracker: {
+        manager: AddonManager,
+        observers: Services.obs,
+        currentSource: () => Zotero.CitationTracker,
+      },
+      startListening: () => transport.start(port),
+      stopListening: () => transport?.stop(),
+      listening: () => !!transport?.listening,
+    });
+    transport = createNativeReadSocket({
+      component,
+      thread: Services.tm.currentThread,
+      asyncInput: Ci.nsIAsyncInputStream,
+      handle: (...args) => host.router.handle(...args),
+      schedule: runtime.schedule,
+      copy: (...args) => NetUtil.asyncCopy(...args),
+      onStopped: () => {
+        void host?.backend.pause().catch(() => {});
+      },
+    });
+    if ((await wait(() => serviceStore.load()))?.enabled === true) await wait(available);
+    await wait(() => host.initialize());
+    const setEnabled = host.backend.setServiceEnabled;
+    host.backend.setServiceEnabled = async (enabled) => {
+      current();
+      if (enabled && !transport.listening) await wait(available);
+      current();
+      await setEnabled(enabled);
+    };
+    const { registerLiveSettings } = ChromeUtils.importESModule(
+      'resource://zotero-mcp-local/live-settings.sys.mjs',
+    );
     // Capture the disposer before checking cancellation: registration may settle
     // after shutdown, and its newly returned resources still belong to this run.
-    disposeSettings=await registerLiveSettings(rootURI,host.backend,{instanceId:identity.instanceId,port});current();
-    link=createSettingsLink(()=>Zotero.Utilities.Internal.openPreferences('zotero-mcp-read-preferences'));Zotero.MCPServer={settings:link};Services.obs.notifyObservers(null,'zotero-mcp-server-settings-lifecycle','ready');
+    disposeSettings = await registerLiveSettings(rootURI, host.backend, {
+      instanceId: identity.instanceId,
+      port,
+    });
+    current();
+    link = createSettingsLink(() => Zotero.Utilities.Internal.openPreferences('zotero-mcp-read-preferences'));
+    Zotero.MCPServer = { settings: link };
+    Services.obs.notifyObservers(null, 'zotero-mcp-server-settings-lifecycle', 'ready');
   }
   return run;
 }

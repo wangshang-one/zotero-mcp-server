@@ -5,6 +5,18 @@ export const settingsLifecycleTopic = 'zotero-mcp-server-settings-lifecycle';
 /** Published by the owning native add-on only after registering its pane. */
 export function createSettingsLink(open: () => void) {
   let disposed = false;
-  return Object.freeze({ contract: 'zotero.mcp.settings.read.v1' as const, owner: settingsLinkOwner,
-    get disposed() { return disposed; }, open() { if (disposed) throw new Error('PROVIDER_UNAVAILABLE'); open(); }, dispose() { disposed = true; } });
+  return Object.freeze({
+    contract: 'zotero.mcp.settings.read.v1' as const,
+    owner: settingsLinkOwner,
+    get disposed() {
+      return disposed;
+    },
+    open() {
+      if (disposed) throw new Error('PROVIDER_UNAVAILABLE');
+      open();
+    },
+    dispose() {
+      disposed = true;
+    },
+  });
 }
