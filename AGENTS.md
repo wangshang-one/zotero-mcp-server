@@ -18,7 +18,7 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 ## Commits and publishing
 
 - Commit a coherent change on your own judgment once it has passed its checks and, for a work package, its independent review. Never commit unverified or unrelated work. This replaces the former rule that commits wait for the user's request.
-- Pushing, tags and repository visibility changes always need the user's explicit request.
+- Pushing main is also the AI's call (user decision 2026-11-21): push only commits that passed their checks and review, never force-push or rewrite pushed history, and confirm the repository stays private. Tags, branches, remotes and repository visibility changes still need the user's explicit request.
 - End commit messages with a `Co-Authored-By:` line naming the model.
 
 ## Division of labour
