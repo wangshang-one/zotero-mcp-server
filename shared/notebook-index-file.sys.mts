@@ -2,7 +2,7 @@ import { notebookStatuses, type NotebookStatus } from './notebook-codec.sys.mjs'
 
 const INDEX_FORMAT = 2;
 // Bump when the codec or indexing rules change which notes or statuses are recorded.
-const INDEX_RULES = 3;
+const INDEX_RULES = 4;
 export const NOTEBOOK_INDEX_LIMIT = 4 * 1024 * 1024;
 
 export type NotebookIndexIO = {

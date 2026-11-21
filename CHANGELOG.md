@@ -23,3 +23,4 @@
 - 2026-11-21: Decision 23 gives each AI Notebook one review status, resets it after AI content changes, migrates legacy statuses on write and rebuilds the review index.
 - 2026-11-21: Decision 24 adds unit-aware AI Notebook number cells, base-unit read values and a paste-ready dictionary generator.
 - 2026-11-21: Decision 25 defaults AI Notebook writing to English while accepting any language in free text, and limits extraction to user-selected collection trees or papers, deduplicated and with no timed marker rechecks.
+- 2026-11-21: Decision 26 scopes extraction, review and protection to Key Parameters, migrates earlier status layouts, rebuilds the index with parsing-rules version 4, and adds separate user-requested My notes edits with native confirmation and undo.

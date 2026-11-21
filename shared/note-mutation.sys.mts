@@ -20,7 +20,12 @@ import {
   writeCapability,
   type Capability,
 } from './capability-catalog.sys.mjs';
-import { NOTEBOOK_WRITE, type NotebookBaseline, type NotebookPreview } from './notebook-codec.sys.mjs';
+import {
+  NOTEBOOK_MY_NOTES,
+  NOTEBOOK_WRITE,
+  type NotebookBaseline,
+  type NotebookPreview,
+} from './notebook-codec.sys.mjs';
 import type { NotebookDictionaryGuard } from './notebook-native.sys.mjs';
 import {
   libraryItem,
@@ -170,6 +175,11 @@ export function describeChange(
   }
   if ('notebook' in details) {
     const { parent, created, action, preview } = details.notebook;
+    if (capability === NOTEBOOK_MY_NOTES)
+      return {
+        key: reverses ? 'zmp-change-notebook-my-notes-restore' : 'zmp-change-notebook-my-notes',
+        fields: [field('zmp-change-item', labels?.itemTitle || itemKey(parent))],
+      };
     const tables = notebookPreview ?? preview;
     const afterRows = new Set(tables?.after?.slice(1).map(([label]) => label));
     const removedRows =
@@ -1099,7 +1109,8 @@ export class LibraryOperations {
           notebookIdentity: identity,
           notebookBaseline: note && identity ? this.notebookBaseline(note.item, identity) : undefined,
         };
-      }
+      } else if (rawCommand.capability === NOTEBOOK_MY_NOTES && !rawCommand.source)
+        command = { ...rawCommand, notebookLibraries: binding!.scope.libraries };
       const prepared = await this.ports.adapter
         .prepare(command, check, lookups?.get(i))
         .catch(async (error: unknown) => {
@@ -1237,7 +1248,14 @@ export class LibraryOperations {
     };
     this.makeRoom(next, work);
     const runnable = admitted.map(({ row }) => row);
-    if (client === NATIVE_NOTEBOOK_CLIENT && runnable.some((row) => !row.reverses && !this.canUndo(row)))
+    if (
+      runnable.some(
+        (row) =>
+          !row.reverses &&
+          (client === NATIVE_NOTEBOOK_CLIENT || row.capability === NOTEBOOK_MY_NOTES) &&
+          !this.canUndo(row),
+      )
+    )
       throw new BridgeError('BUSY');
     const automatic = runnable.length > 0 && !operatorUndo && this.canRunAutomatically(client, runnable);
     checkDeadline?.();
@@ -1330,7 +1348,7 @@ export class LibraryOperations {
     for (const work of [...incoming].reverse()) {
       if (size <= CLIENT_LOG_BYTES) break;
       const { row } = work;
-      if (row.before === null) continue;
+      if (row.before === null || row.capability === NOTEBOOK_MY_NOTES) continue;
       const released = beforeBytes(row.before) - 4;
       if (released <= 0) continue;
       size -= released;

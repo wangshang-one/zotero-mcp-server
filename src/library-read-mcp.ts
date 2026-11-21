@@ -310,7 +310,7 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'notebook_list',
     {
       description:
-        'Page AI Notebooks by paper, with typed results, notebook review status, markers, and note etags. Collection includes its subcollections. The status filter applies to the whole notebook. Result filters apply together to each returned result.',
+        'Page AI Notebooks by paper, with typed results, Key Parameters review status, markers, and note etags. Collection includes its subcollections. The status filter applies to Key Parameters, including notes with a marker. Result filters apply together to each returned result.',
       inputSchema: z.strictObject({
         ...page,
         status: z.enum(notebookStatuses).optional(),
@@ -329,7 +329,7 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'notebook_validate',
     {
       description:
-        'Check an existing AI Notebook or a structured draft against the library dictionary. Write AI Notebook text in English by default. Free text accepts any language.',
+        'Check an existing AI Notebook or a structured draft against the library dictionary. Edit My notes as a separate notebook.my-notes operation only when the user explicitly asks. Zotero always requires confirmation for that edit. Write AI Notebook text in English by default. Free text accepts any language.',
       inputSchema: z.union([
         z.strictObject({ note: identity }),
         z.strictObject({
@@ -355,7 +355,7 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     'notebook_queue',
     {
       description:
-        'Page papers without an AI Notebook from the user’s selected collection (including all subcollections), explicit item identities, or both. Each paper appears once.',
+        'Page papers without an AI Notebook from the user’s selected collection (including all subcollections), explicit item identities, or both. Each paper appears once. Automatic extraction writes only Key Parameters. Use representative results, typically 1–3 columns per paper, from text and tables only. Treat user-attached supplements as full text. Write in English by default. Free text accepts any language.',
       inputSchema: z
         .strictObject({
           ...page,

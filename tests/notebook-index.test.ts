@@ -307,7 +307,7 @@ test('missing, corrupt, format, rules and library identity changes trigger backg
     await index.close();
     valid = f.state.file!;
     const { format, rules, identity } = JSON.parse(valid);
-    assert.deepEqual({ format, rules, identity }, { format: 2, rules: 3, identity: f.environment });
+    assert.deepEqual({ format, rules, identity }, { format: 2, rules: 4, identity: f.environment });
   }
 });
 
@@ -338,11 +338,34 @@ test('format 1 index stays intact until the rebuild publishes notebook-level rev
   assert.equal(f.state.file, old);
   await index.close();
   const { format, rules, rows } = JSON.parse(f.state.file!);
-  assert.deepEqual([format, rules], [2, 3]);
+  assert.deepEqual([format, rules], [2, 4]);
   assert.deepEqual(
     rows.map((row: IndexRow) => row[7]),
     ['unreviewed', 'reviewed'],
   );
+});
+
+test('rules-3 index stays intact until the Key Parameters review rebuild is saved', async (t) => {
+  const f = indexFixture(t);
+  const parent = f.add(100);
+  const note = f.add(200, 100);
+  f.modify(note.id, notebookHTML(undefined, '<p>Status: reviewed</p>'));
+  const old = JSON.stringify({
+    format: 2,
+    rules: 3,
+    identity: f.environment,
+    watermark: Math.floor(f.state.now / 1000),
+    rows: [[1, note.id, note.key, parent.id, parent.key, 0, 1, 'reviewed']],
+  });
+  f.state.file = old;
+  const index = f.open();
+  await index.start([1]);
+  assert.equal(f.state.searches, 1);
+  assert.deepEqual(index.reviewState(parent), unreviewed);
+  assert.equal(f.state.file, old);
+  await index.close();
+  const { format, rules, rows } = JSON.parse(f.state.file!);
+  assert.deepEqual([format, rules, rows[0][7]], [2, 4, 'unreviewed']);
 });
 
 test('notebook index rebuilds through Search when a metadata query fails', async (t) => {

@@ -38,6 +38,7 @@ import {
   NOTEBOOK_FIELDS,
   PARAMETER_HEADER,
   NOTEBOOK_RESULTS,
+  NOTEBOOK_MY_NOTES,
   NOTEBOOK_WRITE,
   type NotebookPreview,
   type NotebookBaseline,
@@ -606,6 +607,12 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
     }
     case NOTEBOOK_WRITE:
       return validateNotebookDetails(value, libraryID);
+    case NOTEBOOK_MY_NOTES: {
+      const details = validateNotebookDetails(value, libraryID);
+      const { action, created, baseline, preview } = details.notebook;
+      if (action !== 'write' || created || baseline || preview) invalid();
+      return details;
+    }
     case ADD_BY_IDENTIFIER: {
       const { identifier: input, preview, duplicateKey } = exact(value, 'identifier,preview,duplicateKey');
       const identifier = identifierInput(input);

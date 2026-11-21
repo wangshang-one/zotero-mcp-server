@@ -49,6 +49,7 @@ import {
 } from '../shared/item-identifier.sys.mjs';
 import { MAX_CREATORS, METADATA_PREVIEW_LENGTH } from '../shared/item-metadata.sys.mjs';
 import {
+  NOTEBOOK_MY_NOTES,
   NOTEBOOK_WRITE,
   metricGrid,
   parseNotebook,
@@ -884,6 +885,7 @@ test('capabilities declare a tier, object set, input schema and reversible strat
       'metadata.edit',
       ADD_BY_IDENTIFIER,
       NOTEBOOK_WRITE,
+      NOTEBOOK_MY_NOTES,
     ],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
@@ -963,6 +965,86 @@ test('notebook create and replace use opt-in automation and support guarded undo
   assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
 });
 
+test('My notes uses individual tier 2 confirmation, an exact section diff and guarded undo', async (t) => {
+  const f = notebookFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const source = await f.confirm(await f.prepare([f.write()]));
+  const note = f.durable.get(source.items[0]!.target!.key)!.item;
+  const privateHTML = '<p class="mine"><em>Original</em> &amp; private</p><p>Status: ok</p>';
+  const original =
+    '<div data-schema-version="9">' +
+    notebookHTML(undefined, privateHTML, 'reviewed').replace(
+      '<h2>Key Parameters</h2><p>Status: reviewed</p>',
+      '<p>Status: reviewed</p><h2>Key Parameters</h2>',
+    ) +
+    '</div>';
+  f.update(note, original);
+  const change = (text: string, replace?: true) => ({
+    capability: NOTEBOOK_MY_NOTES,
+    parent: f.identity(f.parent),
+    note: { item: f.identity(note), baseEtag: f.append(note).baseEtag },
+    text,
+    ...(replace ? { replace } : {}),
+  });
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+  await assert.rejects(f.engine.setClientAutomatic(f.client, NOTEBOOK_MY_NOTES, true), { code: 'FORBIDDEN' });
+  await assert.rejects(f.prepare([change('Append')]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  for (const combined of [
+    { ...f.write([result('R2')], note), myNotes: 'Also write this' },
+    { ...f.write([result('R2')], note), sections: { myNotes: ['Also write this'] } },
+    { ...change('Append'), results: [result('R2')] },
+    change(''),
+  ])
+    await assert.rejects(f.prepare([combined]), { code: 'INVALID_INPUT' });
+
+  f.definitions.getNote = () => '<p>No dictionary available</p>';
+  f.setProtectionState('invalid protection data');
+  const appended = await f.prepare([change('Added <line>\n第二行')]);
+  const addition = '<p>Added &lt;line&gt;<br>第二行</p>';
+  const afterAppend = original.replace(privateHTML, privateHTML + addition);
+  assert.equal((await f.engine.status(f.client, appended.batchId)).state, 'pending');
+  assert.equal(appended.items[0]?.tier, 2);
+  assert.equal(note.getNote(), original);
+  assert.equal(f.engine.pending()[0]?.items[0]?.beforeHTML, privateHTML);
+  assert.equal(f.engine.pending()[0]?.items[0]?.afterHTML, privateHTML + addition);
+  const written = await f.confirm(appended);
+  assert.equal(written.approval, 'user');
+  assert.equal(written.items[0]?.undoState, 'available');
+  assert.equal(note.getNote(), afterAppend);
+  assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
+
+  const replaced = await f.prepare([change('Replacement', true)]);
+  const preview = f.engine.pending()[0]!.items[0]!;
+  assert.equal(preview.beforeHTML, privateHTML + addition);
+  assert.equal(preview.afterHTML, '<p>Replacement</p>');
+  assert.equal((await f.confirm(replaced)).state, 'committed');
+  const afterReplace = original.replace(privateHTML, '<p>Replacement</p>');
+  assert.equal(note.getNote(), afterReplace);
+
+  const cleared = await f.prepare([change('', true)]);
+  assert.equal(f.engine.pending()[0]?.items[0]?.afterHTML, '');
+  assert.equal((await f.confirm(cleared)).state, 'committed');
+  assert.equal(note.getNote(), original.replace(privateHTML, ''));
+  const undo = await f.undo({ batchId: cleared.batchId });
+  assert.equal(undo.items[0]?.tier, 2);
+  assert.equal(f.engine.pending()[0]?.items[0]?.beforeHTML, '');
+  assert.equal(f.engine.pending()[0]?.items[0]?.afterHTML, '<p>Replacement</p>');
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), afterReplace);
+
+  const stale = await f.prepare([change('Stale append')]);
+  const outside = afterReplace.replace('Replacement', 'Edited in Zotero');
+  f.update(note, outside);
+  assert.equal((await f.confirm(stale)).state, 'conflict');
+  assert.equal(note.getNote(), outside);
+  assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
+  assert.equal(f.protectionReads(), 0);
+  assert.equal(f.protectionWrites(), 0);
+  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+});
+
 test('notebook appends preserve externally edited cells and bullets and only changes to them need tier 2', async (t) => {
   const f = notebookFixture(false);
   t.after(() => f.engine.close());
@@ -1017,6 +1099,12 @@ test('notebook appends preserve externally edited cells and bullets and only cha
   assert.equal(bullet.items[0]?.tier, 2);
   await f.engine.confirm(bullet.batchId, f.client, []);
   f.update(note, note.getNote().replace('Status: unreviewed', 'Status: ✓'));
+  const reviewedBullet = await f.prepare([
+    { ...f.write([], note), sections: { innovations: ['Replacement'] } },
+  ]);
+  assert.equal(reviewedBullet.items[0]?.tier, 2);
+  assert.equal(reviewedBullet.state, 'pending');
+  await f.engine.confirm(reviewedBullet.batchId, f.client, []);
   await assert.rejects(f.prepare([replace(5)]), { code: 'FORBIDDEN' });
   const alias = await f.prepare([
     {
@@ -1208,7 +1296,7 @@ test('notebook writes preserve exact reviewed cell HTML and reject changes made 
   assert.equal(note.getNote(), saved);
 });
 
-test('reviewed results and bullets survive an AI reset, operation-log eviction and restart', async (t) => {
+test('review protects only results through an AI reset, operation-log eviction and restart', async (t) => {
   for (const method of ['Zotero editor', 'Mark all reviewed']) {
     await t.test(method, async (t) => {
       const f = notebookFixture();
@@ -1226,6 +1314,20 @@ test('reviewed results and bullets survive an AI reset, operation-log eviction a
           'committed',
         );
       await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+      const writeBullets = (bullets: string[], append = false) => ({
+        ...f.write([], note),
+        ...(append ? { append: true } : {}),
+        sections: { innovations: bullets },
+      });
+      const beforeBullets = f.protectionReads();
+      const bulletAppend = await f.prepare([writeBullets(['Extra bullet'], true)]);
+      assert.equal((await f.engine.status(f.client, bulletAppend.batchId)).approval, 'automatic');
+      assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
+      const bulletReplacement = await f.prepare([writeBullets(['Updated reviewed bullet'])]);
+      assert.equal((await f.engine.status(f.client, bulletReplacement.batchId)).approval, 'automatic');
+      assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
+      assert.equal(f.protectionReads(), beforeBullets + 2); // Post-commit pruning only.
+      await assert.rejects(f.prepare([f.write([result('R1', 100)], note)]), { code: 'FORBIDDEN' });
       const appended = await f.prepare([
         {
           ...f.write([result('R2')], note),
@@ -1235,17 +1337,21 @@ test('reviewed results and bullets survive an AI reset, operation-log eviction a
       ]);
       assert.equal((await f.engine.status(f.client, appended.batchId)).state, 'committed');
       assert.equal(parseNotebook(note.getNote()).note?.status, 'unreviewed');
-      const edits = () => [
-        f.write([result('R1', 100), result('R2')], note),
-        { ...f.write([result('R2')], note), sections: { innovations: ['Changed'] } },
-      ];
-      for (const edit of edits()) await assert.rejects(f.prepare([edit]), { code: 'FORBIDDEN' });
+      const key = notebookProtectionKey(binding.identities[0]!, note.key, hash);
+      const lockedResult = hash(JSON.stringify(['result', 'R1']));
+      assert.deepEqual(f.protectionState(), { format: 1, notes: [[key, [lockedResult]]] });
+      const legacyBullet = hash(JSON.stringify(['bullet', 0, '<p>Updated reviewed bullet</p>']));
+      f.setProtectionState({ format: 1, notes: [[key, [lockedResult, legacyBullet]]] });
+
+      const replaceReviewedResult = () => f.write([result('R1', 100), result('R2')], note);
+      await assert.rejects(f.prepare([replaceReviewedResult()]), { code: 'FORBIDDEN' });
       const changeNewContent = {
         ...f.write([result('R2', 100)], note),
-        sections: { innovations: ['Reviewed bullet', 'Updated new bullet'] },
+        sections: { innovations: ['Changed former reviewed bullet', 'Updated new bullet'] },
       };
       const updated = await f.prepare([changeNewContent]);
       assert.equal((await f.engine.status(f.client, updated.batchId)).state, 'committed');
+      assert.deepEqual(f.protectionState(), { format: 1, notes: [[key, [lockedResult]]] });
 
       await f.advance(RETENTION_MS + 1);
       await f.engine.close();
@@ -1253,8 +1359,9 @@ test('reviewed results and bullets survive an AI reset, operation-log eviction a
       t.after(() => restarted.close());
       await restarted.initialize();
       assert.ok(!f.log().batches.some(({ id }) => id === appended.batchId));
-      for (const edit of edits())
-        await assert.rejects(restarted.prepare(f.client, [edit], signal()), { code: 'FORBIDDEN' });
+      await assert.rejects(restarted.prepare(f.client, [replaceReviewedResult()], signal()), {
+        code: 'FORBIDDEN',
+      });
     });
   }
 });
@@ -1270,13 +1377,18 @@ test('unreadable review protection only blocks writes that need it', async (t) =
   assert.equal(f.protectionReads(), 0);
   const note = f.durable.get(created.items[0]!.target!.key)!.item;
   const append = (id: string) => ({ ...f.write([result(id)], note), append: true });
-  const appended = await f.prepare([append('R2')]);
+  const appended = await f.prepare([{ ...append('R2'), sections: { innovations: ['Original bullet'] } }]);
   assert.equal(f.protectionReads(), 0);
   assert.equal((await f.confirm(appended)).state, 'committed');
   assert.deepEqual(parseNotebook(note.getNote()).note?.table?.ids, ['R1', 'R2']);
   await assert.rejects(f.prepare([f.write([result('R1', 99)], note)]), { code: 'STATE_STORE_UNAVAILABLE' });
 
   f.update(note, note.getNote().replace('Status: unreviewed', 'Status: reviewed'));
+  const reads = f.protectionReads();
+  const bullets = await f.prepare([{ ...f.write([], note), sections: { innovations: ['Replacement'] } }]);
+  assert.equal(f.protectionReads(), reads);
+  assert.equal((await f.confirm(bullets)).state, 'committed');
+  assert.equal(parseNotebook(note.getNote()).note?.status, 'reviewed');
   await assert.rejects(f.prepare([append('R3')]), { code: 'STATE_STORE_UNAVAILABLE' });
   assert.equal(f.protectionWrites(), 0);
   assert.equal(f.protectionState(), corrupt);

@@ -343,14 +343,14 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
     });
     const snapshot = {
       name: 'Test client',
-      items: [1, 2, 2, 2].map((tier, index) => ({
+      items: [1, 2, 2, 2, 2].map((tier, index) => ({
         id: String(index),
         tier,
-        capability: ['note.append', 'fixture.edit', 'item.merge', 'item.tag.add'][index],
+        capability: ['note.append', 'fixture.edit', 'item.merge', 'item.tag.add', 'notebook.my-notes'][index],
         target: { libraryID: 1, key: 'NOTE234' + index },
         parentTitle: unsafeTitle,
-        beforeHTML: tier === 1 ? htmlPreview : null,
-        afterHTML: null,
+        beforeHTML: tier === 1 ? htmlPreview : index === 4 ? '<p>My &amp; old text</p>' : null,
+        afterHTML: index === 4 ? '' : null,
         text: index >= 2 ? null : text,
         reverses: null,
         undoable: index !== 2,
@@ -372,6 +372,20 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
             }
           : {}),
         ...(index === 3 ? { details: { tag: unsafeTag }, labels: { itemTitle: unsafeTitle } } : {}),
+        ...(index === 4
+          ? {
+              details: {
+                notebook: {
+                  parent: { libraryID: 1, key: 'PAPER234' },
+                  action: 'write',
+                  created: false,
+                  baseline: null,
+                  preview: null,
+                },
+              },
+              labels: { itemTitle: unsafeTitle },
+            }
+          : {}),
       })),
     };
     runInContext(
@@ -427,11 +441,11 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
     const boxes = sections.map((section) => section.children[0]!.children[0]!.children[0]!);
     assert.deepEqual(
       boxes.map((box) => box.checked),
-      [true, false, false, false],
+      [true, false, false, false, false],
     );
     assert.deepEqual(
       sections.map((section) => section.dataset.itemId),
-      ['0', '1', '2', '3'],
+      ['0', '1', '2', '3', '4'],
     );
     assert.equal(sections[0]!.children[4]!.textContent, expectedPreview);
     assert.equal(sections[0]!.children[6]!.textContent, text);
@@ -465,6 +479,15 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
     assert.equal(change.children[4]!.children[2]!.textContent, unsafeTag);
     assert.equal(localizations.get(change.children[2]!.children[2]), undefined);
     assert.equal(localizations.get(change.children[4]!.children[2]), undefined);
+    const myNotes = sections[4]!.children;
+    assert.equal(
+      localizations.get(myNotes[0]!.children[0]!.children[1]!.children[0])?.key,
+      'zmp-change-notebook-my-notes',
+    );
+    assert.equal(localizations.get(myNotes[2])?.key, 'zmp-change-notebook-my-notes-before');
+    assert.equal(myNotes[3]!.textContent, 'My & old text');
+    assert.equal(localizations.get(myNotes[4])?.key, 'zmp-change-notebook-my-notes-after');
+    assert.equal(localizations.get(myNotes[5])?.key, 'zmp-change-notebook-my-notes-empty');
     assert.equal(focused, cancel);
     assert.equal(dialog.defaultButton, 'cancel');
     boxes[0]!.checked = false;

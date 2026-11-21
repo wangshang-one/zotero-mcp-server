@@ -3,6 +3,7 @@ import type { LibraryIdentity } from './library-read-contract.sys.mjs';
 import { NOTEBOOK_BULLETS, NOTEBOOK_RESULTS } from './notebook-codec.sys.mjs';
 
 export const NOTEBOOK_PROTECTION_BYTES = 4 * 1024 * 1024;
+// Keep the format-1 budget for existing files that still contain bullet fingerprints.
 const MAX_PARTS = NOTEBOOK_RESULTS + 3 * NOTEBOOK_BULLETS;
 const digest = /^[a-f0-9]{64}$/;
 

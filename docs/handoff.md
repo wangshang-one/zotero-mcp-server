@@ -8,9 +8,10 @@
 
 ## Next steps
 
-1. **Native acceptance (2026-11-21, test profile).** Editing every status to `reviewed` turns the column from yellow to green. Refresh cleared the dots because the rebuild used `performance.now()` in a Zotero system module. The rebuild now uses `Date.now()` and a failed refresh preserves the index. This fix also adds clearer failure alerts and removes the duplicate Fluent IDs. It is committed after Codex checks (export + verify ok, `zotero-mcp-server_11212047.xpi`), an independent Claude review with no high or medium findings, and Claude's `npm test` outside the sandbox (318/318). The startup scan used the same rebuild, which is why the dots stayed blank after a restart. Next, the user installs `zotero-mcp-server_11212136.xpi` (step 2, which replaced the earlier xpi) in the test profile and rechecks **Refresh review state**, then check **Mark all reviewed**, restart, upgrade, and `clientDateModified` for notes synced while the add-on was disabled. Daily-library checks require the user's permission and presence.
-2. **Single review status (decision 23).** Committed on 2026-11-21. It adds one overall `Status:` line, legacy migration on write, an automatic reset after AI content changes, and a format-2 index rebuild. Reviewed parts stay protected after a reset through the profile-local `notebook-protection.json`, which has a confirmation-gated **Reset review protection** in settings. Three Claude review rounds left no high or medium findings. Outside the sandbox Claude ran `format:check`, `typecheck` and `npm test` (332/332), plus `export:local` (`zotero-mcp-server_11212136.xpi`, which contains `notebook-protection.sys.mjs`). The full check found the new module missing from `nativeEntries` in `scripts/package-local.mjs`, and Claude fixed that. Next is native acceptance with this xpi, which also carries the step 1 fix. Check the single status line and column, the reset after an AI write, protected parts being refused, Mark all reviewed on several items with undo, legacy notes, the index upgrade after a restart, and Reset review protection.
+1. **Native acceptance (2026-11-21, test profile).** The refresh fix uses `Date.now()` in the rebuild and preserves the index if refresh fails. Use an XPI with the decision 26 changes for acceptance. Recheck **Refresh review state**, restart, upgrade and `clientDateModified` for notes synced while the add-on was disabled. Daily-library checks require the user's permission and presence.
+2. **Key Parameters review and My notes (decision 26).** Claude review, the full suite and native acceptance are pending. In the test profile, check the status line under **Key Parameters**, column updates, status reset after Key Parameters changes, retained status after text writes, refusal to replace reviewed results, and confirmation for replacements of user-edited bullets. Check **Mark all reviewed** with undo, legacy migration, the rules-4 rebuild on restart and **Reset review protection**. Check per-item confirmation with automation enabled, before and after previews, and undo for separately requested My notes edits.
 3. **Z5b extraction (decision 25).** Scope is on demand from user-selected collection trees or individual papers, counting each paper once. Markers have no timed recheck. Laser Craft's L2 job still needs to implement extraction.
+   - Laser Craft's L2 design must follow decision 26.
 4. **AI Notebook dictionary (decision 24).** Unit-aware number cells and the paste-ready dictionary note are implemented, pending Claude's review. Run `npm.cmd run dictionary:html` to generate `.artifacts/ai-notebook-dictionary.html` from [notebook-dictionary.md](notebook-dictionary.md) for the test profile.
 
 Use Node 24.19 per process as described in AGENTS.md.
@@ -43,14 +44,12 @@ Use Node 24.19 per process as described in AGENTS.md.
 
 ### Decision 23 follow-ups (low)
 
-- An identifier paragraph containing `<br>` makes the parser check its second line only. A separate status paragraph can be ignored and duplicated on write. An unrecognised line such as `Status: done` is also retained on write.
 - Migration drops the old per-result `corrected` and `rejected` markers. The contract records this loss and their unreviewed interpretation.
 - Multi-item **Mark all reviewed** reports aggregate outcomes after a partial failure. The menu stays enabled when all selected notebooks are reviewed.
 - A missing protection file (new profile or machine, deleted profile data) reads as empty, so earlier reviewed parts of notes now marked unreviewed lose protection. This cannot be detected; documented limitation. Protection is profile-local and does not sync.
 - When the protection file reaches 4 MiB, every reset of a reviewed note is refused with `RESULT_TOO_LARGE`. Only permanently deleting notes shrinks the file. Mention the limit in the **Reset review protection** text, or evict the oldest entries.
 - On a readable store, **Reset review protection** discards all protection and overwrites the earlier `.bak`. It is confirmation-gated and intended. Keep the confirmation text explicit about it.
 - A failed prune is swallowed without a log. The stale entry is harmless because reads filter by present parts. Log it.
-- Identical duplicate bullets share one fingerprint, so deleting one copy keeps the other protected. This errs on the safe side.
 - Codex fix rounds ran focused tests only, and the packaging test caught the missing `nativeEntries` entry only in Claude's full run. Briefs that add a `shared/` module loaded from `plugin/` should name `tests/workspace-boundaries.test.ts`.
 
 ### Decision 24 follow-ups (low)
@@ -58,6 +57,14 @@ Use Node 24.19 per process as described in AGENTS.md.
 - `src/notebook-schema.ts` (around lines 28–31) accepts `numberCells: {}`, which the codec rejects. Add a non-empty refinement.
 - In the reviewed branch of `readMetricResults` (around lines 705–712 of `shared/notebook-codec.sys.mts`), drop invalid number cells from `fields` as the pending branch does. The reviewed branch currently leaves the raw string.
 - Writes preserve the raw text of number cells, so new rows for `1e-3` and `1.50` differ byte for byte from earlier writes. This is intended. Add a note to the CHANGELOG.
+
+### Decision 26 follow-ups (low, Claude review 2026-11-21)
+
+- When a note has both the decision-23 top status line and a Key Parameters status line, the top line is ignored, never removed, and not updated by Mark all reviewed, so a stale status can sit by the title (codec ~1247-1254). Strip it on the next write.
+- An unrecognised `Status: ...` as the first Key Parameters block counts as present. Legacy per-part statuses then do not migrate, and the next AI write inserts a second status line. Nothing is deleted. Base `hasStatusLine` on a recognised status.
+- The My notes confirmation shows only text. An image-only or table-only My notes shows "No visible text" although a replace or clear deletes it. Add a hint about non-text content (`plugin/ui/note-confirmation.js` ~113-135).
+- My notes rows are exempt from the `before` discard in the log budget, so many large edits give BUSY (fail closed) rather than evicting old history (`note-mutation.sys.mts` ~1351). Add a test.
+- The undo preview throws INVALID_INPUT if the stored body no longer parses. This is practically unreachable after an etag match and fails closed.
 
 ### Decision 25 follow-ups (low)
 

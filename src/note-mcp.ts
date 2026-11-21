@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { publicErrorCode } from '../shared/bridge-protocol.sys.mjs';
+import { NOTEBOOK_MY_NOTES } from '../shared/notebook-codec.sys.mjs';
 import {
   notebookBulletsSchema,
   notebookClientResultsSchema,
@@ -78,6 +79,12 @@ const identifier = z
       return false;
     }
   }, 'Expected a valid DOI, ISBN, PMID or arXiv identifier.');
+const noteText = z
+  .string()
+  .min(1)
+  .max(NOTE_TEXT_BYTES)
+  .refine((text) => text.trim().length > 0 && !text.includes('\0') && utf8Bytes(text) <= NOTE_TEXT_BYTES);
+const notebookNote = z.strictObject({ item, baseEtag: z.string().regex(hashPattern) });
 const inputFields = {
   item,
   mergeItems: z.array(item).min(1).max(MAX_MERGE_OTHERS),
@@ -86,11 +93,7 @@ const inputFields = {
   library: z.number().int().positive().safe(),
   name,
   etag: z.string().regex(hashPattern),
-  noteText: z
-    .string()
-    .min(1)
-    .max(NOTE_TEXT_BYTES)
-    .refine((text) => text.trim().length > 0 && !text.includes('\0') && utf8Bytes(text) <= NOTE_TEXT_BYTES),
+  noteText,
   metadataFields: z.preprocess(
     // Zod's record parser silently drops this property before checking its keys.
     (value) => (Object.hasOwn(value ?? {}, '__proto__') ? undefined : value),
@@ -108,7 +111,10 @@ const inputFields = {
   notebookSections: notebookBulletsSchema,
   optionalNotebookMarker: notebookMarkerSchema.optional(),
   optionalNotebookAppend: z.literal(true).optional(),
-  optionalNotebookNote: z.strictObject({ item, baseEtag: z.string().regex(hashPattern) }).optional(),
+  notebookNote,
+  myNotesText: z.union([noteText, z.literal('')]),
+  optionalMyNotesReplace: z.literal(true).optional(),
+  optionalNotebookNote: notebookNote.optional(),
 };
 const writeCapabilities = (capabilityCatalog as readonly Capability[]).filter(isWriteCapability);
 const changeSchemas = writeCapabilities.map((capability) =>
@@ -128,6 +134,13 @@ const changeInput = z
       value.capability !== 'metadata.edit' ||
       ('creators' in value && !!value.creators) ||
       ('fields' in value && Object.keys(value.fields as object).length > 0),
+  )
+  .refine(
+    (value) =>
+      value.capability !== NOTEBOOK_MY_NOTES ||
+      ('text' in value && value.text !== '') ||
+      ('replace' in value && value.replace === true),
+    'Empty My notes text requires replace: true.',
   )
   .refine((value) => {
     if (value.capability !== 'item.merge') return true;
@@ -259,7 +272,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse DOI or ISBN duplicates. Use notebook_dictionary and notebook_list for notebook.write. Write AI Notebook text in English by default. Free text accepts any language. Get collection identities from library_collections and edit etags from library_details (editable: true for metadata). Metadata edits always open review. Eligible tier 1 writes can run automatically with opt-in and undo. Group writes, edits to user notes, item trash, collection deletion and duplicate merge require Tier 2 allowed and an individual tick in Zotero. Poll library_result for the outcome.',
+        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse DOI or ISBN duplicates. Use notebook_dictionary and notebook_list for notebook.write. Automatic extraction writes only Key Parameters. Use representative results, typically 1–3 columns per paper. Take values from text and tables only. Treat user-attached supplements as full text. Write Innovations, Breakthroughs and Limitations only when the user asks, with empty results and no marker to keep Key Parameters. Use the separate notebook.my-notes operation only when the user explicitly asks. It always requires per-item confirmation in Zotero. It appends by default. Set replace: true to replace the section text, or send empty text with replace: true to clear it. Write AI Notebook text in English by default. Free text accepts any language. Get collection identities from library_collections and edit etags from library_details (editable: true for metadata). Metadata edits always open review. Eligible tier 1 writes can run automatically with opt-in and undo. Group writes, edits to user notes, item trash, collection deletion and duplicate merge require Tier 2 allowed and an individual tick in Zotero. Poll library_result for the outcome.',
       inputSchema: z.strictObject({
         items: z
           .array(changeInput)

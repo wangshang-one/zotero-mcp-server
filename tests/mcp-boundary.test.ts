@@ -143,6 +143,12 @@ test('operation tools validate the discriminated batch and send only their fixed
     results: [result()],
     note: { item: { ...target, key: 'NOTE0001' }, baseEtag: 'c'.repeat(64) },
   };
+  const myNotes = {
+    capability: 'notebook.my-notes',
+    parent: target,
+    note: notebook.note,
+    text: 'Personal note',
+  };
   const changes = [
     item,
     { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
@@ -166,6 +172,8 @@ test('operation tools validate the discriminated batch and send only their fixed
     identifier,
     { ...identifier, identifier: { type: 'isbn', value: '0-306-40615-2' } },
     notebook,
+    myNotes,
+    { ...myNotes, text: '', replace: true },
     trash,
     deleteCollection,
     merge,
@@ -205,6 +213,8 @@ test('operation tools validate the discriminated batch and send only their fixed
       details: { identifier: { type: 'isbn', value: '9780306406157' }, duplicateKey: target.key },
     },
     { capability: notebook.capability, target },
+    { capability: myNotes.capability, target: notebook.note.item, tier: 2 },
+    { capability: myNotes.capability, target: notebook.note.item, tier: 2 },
     { capability: trash.capability, target, tier: 2, details: { trash: true } },
     {
       capability: deleteCollection.capability,
@@ -274,6 +284,11 @@ test('operation tools validate the discriminated batch and send only their fixed
       ['library_prepare', { items: [{ ...merge, chosenFields: { title: 'untrusted' } }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
       ['library_prepare', { items: [{ ...notebook, html: '<table></table>' }] }],
+      ['library_prepare', { items: [{ ...notebook, myNotes: 'Personal note' }] }],
+      ['library_prepare', { items: [{ ...notebook, sections: { myNotes: ['Personal note'] } }] }],
+      ['library_prepare', { items: [{ ...myNotes, results: notebook.results }] }],
+      ['library_prepare', { items: [{ ...myNotes, text: '' }] }],
+      ['library_prepare', { items: [{ ...myNotes, note: undefined }] }],
       ['library_prepare', { items: [{ ...notebook, tags: ['notebook/reviewed'] }] }],
       ['library_prepare', { items: [{ ...notebook, note: { ...notebook.note, baseEtag: 'bad' } }] }],
       ['library_prepare', { items: [{ ...notebook, results: [{ ...result(), html: 'private' }] }] }],

@@ -2,6 +2,7 @@ import { BridgeError } from './gateway-error.sys.mjs';
 import { hasDisallowedControls } from './item-metadata.sys.mjs';
 
 export const NOTEBOOK_WRITE = 'notebook.write';
+export const NOTEBOOK_MY_NOTES = 'notebook.my-notes';
 export const NOTEBOOK_MARKER = 'AI Notebook · v1';
 export const PARAMETER_HEADER = 'Field';
 export const DICTIONARY_MARKER = 'AI Notebook dictionary · v1';
@@ -826,7 +827,6 @@ function proposedMetricGrid(
   reviewed = new Map<string, number>(),
 ): { grid?: string[][]; issues: MetricIssue[] } {
   if (proposed.some(({ id }) => reviewed.has(id))) throw new BridgeError('FORBIDDEN');
-  if (append && prior && !proposed.length) return { grid: metricGrid(prior), issues: [] };
   const { issues } = validateResults(proposed, definitions);
   if (issues.length) return { issues };
   const offered = new Map(proposed.map((result) => [result.id, result.fields]));
@@ -962,13 +962,12 @@ type SectionPart = {
   bullets: { item: Block; owned: Block[]; hasExtra: boolean }[];
   hasUserContent: boolean;
 };
-type ReviewLine = { text: string; status?: NotebookStatus; ranges: Range[] };
+type ReviewLine = { text: string; status?: NotebookStatus; end: number; ranges: Range[]; remove: Range[] };
 type NotebookNote = {
   table?: MetricTable;
   status: NotebookStatus;
   reviewLine?: ReviewLine;
-  reviewInsert: number;
-  reviewInline: boolean;
+  topReviewLine?: ReviewLine;
   marker: NotebookMarker | null;
   parameters: string;
   parameterContent?: Range;
@@ -1057,13 +1056,14 @@ function statusText(text: string) {
 function readReviewLine(html: string, block: Block, line: number): ReviewLine | undefined {
   if (!blockText(html, block)) return;
   const ranges: Range[] = [];
+  const breaks: Range[] = [];
   let text = '';
-  let current = 0;
-  for (const { 0: raw, 2: name, index } of htmlTokens(slice(html, contents(block)))) {
-    if (name?.toLowerCase() === 'br') current++;
-    else if (!name && current === line) {
+  for (const { 0: raw, 1: slash, 2: name, index } of htmlTokens(slice(html, contents(block)))) {
+    const range = { start: block.openEnd + index, end: block.openEnd + index + raw.length };
+    if (!slash && name?.toLowerCase() === 'br') breaks.push(range);
+    else if (!name && !raw.startsWith('<!--') && breaks.length === line) {
       text += decode(raw);
-      ranges.push({ start: block.openEnd + index, end: block.openEnd + index + raw.length });
+      ranges.push(range);
     }
   }
   const value = statusText(text);
@@ -1072,8 +1072,22 @@ function readReviewLine(html: string, block: Block, line: number): ReviewLine | 
   return {
     text,
     status: status === 'reviewed' || status === 'unreviewed' ? status : undefined,
-    ranges: line === 0 && current === 0 ? [contents(block)] : ranges,
+    end: block.end,
+    ranges: breaks.length ? ranges : [contents(block)],
+    remove: breaks.length ? [...ranges, breaks[Math.max(0, line - 1)]!] : [block],
   };
+}
+
+function followingReviewLine(html: string, start: number, next?: Block) {
+  if (
+    next &&
+    lineBlock.test(next.tag) &&
+    !html
+      .slice(start, next.start)
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .trim()
+  )
+    return readReviewLine(html, next, 0);
 }
 
 function firstLine(html: string) {
@@ -1226,22 +1240,20 @@ export function parseNotebook(html: string): { note?: NotebookNote; issues: Metr
     return { issues: [{ code: 'invalid-sections' }] };
   const [notebook, ...rest] = ranges;
   const [identifier, second] = children;
-  const lineBreak = Array.from(htmlTokens(slice(html, contents(identifier!)))).find(
-    ([, slash, name]) => !slash && name?.toLowerCase() === 'br',
-  );
-  const statusLine = lineBreak
-    ? readReviewLine(html, identifier!, 1)
-    : second &&
-        second.start < notebook!.start &&
-        lineBlock.test(second.tag) &&
-        !hasContent(html.slice(identifier!.end, second.start).replace(/<!--[\s\S]*?-->/g, ''))
-      ? readReviewLine(html, second, 0)
-      : undefined;
-  const reviewLine = statusLine?.status ? statusLine : undefined;
-  const reviewInsert = lineBreak ? identifier!.openEnd + lineBreak.index : identifier!.end;
   const myNotes = rest.at(-1)!;
   const prefix = html.slice(0, notebook!.start);
   const parameters = html.slice(notebook!.end, rest[0]!.start);
+  const parameterBlocks = blocks(parameters);
+  const statusLine = followingReviewLine(parameters, 0, parameterBlocks[0]);
+  const topStatusLine =
+    !statusLine &&
+    (readReviewLine(html, identifier!, 1) ??
+      (second && second.start < notebook!.start
+        ? followingReviewLine(html, identifier!.end, second)
+        : undefined));
+  const reviewLine = statusLine?.status ? statusLine : undefined;
+  const topReviewLine = topStatusLine && topStatusLine.status ? topStatusLine : undefined;
+  const hasStatusLine = !!(statusLine || topStatusLine);
   const sectionHTML = rest
     .slice(0, -1)
     .map((range, index) => html.slice(range.start, rest[index + 1]!.start));
@@ -1249,11 +1261,11 @@ export function parseNotebook(html: string): { note?: NotebookNote; issues: Metr
   let marker: NotebookMarker | null = null;
   let parameterContent: Range | undefined;
   if (/<table[\s>]/i.test(parameters)) {
-    const parsed = parseMetricTable(parameters, !statusLine);
+    const parsed = parseMetricTable(parameters, !hasStatusLine);
     if (!parsed.table) return { issues: parsed.issues };
     table = parameterContent = parsed.table;
   } else {
-    for (const block of blocks(parameters)) {
+    for (const block of parameterBlocks) {
       if (block.tag !== 'p') continue;
       const text = blockText(parameters, block).trim();
       const match = notebookMarkers.find((value) => value === text);
@@ -1263,8 +1275,9 @@ export function parseNotebook(html: string): { note?: NotebookNote; issues: Metr
       parameterContent = block;
     }
   }
+  // A single-status layout leaves matching paragraphs in the other sections as user text.
   const legacyShape =
-    !statusLine &&
+    !hasStatusLine &&
     (table?.legacyStatus ||
       rest.slice(0, -1).some((heading) => {
         const next = children.find(({ start }) => start >= heading.end);
@@ -1280,16 +1293,16 @@ export function parseNotebook(html: string): { note?: NotebookNote; issues: Metr
     ...(table?.legacyStatus?.values ?? []),
     ...parsedSections.flatMap(({ status }) => (status ? [status] : [])),
   ];
-  const reviewed = reviewLine
-    ? reviewLine.status === 'reviewed'
+  const singleStatus = reviewLine ?? topReviewLine;
+  const reviewed = singleStatus
+    ? singleStatus.status === 'reviewed'
     : legacy.length > 0 && legacy.every((status) => status === 'reviewed');
   return {
     note: {
       table,
       status: reviewed ? 'reviewed' : 'unreviewed',
       reviewLine,
-      reviewInsert,
-      reviewInline: !!lineBreak,
+      topReviewLine,
       marker,
       parameters,
       parameterContent,
@@ -1300,7 +1313,12 @@ export function parseNotebook(html: string): { note?: NotebookNote; issues: Metr
       hasUserContent:
         !!table?.userStatus ||
         hasContent(html.slice(myNotes.end, end)) ||
-        hasContent(parameterContent ? withoutRanges(parameters, [parameterContent]) : parameters) ||
+        hasContent(
+          withoutRanges(parameters, [
+            ...(reviewLine?.remove ?? []),
+            ...(parameterContent ? [parameterContent] : []),
+          ]),
+        ) ||
         parsedSections.some(({ parts }) => parts.hasUserContent),
       prefix,
       parameterHeading: slice(html, notebook!),
@@ -1443,50 +1461,29 @@ function normalizedBullet(note: NotebookNote, index: number, owned: Block[]) {
   return normalizedPart(owned.map((block) => slice(note.sectionHTML[index]!, block)).join(''));
 }
 
-function bulletFingerprint(
-  note: NotebookNote,
-  index: number,
-  owned: Block[],
-  hash: NotebookProtection['hash'],
-) {
-  return hash(JSON.stringify(['bullet', index, normalizedBullet(note, index, owned)]));
-}
-
 export function notebookFingerprints(
   note: NotebookNote,
   hash: NotebookProtection['hash'],
   reviewedOnly = false,
 ) {
   const ids = reviewedOnly ? [...protectedColumns(note).keys()] : (note.table?.ids ?? []);
-  const parts = new Set(ids.map((id) => resultFingerprint(id, hash)));
-  note.sectionParts.forEach(({ reviewed, bullets }, index) => {
-    if (reviewedOnly && note.status !== 'reviewed' && !reviewed) return;
-    for (const { owned } of bullets) {
-      parts.add(bulletFingerprint(note, index, owned, hash));
-    }
-  });
-  return parts;
+  return new Set(ids.map((id) => resultFingerprint(id, hash)));
 }
 
-export function replacesNotebookParts(draft: NotebookDraft, prior: NotebookNote) {
-  if (draft.append) return false;
-  const reviewed = protectedColumns(prior);
-  const replacesResults = prior.table?.ids.some(
-    (id) =>
-      !reviewed.has(id) && (!prior.table!.userStatus || draft.results.some((result) => result.id === id)),
-  );
+function keepsNotebookParameters(draft: NotebookDraft) {
   return (
-    replacesResults ||
-    sectionKeys.some((key, index) => {
-      if (prior.status === 'reviewed' || prior.sectionParts[index]!.reviewed) return false;
-      const proposed = draft.sections[key];
-      return (
-        proposed &&
-        prior.sections[key].bullets.some(
-          (bullet, i) => JSON.stringify(proposed[i]) !== JSON.stringify(bullet),
-        )
-      );
-    })
+    !draft.results.length &&
+    !draft.marker &&
+    (draft.append || sectionKeys.some((key) => Object.hasOwn(draft.sections, key)))
+  );
+}
+
+export function replacesNotebookResults(draft: NotebookDraft, prior: NotebookNote) {
+  const { table } = prior;
+  if (draft.append || !table || keepsNotebookParameters(draft)) return false;
+  const reviewed = protectedColumns(prior);
+  return table.ids.some(
+    (id) => !reviewed.has(id) && (!table.userStatus || draft.results.some((result) => result.id === id)),
   );
 }
 
@@ -1517,19 +1514,22 @@ function outsideParts(next: Map<string, string>, edited: Map<string, string>) {
   return [...next].flatMap(([key, html], i) => (edited.get(key) === html ? [i] : []));
 }
 
-function reviewPrefix(note: NotebookNote, status: NotebookStatus, normalize = false) {
+function withoutTopReviewLine(note: NotebookNote) {
+  return note.topReviewLine ? withoutRanges(note.prefix, note.topReviewLine.remove) : note.prefix;
+}
+
+function reviewParameters(
+  note: NotebookNote | undefined,
+  parameters: string,
+  status: NotebookStatus,
+  normalize = false,
+) {
   const text = 'Status: ' + status;
-  const { reviewLine, reviewInsert, reviewInline, prefix } = note;
-  if (!reviewLine)
-    return spliceRanges(prefix, [
-      {
-        range: { start: reviewInsert, end: reviewInsert },
-        html: reviewInline ? '<br>' + text : paragraph(text),
-      },
-    ]);
-  if ((!normalize && note.status === status) || reviewLine.text === text) return prefix;
+  const reviewLine = note?.reviewLine;
+  if (!reviewLine) return paragraph(text) + parameters;
+  if ((!normalize && note.status === status) || reviewLine.text === text) return parameters;
   return spliceRanges(
-    prefix,
+    parameters,
     reviewLine.ranges.map((range, i) => ({ range, html: i === 0 ? text : '' })),
   );
 }
@@ -1539,7 +1539,6 @@ function renderSection(
   key: (typeof sectionKeys)[number],
   index: number,
   draft: NotebookDraft,
-  protection?: NotebookProtection,
 ) {
   const previous = prior?.sections[key];
   const bullets = draft.sections[key] ?? [];
@@ -1557,17 +1556,10 @@ function renderSection(
     : [];
   if (!Object.hasOwn(draft.sections, key) || (draft.append && !bullets.length))
     return spliceRanges(section, edits);
-  if (!draft.append && (prior!.status === 'reviewed' || raw.reviewed)) {
-    if (JSON.stringify(bullets) !== JSON.stringify(previous.bullets)) throw new BridgeError('FORBIDDEN');
-    return spliceRanges(section, edits);
-  }
-
   if (!draft.append) {
     raw.bullets.forEach(({ item, owned, hasExtra }, i) => {
       const bullet = bullets[i];
       if (JSON.stringify(bullet) === JSON.stringify(previous.bullets[i])) return;
-      if (protection?.parts.has(bulletFingerprint(prior!, index, owned, protection.hash)))
-        throw new BridgeError('FORBIDDEN');
       if (bullet === undefined && !hasExtra) edits.push({ range: item, html: '' });
       else
         owned.forEach((block, j) => {
@@ -1602,9 +1594,9 @@ function rewriteNotebookStatus(note: NotebookNote, status: NotebookStatus) {
     sectionWithoutLegacyStatus(section, note.sectionParts[i]!),
   );
   return (
-    reviewPrefix(note, status, true) +
+    withoutTopReviewLine(note) +
     note.parameterHeading +
-    withoutLegacyStatus(note) +
+    reviewParameters(note, withoutLegacyStatus(note), status, true) +
     sections.join('') +
     note.myNotes +
     note.suffix
@@ -1624,24 +1616,26 @@ export function planNotebook(
     return { issues: [{ code: 'invalid-marker' } as MetricIssue] };
   if (prior?.marker === 'No applicable parameters' && draft.marker === 'No source available')
     throw new BridgeError('FORBIDDEN');
-  const marker = draft.marker ?? (draft.append && !draft.results.length ? prior?.marker : undefined);
-  const textOnly = draft.append && !draft.results.length && !!prior && !prior.table;
+  const keepParameters = prior && keepsNotebookParameters(draft);
+  const marker = draft.marker ?? (keepParameters ? prior.marker : undefined);
   const results = draft.results.map(({ id, fields }) => {
     if (!Object.hasOwn(fields, 'status')) return { id, fields };
     const { status, ...values } = fields;
     if (status !== 'unreviewed') throw new BridgeError('FORBIDDEN');
     return { id, fields: values };
   });
-  const { grid, issues } =
-    marker || textOnly
+  const { grid, issues } = keepParameters
+    ? { grid: prior.table && metricGrid(prior.table), issues: [] }
+    : marker
       ? { grid: undefined, issues: [] }
       : proposedMetricGrid(results, definitions, prior?.table, draft.append, reviewed);
   if (issues.length) return { issues };
   const preserved = grid && preservedCells(grid, prior?.table);
-  const parameterRange = prior?.parameterContent ?? { start: 0, end: 0 };
-  const sameParameters = grid
-    ? prior?.table && matchesMetricGrid(prior.table, grid)
-    : marker && marker === prior?.marker;
+  const parameterInsert = prior?.reviewLine?.end ?? 0;
+  const parameterRange = prior?.parameterContent ?? { start: parameterInsert, end: parameterInsert };
+  const sameParameters =
+    keepParameters ||
+    (grid ? prior?.table && matchesMetricGrid(prior.table, grid) : marker && marker === prior?.marker);
   const migration = prior?.sectionParts.some(({ hasEarlierList }) => hasEarlierList)
     ? parseNotebook(rewriteNotebookStatus(prior, prior.status)).note
     : undefined;
@@ -1654,7 +1648,7 @@ export function planNotebook(
     )
   )
     return { issues: [{ code: 'too-large' } as MetricIssue] };
-  const sections = sectionKeys.map((key, index) => renderSection(prior, key, index, draft, protection));
+  const sections = sectionKeys.map((key, index) => renderSection(prior, key, index, draft));
   const parameters =
     sameParameters && prior
       ? withoutLegacyStatus(prior)
@@ -1668,18 +1662,11 @@ export function planNotebook(
                 : '',
           },
         ]);
-  const status =
-    prior &&
-    parameters === withoutLegacyStatus(prior) &&
-    sections.every(
-      (section, i) => section === sectionWithoutLegacyStatus(prior.sectionHTML[i]!, prior.sectionParts[i]!),
-    )
-      ? prior.status
-      : 'unreviewed';
+  const status = prior && parameters === withoutLegacyStatus(prior) ? prior.status : 'unreviewed';
   const html =
-    (prior ? reviewPrefix(prior, status) : paragraph(NOTEBOOK_MARKER) + paragraph('Status: unreviewed')) +
+    (prior ? withoutTopReviewLine(prior) : paragraph(NOTEBOOK_MARKER)) +
     (prior?.parameterHeading ?? '<h2>Key Parameters</h2>') +
-    parameters +
+    reviewParameters(prior, parameters, status) +
     sections.join('') +
     (prior?.myNotes ?? '<h2>My notes</h2>') +
     (prior?.suffix ?? '');
@@ -1714,13 +1701,19 @@ export function planNotebook(
   const next = notebookParts(expected);
   const needsReview = (!!prior && !baseline) || [...edited].some(([key, html]) => next.get(key) !== html);
   const outside = outsideParts(next, edited);
-  const reviewReset =
-    !!prior &&
-    status === 'unreviewed' &&
-    (prior.status === 'reviewed' ||
-      !!prior.table?.legacyStatus ||
-      prior.sectionParts.some(({ reviewed }) => reviewed));
-  return { html, note: expected, matches, outside, needsReview, reviewReset, issues, results: readResults };
+  // Legacy results can have protection even when their combined status is unreviewed.
+  const retainReviewProtection =
+    !!prior && status === 'unreviewed' && (prior.status === 'reviewed' || !!prior.table?.legacyStatus);
+  return {
+    html,
+    note: expected,
+    matches,
+    outside,
+    needsReview,
+    retainReviewProtection,
+    issues,
+    results: readResults,
+  };
 }
 
 export function planNotebookReview(html: string, baseline?: NotebookBaseline) {
@@ -1740,6 +1733,27 @@ export function planNotebookReview(html: string, baseline?: NotebookBaseline) {
 
 export function markNotebookReviewed(html: string) {
   return planNotebookReview(html).html;
+}
+
+export function notebookMyNotesHTML(html: string) {
+  const { note, issues } = parseNotebook(html);
+  if (!note)
+    throw new BridgeError(
+      issues.some(({ code }) => code === 'too-large') ? 'RESULT_TOO_LARGE' : 'INVALID_INPUT',
+    );
+  const heading = blocks(note.myNotes)[0]!;
+  const start = html.length - note.suffix.length - note.myNotes.length + heading.end;
+  const end = html.length - note.suffix.length;
+  return { start, end, content: html.slice(start, end) };
+}
+
+export function planNotebookMyNotes(before: string, text: string, replace: boolean) {
+  const { start, end, content: beforeHTML } = notebookMyNotesHTML(before);
+  const afterHTML = (replace ? '' : beforeHTML) + (text ? paragraph(text.replace(/\r\n?/g, '\n')) : '');
+  const html = before.slice(0, start) + afterHTML + before.slice(end);
+  // Check the whole note so a draft cannot invalidate the reserved identifier or exceed the note budget.
+  notebookMyNotesHTML(html);
+  return { html, beforeHTML, afterHTML };
 }
 
 export function validateProposedNotebook(draft: NotebookDraft, definitions: MetricDefinition[]) {

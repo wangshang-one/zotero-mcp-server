@@ -38,13 +38,14 @@ window.addEventListener(
       const { operationField, renderOperationChange, renderMetadataChanges, renderNotebookChanges } =
         ChromeUtils.importESModule('resource://zotero-mcp-local/settings-ui.sys.mjs');
       const renderHTML = (html) => documentNotePreview(document, html);
-      const addText = (section, key, text, highlighted = false) => {
+      const addText = (section, key, text, highlighted = false, showEmpty = false) => {
         const heading = create('h3'),
           body = create('div');
         localize(heading, key);
         body.classList.add('zmp-note-text');
         if (highlighted) body.classList.add('zmp-note-highlight');
-        body.textContent = text;
+        if (showEmpty && !text.trim()) localize(body, 'zmp-change-notebook-my-notes-empty');
+        else body.textContent = text;
         section.append(heading, body);
       };
       for (const item of preview.items) {
@@ -109,14 +110,26 @@ window.addEventListener(
           localize(retention, 'zmp-operation-trash-retention', { days: item.trashAutoEmptyDays });
           section.append(retention);
         }
+        const myNotes = item.capability === 'notebook.my-notes';
         if (item.beforeHTML !== null)
-          addText(section, 'zmp-note-existing-label', renderHTML(item.beforeHTML));
+          addText(
+            section,
+            myNotes ? 'zmp-change-notebook-my-notes-before' : 'zmp-note-existing-label',
+            renderHTML(item.beforeHTML),
+            false,
+            myNotes,
+          );
         if (item.afterHTML !== null)
           addText(
             section,
-            item.reverses ? 'zmp-note-restored-label' : 'zmp-note-replacement-label',
+            myNotes
+              ? 'zmp-change-notebook-my-notes-after'
+              : item.reverses
+                ? 'zmp-note-restored-label'
+                : 'zmp-note-replacement-label',
             renderHTML(item.afterHTML),
             true,
+            myNotes,
           );
         const metadata = destructiveFields ?? item.metadata;
         if (metadata) renderMetadataChanges(document, localize, section, metadata);

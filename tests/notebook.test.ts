@@ -60,7 +60,9 @@ test('notebook codec round-trips ordered English sections, escaped evidence and 
   };
   const plan = planNotebook(draft, definitions);
   assert.deepEqual(plan.issues, []);
-  assert.ok(plan.html!.startsWith('<p>AI Notebook · v1</p><p>Status: unreviewed</p><h2>'));
+  assert.ok(
+    plan.html!.startsWith('<p>AI Notebook · v1</p><h2>Key Parameters</h2><p>Status: unreviewed</p><table>'),
+  );
   assert.equal(plan.html!.match(/Status:/g)?.length, 1);
   assert.ok(!plan.note?.table?.rows.some(([field]) => field === 'status'));
   assert.match(plan.html!, /&lt;script&gt;&amp;amp; &quot;<br>second line/);
@@ -217,7 +219,7 @@ test('legacy notebook review uses every recorded status and migrates only the re
     'unreviewed',
   );
   const migrated = original
-    .replace(prefix, prefix + '<p>Status: reviewed</p>')
+    .replace('<h2>Key Parameters</h2>', '<h2>Key Parameters</h2><p>Status: reviewed</p>')
     .replace('<tr><td><p>status</p></td><td><p>✓</p></td></tr>', '')
     .replace(/<p>Status: (?:OK|已审核|√)<\/p>/g, '');
   assert.equal(markNotebookReviewed(original), migrated);
@@ -231,30 +233,38 @@ test('legacy notebook review uses every recorded status and migrates only the re
   );
   assert.equal(
     append.html,
-    migrated
-      .replace(prefix + '<p>Status: reviewed</p>', prefix + '<p>Status: unreviewed</p>')
-      .replace('<h2>Innovations</h2>', '<h2>Innovations</h2><ul><li><p>Status: reviewed</p></li></ul>'),
+    migrated.replace('<h2>Innovations</h2>', '<h2>Innovations</h2><ul><li><p>Status: reviewed</p></li></ul>'),
   );
-  assert.equal(append.note?.status, 'unreviewed');
+  assert.equal(append.note?.status, 'reviewed');
   assert.deepEqual(append.note?.sections.innovations.bullets, ['Status: reviewed']);
 });
 
-test('notebook review handles editor line breaks and legacy baseline positions', () => {
+test('decision 23 review lines migrate without rewriting the surrounding HTML', () => {
   const definitions = parseDictionary(dictionaryHTML).definitions;
-  const wrapped = notebookHTML(undefined, '', 'reviewed').replace(
-    '<p>AI Notebook · v1</p><p>Status: reviewed</p>',
-    '<p><b>AI Notebook · v1<br>Status: </b><i>√<br>Keep this</i></p>',
-  );
-  const note = parseNotebook(wrapped).note!;
-  assert.equal(note.status, 'reviewed');
-  const plan = planNotebook(
-    { results: [], sections: { limitations: ['New evidence'] }, append: true },
-    definitions,
-    note,
-  );
-  assert.equal(plan.note?.status, 'unreviewed');
-  assert.match(plan.html!, /<b>AI Notebook · v1<br>Status: unreviewed<\/b><i><br>Keep this<\/i>/);
+  const identifier = '<p>AI Notebook · v1</p>';
+  const current = notebookHTML(undefined, '<p class="mine">Status: ok</p>', 'reviewed')
+    .replace('<table>', '<table style="width: 90%">')
+    .replace('<h2>Limitations</h2>', '<h2>Limitations</h2><p class="user">Status: ok</p>');
+  for (const [oldPrefix, preservedPrefix] of [
+    [identifier + '<p><strong>Status: √</strong></p><!-- keep -->', identifier + '<!-- keep -->'],
+    [
+      '<p><b>AI Notebook · v1<br>Status: </b><i>√<br>Keep this</i></p>',
+      '<p><b>AI Notebook · v1</b><i><br>Keep this</i></p>',
+    ],
+    ['<p>AI Notebook · v1<br>Keep this</p><p>Status: √</p>', '<p>AI Notebook · v1<br>Keep this</p>'],
+    [identifier + '<p>Status: √<br>Keep this</p>', identifier + '<p>Keep this</p>'],
+  ] as const) {
+    const old = current.replace(identifier, oldPrefix).replace('<p>Status: reviewed</p>', '');
+    const note = parseNotebook(old).note!;
+    assert.equal(note.status, 'reviewed');
+    const plan = planNotebook({ results: [], sections: {}, append: true }, definitions, note);
+    assert.equal(plan.html, current.replace(identifier, preservedPrefix));
+    assert.equal(markNotebookReviewed(old), plan.html);
+  }
+});
 
+test('notebook review migration keeps legacy baseline positions', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
   const old = legacyNotebookHTML();
   const power = legacyGrid().findIndex(([field]) => field === 'power (W)') * 2 + 1;
   const prior = parseNotebook(old).note!;
@@ -303,6 +313,24 @@ test('a missing or mangled notebook status leaves user section paragraphs untouc
     assert.ok(plan.html?.includes(user));
     assert.equal(plan.note?.status, 'unreviewed');
   }
+});
+
+test('status-like user paragraphs never supply the Key Parameters status in a current note', () => {
+  const user = '<p class="mine">Status: ok</p>';
+  const original = notebookHTML(undefined, user)
+    .replace('<h2>Innovations</h2>', '<h2>Innovations</h2>' + user)
+    .replace('<h2>Breakthroughs</h2>', '<h2>Breakthroughs</h2>' + user)
+    .replace('<h2>Limitations</h2>', '<h2>Limitations</h2>' + user);
+  const prior = parseNotebook(original).note!;
+  assert.equal(prior.status, 'unreviewed');
+  const plan = planNotebook(
+    { results: [], sections: { limitations: ['One sample'] } },
+    parseDictionary(dictionaryHTML).definitions,
+    prior,
+  );
+  assert.equal(plan.note?.status, 'unreviewed');
+  assert.equal(plan.html?.match(/<p class="mine">Status: ok<\/p>/g)?.length, 4);
+  assert.equal(markNotebookReviewed(original), original.replace('Status: unreviewed', 'Status: reviewed'));
 });
 
 test('marking review refuses an unparseable rewrite and keeps ownership of migrated lists', () => {
@@ -494,6 +522,12 @@ test('number cells reject wrong quantities, unsupported prefixes and unrepresent
 test('notebook markers suppress extraction until cleared or superseded by qualifying evidence', () => {
   const definitions = parseDictionary(dictionaryHTML).definitions;
   const draft = { results: [result()], sections: {} };
+  const emptyReviewed = parseNotebook(notebookHTML('<p class="user">Keep this</p>', '', 'reviewed')).note!;
+  const filled = planNotebook(draft, definitions, emptyReviewed);
+  assert.deepEqual(filled.issues, []);
+  assert.equal(filled.note?.status, 'unreviewed');
+  assert.match(filled.html!, /<h2>Key Parameters<\/h2><p>Status: unreviewed<\/p><table>/);
+  assert.ok(filled.html?.includes('<p class="user">Keep this</p>'));
   for (const marker of ['No applicable parameters', 'No source available'] as const) {
     const plan = planNotebook({ results: [], sections: {}, marker }, definitions);
     assert.ok(isNotebookNote(plan.html!));

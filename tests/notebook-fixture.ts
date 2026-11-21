@@ -41,9 +41,9 @@ export const emptySections = {
 export const sectionPreview = ['Status: unreviewed', 'Innovations', 'Breakthroughs', 'Limitations'];
 export function notebookHTML(content = renderNotebook(grid()), userNotes = '', status = 'unreviewed') {
   return (
-    '<p>AI Notebook · v1</p><p>Status: ' +
+    '<p>AI Notebook · v1</p><h2>Key Parameters</h2><p>Status: ' +
     status +
-    '</p><h2>Key Parameters</h2>' +
+    '</p>' +
     content +
     '<h2>Innovations</h2><h2>Breakthroughs</h2><h2>Limitations</h2>' +
     '<h2>My notes</h2>' +

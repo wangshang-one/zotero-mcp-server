@@ -16,6 +16,7 @@ import {
 } from './item-metadata.sys.mjs';
 import { ADD_BY_IDENTIFIER, identifierInput, type Identifier } from './item-identifier.sys.mjs';
 import {
+  NOTEBOOK_MY_NOTES,
   NOTEBOOK_WRITE,
   metricResultsInput,
   notebookBulletsInput,
@@ -67,6 +68,9 @@ type InputField =
   | 'notebookSections'
   | 'optionalNotebookAppend'
   | 'optionalNotebookMarker'
+  | 'notebookNote'
+  | 'myNotesText'
+  | 'optionalMyNotesReplace'
   | 'optionalNotebookNote';
 type FieldValue = {
   item: LibraryItem;
@@ -83,6 +87,9 @@ type FieldValue = {
   notebookSections: NotebookBullets;
   optionalNotebookAppend: true | undefined;
   optionalNotebookMarker: NotebookMarker | undefined;
+  notebookNote: { item: LibraryItem; baseEtag: string };
+  myNotesText: string;
+  optionalMyNotesReplace: true | undefined;
   optionalNotebookNote: { item: LibraryItem; baseEtag: string } | undefined;
 };
 type Fields = Readonly<Record<string, InputField>>;
@@ -174,6 +181,22 @@ const notebookWrite = {
     marker: 'optionalNotebookMarker',
     append: 'optionalNotebookAppend',
     note: 'optionalNotebookNote',
+  },
+  objects: ['regular-item', 'child-note'],
+  undo: { action: 'restore-notebook-note', storesBefore: true },
+  targetField: 'parent',
+} as const satisfies Capability;
+
+const notebookMyNotes = {
+  id: NOTEBOOK_MY_NOTES,
+  tier: 2,
+  autoAllowed: false,
+  noteEffect: 'notebook',
+  inputSchema: {
+    parent: 'item',
+    note: 'notebookNote',
+    text: 'myNotesText',
+    replace: 'optionalMyNotesReplace',
   },
   objects: ['regular-item', 'child-note'],
   undo: { action: 'restore-notebook-note', storesBefore: true },
@@ -292,6 +315,7 @@ export const capabilityCatalog = [
   metadataEdit,
   identifierAdd,
   notebookWrite,
+  notebookMyNotes,
   {
     id: 'trash.empty',
     tier: 'reserved',
@@ -373,6 +397,11 @@ export function writeCapability(catalog: readonly Capability[], id: unknown) {
 
 const NEW_NAME_CAPABILITIES = new Set(['item.tag.add', 'collection.create', 'collection.rename']);
 
+function notebookNote(value: unknown) {
+  const raw = exact(value, 'item,baseEtag');
+  return { item: libraryItem(raw.item), baseEtag: etag(raw.baseEtag) };
+}
+
 export function validateWrite(item: unknown, capability: WriteCapability) {
   const fields = Object.entries(capability.inputSchema);
   const required = fields.filter(([, kind]) => !kind.startsWith('optional')).map(([key]) => key);
@@ -413,10 +442,13 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
       if (!notebookMarkers.includes(value as NotebookMarker)) throw new BridgeError('INVALID_INPUT');
       return value as NotebookMarker;
     },
-    optionalNotebookNote(value: unknown) {
-      const raw = exact(value, 'item,baseEtag');
-      return { item: libraryItem(raw.item), baseEtag: etag(raw.baseEtag) };
+    notebookNote,
+    myNotesText: (value: unknown) => (value === '' ? value : noteText(value)),
+    optionalMyNotesReplace(value: unknown) {
+      if (value !== true) throw new BridgeError('INVALID_INPUT');
+      return true as const;
     },
+    optionalNotebookNote: notebookNote,
   };
   const input: Record<string, unknown> & { capability: string } = {
     capability: capability.id,
@@ -431,6 +463,8 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     !Object.keys(input.fields as MetadataFields).length &&
     !input.creators
   )
+    throw new BridgeError('INVALID_INPUT');
+  if (capability.id === NOTEBOOK_MY_NOTES && input.text === '' && !input.replace)
     throw new BridgeError('INVALID_INPUT');
   if (capability.id === 'item.merge') {
     const master = input.master as LibraryItem;
@@ -472,6 +506,12 @@ export function identifierChange(value: unknown) {
 export function notebookChange(value: unknown) {
   return validateWrite(value, notebookWrite) as { capability: typeof NOTEBOOK_WRITE } & Input<
     typeof notebookWrite.inputSchema
+  >;
+}
+
+export function notebookMyNotesChange(value: unknown) {
+  return validateWrite(value, notebookMyNotes) as { capability: typeof NOTEBOOK_MY_NOTES } & Input<
+    typeof notebookMyNotes.inputSchema
   >;
 }
 

@@ -11,7 +11,7 @@ import { NativeLibraryChanges } from './library-change-native.sys.mjs';
 import { NativeIdentifierAdds } from './item-identifier-native.sys.mjs';
 import { ADD_BY_IDENTIFIER, type Identifier, type IdentifierLookup } from './item-identifier.sys.mjs';
 import { NativeItemMetadata } from './item-metadata-native.sys.mjs';
-import { NOTEBOOK_WRITE } from './notebook-codec.sys.mjs';
+import { NOTEBOOK_MY_NOTES, NOTEBOOK_WRITE } from './notebook-codec.sys.mjs';
 import { assertOrdinaryNote } from './notebook-native.sys.mjs';
 import { NativeNotebookWrites } from './notebook-write-native.sys.mjs';
 import type { NotebookProtectionStore } from './notebook-protection.sys.mjs';
@@ -127,7 +127,8 @@ export class NativeNoteAdapter implements OperationAdapter {
     if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
       return this.libraryChanges.prepare(command, check);
     if (command.capability === 'metadata.edit') return this.metadata.prepare(command, check);
-    if (command.capability === NOTEBOOK_WRITE) return this.notebookWrites.prepare(command, check);
+    if (command.capability === NOTEBOOK_WRITE || command.capability === NOTEBOOK_MY_NOTES)
+      return this.notebookWrites.prepare(command, check);
     const { libraryID, key } = command.subject;
     if (key === undefined) throw new BridgeError('INVALID_INPUT');
     const item = await this.lookup({ libraryID, key });
