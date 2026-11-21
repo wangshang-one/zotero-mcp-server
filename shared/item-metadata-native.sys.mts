@@ -81,7 +81,7 @@ function setValues(item: any, { fields, creators }: MetadataValues) {
   if (creators) item.setCreators(creators);
 }
 
-function creatorSummary(creators: Creator[]) {
+export function creatorSummary(creators: Creator[]) {
   const part = (name: string) => (/[,"]/.test(name) ? JSON.stringify(name) : name);
   return creators
     .map((creator) => {

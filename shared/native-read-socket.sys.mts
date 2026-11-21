@@ -1,11 +1,12 @@
 /** Bounded Zotero loopback transport. */
 import { createController } from './gateway-core.sys.mjs';
 import { SOCKET_REQUEST_BYTES, SOCKET_RESPONSE_BYTES } from './bridge-protocol.sys.mjs';
+import { IDENTIFIER_SOCKET_MS } from './item-identifier.sys.mjs';
 export function createNativeReadSocket(ports: {
   component(contract: string, type: string): any;
   thread: unknown;
   asyncInput: unknown;
-  handle(input: unknown, signal: AbortSignal): Promise<object>;
+  handle(input: unknown, signal: AbortSignal, startIdentifierPrepare: () => void): Promise<object>;
   schedule(callback: () => void, ms: number): () => void;
   copy(input: any, output: any, done: (status: number) => void): void;
   onStopped?(): void;
@@ -35,6 +36,13 @@ export function createNativeReadSocket(ports: {
     };
     connections.add(close);
     detach = ports.schedule(() => close(), 11000);
+    let extended = false;
+    const startIdentifierPrepare = () => {
+      if (closed || extended) return;
+      extended = true;
+      detach();
+      detach = ports.schedule(() => close(), IDENTIFIER_SOCKET_MS);
+    };
     try {
       const input = transport.openInputStream(0, 1024, 4).QueryInterface(ports.asyncInput);
       const output = transport.openOutputStream(0, 1024, 4),
@@ -109,7 +117,7 @@ export function createNativeReadSocket(ports: {
               0,
               ports.thread,
             );
-            const result = await ports.handle(request, cancellation.signal);
+            const result = await ports.handle(request, cancellation.signal, startIdentifierPrepare);
             if (closed) return;
             let response = new TextEncoder().encode(JSON.stringify(result));
             if (response.length > SOCKET_RESPONSE_BYTES)

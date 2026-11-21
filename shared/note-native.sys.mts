@@ -2,6 +2,8 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import { libraryChangeIds, noteChange, type LibraryChange } from './capability-catalog.sys.mjs';
 import { NativeLibraryChanges } from './library-change-native.sys.mjs';
+import { NativeIdentifierAdds } from './item-identifier-native.sys.mjs';
+import { ADD_BY_IDENTIFIER, type Identifier, type IdentifierLookup } from './item-identifier.sys.mjs';
 import { NativeItemMetadata } from './item-metadata-native.sys.mjs';
 import { NOTE_HISTORY_LENGTH, previewExcerpt } from './item-metadata.sys.mjs';
 import {
@@ -47,12 +49,15 @@ function mismatch(): never {
 export class NativeNoteAdapter implements OperationAdapter {
   private readonly libraryChanges: NativeLibraryChanges;
   private readonly metadata: NativeItemMetadata;
+  private readonly identifierAdds: NativeIdentifierAdds;
   constructor(
     private readonly zotero: any,
     private readonly hash: Hash,
+    schedule?: ConstructorParameters<typeof NativeIdentifierAdds>[3],
   ) {
     this.libraryChanges = new NativeLibraryChanges(zotero, hash);
     this.metadata = new NativeItemMetadata(zotero, hash);
+    this.identifierAdds = new NativeIdentifierAdds(zotero, hash, this.libraryChanges, schedule);
   }
 
   private lookup(identity: LibraryItem) {
@@ -89,8 +94,13 @@ export class NativeNoteAdapter implements OperationAdapter {
     return html;
   }
 
-  async prepare(command: Command, check: () => void): Promise<PreparedChange> {
+  lookupIdentifier(identifier: Identifier, signal: AbortSignal) {
+    return this.identifierAdds.lookup(identifier, signal);
+  }
+
+  async prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange> {
     check();
+    if (command.capability === ADD_BY_IDENTIFIER) return this.identifierAdds.prepare(command, check, lookup);
     if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
       return this.libraryChanges.prepare(command, check);
     if (command.capability === 'metadata.edit') return this.metadata.prepare(command, check);
@@ -222,9 +232,21 @@ export class NativeNoteAdapter implements OperationAdapter {
       });
       const preflight = async () => {
         const conflicts: string[] = [];
+        const duplicates = new Map<string, string>();
         const items = [];
-        for (const { row } of work) {
+        for (const { command, row, identifierMetadata } of work) {
           try {
+            if (row.details && 'identifier' in row.details) {
+              const state = await this.identifierAdds.preflight(
+                command,
+                { ...row, details: row.details },
+                identifierMetadata,
+                check,
+              );
+              if (state.duplicateKey) duplicates.set(row.id, state.duplicateKey);
+              items.push(state);
+              continue;
+            }
             items.push(
               row.capability === 'metadata.edit'
                 ? await this.metadata.preflight(row, check)
@@ -237,7 +259,7 @@ export class NativeNoteAdapter implements OperationAdapter {
             conflicts.push(row.id);
           }
         }
-        if (conflicts.length) throw new BatchConflict(conflicts);
+        if (conflicts.length || duplicates.size) throw new BatchConflict(conflicts, duplicates);
         return items;
       };
       await preflight();
@@ -260,9 +282,22 @@ export class NativeNoteAdapter implements OperationAdapter {
       }
       const noteRows = new Map<any, number>();
       const after: AppliedChange[] = [];
-      for (const [index, { command, row }] of work.entries()) {
+      for (const [index, { command, row, identifierMetadata }] of work.entries()) {
         check();
         const state = items[index]!;
+        if ('identifierAdd' in state && row.details && 'identifier' in row.details) {
+          after.push(
+            await this.identifierAdds.apply(
+              { ...row, details: row.details },
+              state,
+              identifierMetadata,
+              check,
+              saveStarted,
+              track,
+            ),
+          );
+          continue;
+        }
         if ('metadataSelection' in state) {
           after.push(await this.metadata.apply(command, row, state, check, saveStarted, track));
           continue;
@@ -345,6 +380,10 @@ export class NativeNoteAdapter implements OperationAdapter {
           }),
         );
       }
+      // A late conflict can follow an earlier save in this transaction. Only report a
+      // definite conflict after the native rollback callback confirms it.
+      if (error instanceof BatchConflict && created.size + touched.size && !rolledBack)
+        throw new BridgeError('NATIVE_FAILED');
       throw error;
     }
   }
@@ -357,6 +396,10 @@ export class NativeNoteAdapter implements OperationAdapter {
       const observations = [];
       for (const row of rows) {
         check();
+        if (row.capability === ADD_BY_IDENTIFIER) {
+          observations.push(await this.identifierAdds.reconcile(row, check));
+          continue;
+        }
         if (row.capability === 'metadata.edit') {
           observations.push(await this.metadata.reconcile(row, check));
           continue;

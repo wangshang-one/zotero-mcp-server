@@ -42,13 +42,14 @@ export class PairingSocketClient implements PairingTransport {
     fields: object,
     schema: z.ZodType<T>,
     signal?: AbortSignal,
+    timeoutMs = 11000,
   ): Promise<T> {
     const request = { operation, ...fields };
     const response = await socketFrameRequest(
       this.port,
       operation !== 'bridge.hello' ? { operation: 'bridge.call', ...this.binding, request } : request,
       signal ?? this.defaultSignal,
-      { maxResponseBytes: 256 * 1024, timeoutMs: 11000 },
+      { maxResponseBytes: 256 * 1024, timeoutMs },
     );
     const error = remoteErrorCode(response, true);
     if (error) throw new PairingError(error);

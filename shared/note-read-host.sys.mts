@@ -12,6 +12,7 @@ import { BridgeError } from './gateway-error.sys.mjs';
 import { PairingError } from './pairing-error.sys.mjs';
 import { exact, type LibraryBinding } from './library-read-contract.sys.mjs';
 import { wireErrorCode } from './bridge-protocol.sys.mjs';
+import { IDENTIFIER_SOCKET_MS, identifierAddCount } from './item-identifier.sys.mjs';
 export { OPERATION_LOG_BYTES };
 
 export function createNoteReadHost(
@@ -139,7 +140,11 @@ export function createNoteReadHost(
     backend: wrapped,
     operations,
     router: {
-      async handle(input: unknown, signal: AbortSignal): Promise<object> {
+      async handle(
+        input: unknown,
+        signal: AbortSignal,
+        startIdentifierPrepare?: () => void,
+      ): Promise<object> {
         try {
           const raw = input as Record<string, unknown>;
           if (raw?.operation === 'bridge.hello') {
@@ -159,16 +164,36 @@ export function createNoteReadHost(
           if (raw.bridgeVersion !== 1) throw new BridgeError('INCOMPATIBLE_PROTOCOL');
           if (!Object.hasOwn(operationFields, name)) throw new BridgeError('INVALID_OPERATION');
           const operation = name as OperationRoute;
-          const request = exact(raw.request, 'operation,token,' + operationFields[operation]);
+          const request = exact(
+            raw.request,
+            'operation,token,' + operationFields[operation],
+            operation === 'operation.prepare' ? 'deadline' : '',
+          );
           if (typeof request.token !== 'string') throw new BridgeError('INVALID_INPUT');
           const principal = read.authority.authorize(request.token);
           if (!principal.sources.includes('zotero-library')) throw new BridgeError('FORBIDDEN');
           const client = principal.clientId;
           let result;
           switch (operation) {
-            case 'operation.prepare':
-              result = await notifyPending(operations.prepare(client, request.items, signal));
+            case 'operation.prepare': {
+              const identifierPrepare = identifierAddCount(request.items) > 0;
+              const { deadline } = request;
+              if (
+                identifierPrepare
+                  ? typeof deadline !== 'number' ||
+                    !Number.isSafeInteger(deadline) ||
+                    deadline <= 0 ||
+                    deadline > ports.runtime.now() + IDENTIFIER_SOCKET_MS
+                  : deadline !== undefined
+              )
+                throw new BridgeError('INVALID_INPUT');
+              const timing =
+                typeof deadline === 'number'
+                  ? { deadline, start: () => startIdentifierPrepare?.() }
+                  : undefined;
+              result = await notifyPending(operations.prepare(client, request.items, signal, timing));
               break;
+            }
             case 'operation.result':
               result = await operations.status(client, request.batchId);
               break;

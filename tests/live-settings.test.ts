@@ -585,6 +585,7 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     for (const label of [
       'zmp-operation-auto-note-create',
       'zmp-operation-auto-note-append',
+      'zmp-operation-auto-item-add_by_identifier',
       ...libraryChangeIds.map((id) => 'zmp-operation-auto-' + id.replaceAll('.', '-')),
       'zmp-operation-tier2-allow',
     ]) {
@@ -632,6 +633,7 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     assert.deepEqual(calls, [
       [clientId, 'note.create', true],
       [clientId, 'note.append', true],
+      [clientId, 'item.add_by_identifier', true],
       ...libraryChangeIds.map((id) => [clientId, id, true]),
       [clientId, 'tier2Allowed', true],
       [clientId, { batchId }],

@@ -2,6 +2,16 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import type { MetadataPreview } from './item-metadata.sys.mjs';
 import {
+  ADD_BY_IDENTIFIER,
+  IDENTIFIER_ADMISSION_MARGIN_MS,
+  IDENTIFIER_BATCH_ITEMS,
+  IDENTIFIER_PREPARES_PER_CLIENT,
+  identifierAddCount,
+  type Identifier,
+  type IdentifierLookup,
+  type IdentifierMetadata,
+} from './item-identifier.sys.mjs';
+import {
   allowsAutomatic,
   capabilityCatalog,
   validateWrite,
@@ -35,6 +45,7 @@ import {
   copyDetails,
   emptyLog,
   historyPreviewBytes,
+  identifierRefusal,
   independentTargets,
   itemKey,
   mutationKey,
@@ -47,6 +58,8 @@ import {
   type Batch,
   type ClientLog,
   type Failure,
+  type LookupFailure,
+  type IdentifierPreview,
   type OperationItem,
   type OperationLog,
   type OperationStore,
@@ -65,19 +78,46 @@ export type ChangePreview = {
   text: string | null;
   labels?: OperationLabels;
   metadata?: MetadataPreview[];
+  identifierPreview?: IdentifierPreview;
+  identifierOmissions?: string;
 };
 export type OperationLabels = { itemTitle?: string; collectionPath?: string; previousName?: string };
 export function describeChange(
-  target: LibraryItem,
+  target: LibraryItem | null,
   capability: string,
   reverses: string | null,
   details: WriteDetails,
   labels?: OperationLabels,
   metadata?: MetadataPreview[],
+  identifierPreview?: IdentifierPreview,
+  identifierOmissions?: string,
 ) {
-  const title = labels?.itemTitle || itemKey(target);
+  const title = labels?.itemTitle || (target && itemKey(target));
   const add = capability.endsWith('.add') !== !!reverses;
   const field = (label: string, text: string | null, html = false) => ({ label, text, html });
+  if ('identifier' in details) {
+    const { type, value } = details.identifier;
+    const item = identifierPreview ?? details.preview;
+    return {
+      key: reverses ? 'zmp-change-item-trash' : 'zmp-change-item-add-by-identifier',
+      fields: [
+        field('zmp-change-identifier', type.toUpperCase() + ' ' + value),
+        ...(item
+          ? [
+              field('zmp-change-item', item.title),
+              field('zmp-change-creators', item.creators),
+              field('zmp-change-year', item.year),
+              field('zmp-change-publication', item.publication),
+              field('zmp-change-item-type', item.itemType),
+            ]
+          : []),
+        ...(labels?.collectionPath ? [field('zmp-change-path', labels.collectionPath)] : []),
+        ...(identifierOmissions ? [field('zmp-change-omitted-metadata', identifierOmissions)] : []),
+        ...(details.duplicateKey ? [field('zmp-change-duplicate', details.duplicateKey)] : []),
+      ],
+      previewMissing: !item && !reverses && target !== null,
+    };
+  }
   if ('metadata' in details) {
     const stored = details.metadata.filter((entry): entry is MetadataPreview => 'before' in entry);
     return {
@@ -123,7 +163,7 @@ export function describeChange(
   return {
     key: 'zmp-change-collection-rename',
     fields: [
-      field('zmp-change-path', labels?.collectionPath || itemKey(target)),
+      field('zmp-change-path', labels?.collectionPath || (target && itemKey(target))),
       field('zmp-change-from', reverses ? details.name : previous),
       field('zmp-change-to', reverses ? previous : details.name),
     ],
@@ -135,12 +175,20 @@ export type PreparedChange = {
   before: string | null;
   afterHash: string;
   details?: WriteDetails;
+  identifierMetadata?: IdentifierMetadata;
+  failureCode?: LookupFailure;
   preview: ChangePreview;
 };
-type Work = { command: Command; row: OperationItem; preview: ChangePreview };
+type Work = {
+  command: Command;
+  row: OperationItem;
+  preview: ChangePreview;
+  identifierMetadata?: IdentifierMetadata;
+};
 export type AppliedChange = { afterHash: string; afterGuard: string; noteTransition?: NoteTransition };
 export interface OperationAdapter {
-  prepare(command: Command, check: () => void): Promise<PreparedChange>;
+  prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange>;
+  lookupIdentifier?(identifier: Identifier, signal: AbortSignal): Promise<IdentifierLookup>;
   execute(
     work: readonly Work[],
     check: () => void,
@@ -152,7 +200,10 @@ export interface OperationAdapter {
   describe?(row: OperationItem, check: () => void): Promise<OperationLabels>;
 }
 export class BatchConflict extends Error {
-  constructor(readonly ids: readonly string[]) {
+  constructor(
+    readonly ids: readonly string[],
+    readonly duplicates: ReadonlyMap<string, string> = new Map(),
+  ) {
     super('STATE_CHANGED');
   }
 }
@@ -175,6 +226,7 @@ export class LibraryOperations {
   private queued = 0;
   private cancelMaintenance?: () => void;
   private readonly pendingWork = new Map<string, Pending>();
+  private readonly identifierPrepares = new Map<AbortController, string>();
   private readonly changing = new Map<string, symbol>();
   private readonly catalog: readonly Capability[];
 
@@ -238,18 +290,31 @@ export class LibraryOperations {
       batch.items.filter((item) => ['pending', 'unknown'].includes(item.state)).map((item) => item.id),
     ),
     failureCode: Failure | null = null,
-    conflicts: readonly string[] = [],
+    conflict?: BatchConflict,
   ) {
     const reversed = new Set<string>();
     const items = batch.items.map((item): OperationItem => {
+      if (identifierRefusal(item)) return item;
       if (!selected.has(item.id)) return { ...item, state: 'cancelled', before: null };
       if (state === 'committed' && item.reverses) reversed.add(item.reverses);
       const undoable = state === 'committed' && this.canUndo(item);
-      const matched = conflicts.includes(item.id);
+      const duplicateKey = conflict?.duplicates.get(item.id);
+      const matched = duplicateKey || conflict?.ids.includes(item.id);
       return {
         ...item,
+        details:
+          duplicateKey && item.details && 'identifier' in item.details
+            ? { ...item.details, duplicateKey }
+            : item.details,
         state: state === 'conflict' && !matched ? 'failed' : state,
-        failureCode: state === 'conflict' ? (matched ? 'STATE_CHANGED' : 'CANCELLED') : failureCode,
+        failureCode:
+          state === 'conflict'
+            ? duplicateKey
+              ? 'DUPLICATE'
+              : matched
+                ? 'STATE_CHANGED'
+                : 'CANCELLED'
+            : failureCode,
         before: undoable ? item.before : null,
         undoState: undoable ? 'available' : 'unavailable',
       };
@@ -416,6 +481,7 @@ export class LibraryOperations {
   }
 
   setClientWrite(client: string, enabled: boolean, binding?: LibraryBinding) {
+    if (!enabled) this.abortIdentifierPrepares(client);
     return this.changeGrant(client, async () => {
       let log = this.log(client);
       if (enabled) {
@@ -483,6 +549,7 @@ export class LibraryOperations {
   }
 
   revokeClient(client: string) {
+    this.abortIdentifierPrepares(client);
     return this.changeGrant(client, async () => {
       const log = this.log(client);
       if (!log?.grant) return;
@@ -493,10 +560,38 @@ export class LibraryOperations {
     });
   }
 
-  prepare(client: string, input: unknown, signal: AbortSignal) {
-    return this.queue(async () => {
+  private abortIdentifierPrepares(client?: string) {
+    for (const [controller, owner] of this.identifierPrepares)
+      if (client === undefined || client === owner) controller.abort();
+  }
+
+  private activeIdentifierPrepares(client: string, except?: AbortController) {
+    let count = 0;
+    for (const [controller, owner] of this.identifierPrepares)
+      if (controller !== except && owner === client) count++;
+    return count;
+  }
+
+  async prepare(
+    client: string,
+    input: unknown,
+    signal: AbortSignal,
+    timing?: { start(): void; deadline: number },
+  ) {
+    const checkDeadline = () => {
+      if (timing && timing.deadline - this.ports.now() < IDENTIFIER_ADMISSION_MARGIN_MS)
+        throw new BridgeError('TIMEOUT');
+    };
+    const start = await this.queue(async () => {
       if (!this.canWrite(client)) throw new BridgeError('FORBIDDEN');
+      const addCount = identifierAddCount(input);
+      if (addCount && this.activeIdentifierPrepares(client) >= IDENTIFIER_PREPARES_PER_CLIENT)
+        throw new BridgeError('BUSY');
+      timing?.start();
+      checkDeadline();
       const targets = new Set<string>();
+      const identifiers = new Set<string>();
+      if (addCount > IDENTIFIER_BATCH_ITEMS) throw new BridgeError('INVALID_INPUT');
       const commands = batchArray(input).map((item): Command => {
         const capability = writeCapability(this.catalog, (item as { capability?: unknown })?.capability);
         const input = validateWrite(item, capability) as Record<string, unknown>;
@@ -505,7 +600,9 @@ export class LibraryOperations {
             ? input.parent === undefined
               ? { libraryID: input.library as number }
               : libraryItem(input.parent)
-            : libraryItem(input[capability.targetField]);
+            : capability.id === ADD_BY_IDENTIFIER
+              ? { libraryID: input.library as number }
+              : libraryItem(input[capability.targetField]);
         const collection = input.collection === undefined ? null : libraryItem(input.collection);
         if (
           (capability.id === 'collection.create' && subject.libraryID !== input.library) ||
@@ -523,14 +620,85 @@ export class LibraryOperations {
           if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
           targets.add(key);
         }
+        if (capability.id === ADD_BY_IDENTIFIER) {
+          const { type, value } = input.identifier as Identifier;
+          const key = subject.libraryID + ':' + type + ':' + value;
+          if (identifiers.has(key)) throw new BridgeError('INVALID_INPUT');
+          identifiers.add(key);
+        }
         return {
           capability: capability.id,
           subject,
           input,
         };
       });
-      return this.prepareBatch(client, commands, signal);
+      if (!addCount) return { result: await this.prepareBatch(client, commands, signal) };
+      await this.checkBatchCapacity(client, commands.length, false);
+      const { work, binding } = await this.prepareWork(client, commands, signal, false);
+      const requests = work.flatMap(({ row }, index) =>
+        row.state === 'pending' && row.details && 'identifier' in row.details
+          ? [{ index, identifier: row.details.identifier }]
+          : [],
+      );
+      if (!requests.length)
+        return { result: await this.admitBatch(client, work, binding, signal, false, 0, checkDeadline) };
+
+      if (!this.ports.adapter.lookupIdentifier) throw new BridgeError('NATIVE_FAILED');
+      checkDeadline();
+      const log = this.log(client)!;
+      const rate = [...log.rate, { at: this.ports.now(), count: requests.length }];
+      const charged = { ...log, rate };
+      if (reservedBytes(charged) > CLIENT_LOG_BYTES) throw new BridgeError('BUSY');
+      // Persist the charge before releasing the queue, even if this prepare never admits a batch.
+      this.replace(charged);
+      await this.persist();
+      checkDeadline();
+      this.authorized(
+        client,
+        work.map(({ row }) => row),
+        binding,
+      );
+      const controller = new AbortController();
+      this.identifierPrepares.set(controller, client);
+      return { commands, binding, requests, controller };
     });
+    if (start.result) return start.result;
+
+    const { commands, binding, requests, controller } = start;
+    const abort = () => controller.abort();
+    signal.addEventListener('abort', abort, { once: true });
+    if (signal.aborted) abort();
+    try {
+      if (controller.signal.aborted) throw new BridgeError('CANCELLED');
+      const lookups = new Map(
+        await Promise.all(
+          requests.map(
+            async ({ index, identifier }) =>
+              [index, await this.ports.adapter.lookupIdentifier!(identifier, controller.signal)] as const,
+          ),
+        ),
+      );
+      return await this.queue(async () => {
+        if (controller.signal.aborted) throw new BridgeError('CANCELLED');
+        checkDeadline();
+        await this.checkBatchCapacity(client, commands.length - requests.length, false, controller);
+        const { work } = await this.prepareWork(client, commands, controller.signal, false, binding, lookups);
+        const result = await this.admitBatch(
+          client,
+          work,
+          binding,
+          controller.signal,
+          false,
+          requests.length,
+          checkDeadline,
+        );
+        this.identifierPrepares.delete(controller);
+        return result;
+      });
+    } finally {
+      signal.removeEventListener('abort', abort);
+      this.identifierPrepares.delete(controller);
+    }
   }
 
   private find(client: string, id: unknown) {
@@ -659,24 +827,43 @@ export class LibraryOperations {
   }
 
   private async prepareBatch(client: string, commands: Command[], signal: AbortSignal, operatorUndo = false) {
+    await this.checkBatchCapacity(client, commands.length, operatorUndo);
+    const { work, binding } = await this.prepareWork(client, commands, signal, operatorUndo);
+    return this.admitBatch(client, work, binding, signal, operatorUndo);
+  }
+
+  private async checkBatchCapacity(
+    client: string,
+    count: number,
+    operatorUndo: boolean,
+    reservation?: AbortController,
+  ) {
     if (this.prune()) await this.persist();
-    const log = this.log(client)!;
-    if (
-      !operatorUndo &&
-      log.batches.filter((row) => row.state === 'pending' && !row.operatorUndo).length >= PENDING_BATCHES
-    )
+    const log = this.log(client);
+    if (!log) throw new BridgeError('FORBIDDEN');
+    if (operatorUndo) return;
+    const pending = log.batches.filter((row) => row.state === 'pending' && !row.operatorUndo).length;
+    if (pending + this.activeIdentifierPrepares(client, reservation) >= PENDING_BATCHES)
       throw new BridgeError('BUSY');
-    if (
-      !operatorUndo &&
-      log.rate.reduce((sum, entry) => sum + entry.count, 0) + commands.length > HOURLY_ITEMS
-    )
+    if (log.rate.reduce((sum, entry) => sum + entry.count, 0) + count > HOURLY_ITEMS)
       throw new BridgeError('RATE_LIMIT');
+  }
+
+  private async prepareWork(
+    client: string,
+    commands: Command[],
+    signal: AbortSignal,
+    operatorUndo: boolean,
+    expectedBinding?: LibraryBinding,
+    lookups?: ReadonlyMap<number, IdentifierLookup>,
+  ) {
+    const log = this.log(client)!;
     const policies = commands.map((command) => writeCapability(this.catalog, command.capability));
     const subjects = commands.map(({ subject, source }, i) => ({
       subject,
       tier: source?.tier ?? policies[i]!.tier,
     }));
-    const binding = operatorUndo ? undefined : this.authorized(client, subjects);
+    const binding = operatorUndo ? undefined : this.authorized(client, subjects, expectedBinding);
     const sources = commands.flatMap(({ source }) => (source ? [source] : []));
     const check = () => {
       if (signal.aborted) throw new BridgeError('CANCELLED');
@@ -687,27 +874,37 @@ export class LibraryOperations {
     let undoBytes = 0;
     let previewBytes = 0;
     const targets = new Set<string>();
+    const identifiers = new Set<string>();
     check();
     for (const [i, command] of commands.entries()) {
       const capability = policies[i]!;
-      const prepared = await this.ports.adapter.prepare(command, check).catch(async (error: unknown) => {
-        if (command.source && error instanceof BridgeError && error.code === 'NOTHING_TO_UNDO') {
-          check();
-          const source = command.source;
-          const original = log.batches.find((batch) => batch.items.includes(source));
-          if (original) {
-            this.updateBatch({
-              ...original,
-              items: original.items.map((item) =>
-                item === source ? { ...item, before: null, undoState: 'unavailable' } : item,
-              ),
-            });
-            await this.persist();
+      const prepared = await this.ports.adapter
+        .prepare(command, check, lookups?.get(i))
+        .catch(async (error: unknown) => {
+          if (command.source && error instanceof BridgeError && error.code === 'NOTHING_TO_UNDO') {
+            check();
+            const source = command.source;
+            const original = log.batches.find((batch) => batch.items.includes(source));
+            if (original) {
+              this.updateBatch({
+                ...original,
+                items: original.items.map((item) =>
+                  item === source ? { ...item, before: null, undoState: 'unavailable' } : item,
+                ),
+              });
+              await this.persist();
+            }
           }
-        }
-        throw error;
-      });
+          throw error;
+        });
       check();
+      if (
+        lookups &&
+        command.capability === ADD_BY_IDENTIFIER &&
+        !prepared.failureCode &&
+        !prepared.identifierMetadata
+      )
+        throw new BridgeError('STATE_CHANGED');
       const identity = operatorUndo
         ? command.source?.identity
         : binding?.identities.find((entry) => entry.libraryID === prepared.target.libraryID);
@@ -723,8 +920,15 @@ export class LibraryOperations {
         details = withoutHistoryPreview(details);
       else previewBytes += historyBytes;
       const key = mutationKey({ target: prepared.target, details });
-      if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
-      targets.add(key);
+      if (!prepared.failureCode) {
+        if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
+        targets.add(key);
+        for (const value of prepared.identifierMetadata?.duplicateValues ?? []) {
+          const key = prepared.target.libraryID + ':' + value;
+          if (identifiers.has(key)) throw new BridgeError('INVALID_INPUT');
+          identifiers.add(key);
+        }
+      }
       const guardedNote = capability.noteEffect === 'edit';
       const tier =
         identity.type === 'group' ||
@@ -751,46 +955,73 @@ export class LibraryOperations {
         afterGuard: null,
         noteTransition: null,
         reverses: command.source?.id ?? null,
-        state: 'pending',
+        state: prepared.failureCode ? 'failed' : 'pending',
         undoState: 'unavailable',
-        failureCode: null,
+        failureCode: prepared.failureCode ?? null,
       };
       const preview =
         retainsBefore || capability.id === 'note.replace'
           ? prepared.preview
           : { ...prepared.preview, beforeHTML: null };
-      work.push({ command, row, preview });
+      work.push({ command, row, preview, identifierMetadata: prepared.identifierMetadata });
     }
+    if (!independentTargets(work.map(({ row }) => row))) throw new BridgeError('INVALID_INPUT');
+    return { work, binding };
+  }
+
+  private async admitBatch(
+    client: string,
+    work: Work[],
+    binding: LibraryBinding | undefined,
+    signal: AbortSignal,
+    operatorUndo: boolean,
+    chargedLookups = 0,
+    checkDeadline?: () => void,
+  ) {
+    if (signal.aborted) throw new BridgeError('CANCELLED');
+    const log = this.log(client)!;
     const now = this.ports.now(),
       items = work.map((entry) => entry.row);
-    if (!independentTargets(items)) throw new BridgeError('INVALID_INPUT');
+    const admitted = work.filter(({ row }) => !identifierRefusal(row));
     const batch: Batch = {
       id: this.ports.id(),
       client,
       capabilities: capabilityIds(items),
       approval: null,
       operatorUndo,
-      state: 'pending',
+      state: batchState(items),
       createdAt: now,
       expiresAt: now + REVIEW_MS,
-      finishedAt: null,
+      finishedAt: admitted.length ? null : now,
       items,
     };
+    const count = items.length - chargedLookups;
     const next = {
       ...log,
       batches: [...log.batches, batch],
-      rate: operatorUndo ? log.rate : [...log.rate, { at: now, count: items.length }],
+      rate: operatorUndo || !count ? log.rate : [...log.rate, { at: now, count }],
     };
     this.makeRoom(next, work);
-    const automatic = !operatorUndo && this.canRunAutomatically(client, items);
+    const runnable = admitted.map(({ row }) => row);
+    const automatic = runnable.length > 0 && !operatorUndo && this.canRunAutomatically(client, runnable);
+    checkDeadline?.();
     this.replace(next);
-    this.pendingWork.set(batch.id, { work, binding, automatic });
     await this.persist();
-    if (signal.aborted) {
+    try {
+      checkDeadline?.();
+    } catch (error) {
+      if (admitted.length) {
+        this.finish(batch, 'cancelled');
+        await this.persist();
+      }
+      throw error;
+    }
+    if (signal.aborted && admitted.length) {
       const result = this.finish(batch, 'cancelled');
       await this.persist();
       return this.result(result);
     }
+    if (admitted.length) this.pendingWork.set(batch.id, { work: admitted, binding, automatic });
     if (automatic) {
       // Return the durable ID before execution, which can outlast the socket request.
       void this.queue(async () => {
@@ -798,7 +1029,7 @@ export class LibraryOperations {
         if (live.state === 'pending')
           await this.execute(
             live,
-            items.map((item) => item.id),
+            runnable.map((item) => item.id),
             true,
           );
       }, true).catch(() => {});
@@ -1001,9 +1232,11 @@ export class LibraryOperations {
             ...current,
             state: 'unknown',
             items: batch.items.map((item) =>
-              selected.has(item.id)
-                ? { ...item, state: 'unknown' }
-                : { ...item, state: 'cancelled', before: null },
+              identifierRefusal(item)
+                ? item
+                : selected.has(item.id)
+                  ? { ...item, state: 'unknown' }
+                  : { ...item, state: 'cancelled', before: null },
             ),
           };
           this.updateBatch(current);
@@ -1028,11 +1261,11 @@ export class LibraryOperations {
       result = this.finish(current, 'committed', selected);
     } catch (error) {
       if (this.faulted) throw error;
-      if (saving) return this.result(current);
+      if (saving && !(error instanceof BatchConflict)) return this.result(current);
       const code = error instanceof BridgeError ? error.code : undefined;
       result =
         error instanceof BatchConflict
-          ? this.finish(current, 'conflict', selected, null, error.ids)
+          ? this.finish(current, 'conflict', selected, null, error)
           : error instanceof ReviewExpired
             ? this.finish(current, 'expired', selected)
             : this.finish(
@@ -1097,7 +1330,12 @@ export class LibraryOperations {
           itemId: id,
           capability,
           tier,
-          target: { ...target },
+          target:
+            capability === ADD_BY_IDENTIFIER &&
+            ['failed', 'conflict', 'cancelled', 'expired'].includes(state) &&
+            !reverses
+              ? null
+              : { ...target },
           state,
           undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
           failureCode,
@@ -1113,9 +1351,11 @@ export class LibraryOperations {
                           .filter((field) => field !== 'creators'),
                         creators: details.metadata.some(({ field }) => field === 'creators'),
                       }
-                    : 'previousName' in details
-                      ? { name: details.name }
-                      : copyDetails(details),
+                    : 'identifier' in details
+                      ? { identifier: { ...details.identifier }, duplicateKey: details.duplicateKey }
+                      : 'previousName' in details
+                        ? { name: details.name }
+                        : copyDetails(details),
               }),
         }),
       ),
@@ -1219,6 +1459,7 @@ export class LibraryOperations {
 
   async close() {
     this.closed = true;
+    this.abortIdentifierPrepares();
     this.cancelMaintenance?.();
     await this.tail;
     this.pendingWork.clear();

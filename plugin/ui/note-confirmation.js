@@ -78,6 +78,8 @@ window.addEventListener(
               item.details,
               item.labels,
               item.metadata,
+              item.identifierPreview,
+              item.identifierOmissions,
             ),
           );
         } else kind.textContent = item.capability;
@@ -129,7 +131,17 @@ window.addEventListener(
         const result = await args.accept(checks.filter(({ box }) => box.checked).map(({ id }) => id));
         done = true;
         if (result.state === 'committed') window.close();
-        else localize(get('error'), 'zmp-note-result-' + result.state);
+        else {
+          const duplicateKeys = result.items
+            .filter((item) => item.state === 'conflict' && item.failureCode === 'DUPLICATE')
+            .map((item) => item.details?.duplicateKey)
+            .filter(Boolean);
+          if (duplicateKeys.length)
+            localize(get('error'), 'zmp-change-duplicate-result', {
+              keys: [...new Set(duplicateKeys)].join(', '),
+            });
+          else localize(get('error'), 'zmp-note-result-' + result.state);
+        }
       } catch {
         done = true;
         localize(get('error'), 'zmp-note-result-unavailable');

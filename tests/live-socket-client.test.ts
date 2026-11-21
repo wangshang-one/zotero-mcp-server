@@ -9,6 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { createLiveServer, runLive } from '../src/live-cli.js';
 import type { liveWorkspace } from '../src/live-workspace.js';
 import { libraryBridgeIdentity } from '../shared/bridge-protocol.sys.mjs';
+import { ADD_BY_IDENTIFIER, IDENTIFIER_SOCKET_MS } from '../shared/item-identifier.sys.mjs';
 
 type Request = Record<string, unknown>;
 const token = 'b'.repeat(64);
@@ -54,6 +55,33 @@ async function peer(
   };
 }
 const sentToken = (request: Request) => JSON.stringify(request).includes(token);
+
+test('the live client sends its deadline only with identifier prepares', async () => {
+  const instanceId = randomUUID();
+  const identity = libraryBridgeIdentity(instanceId);
+  const p = await peer((request) =>
+    request.operation === 'bridge.hello'
+      ? { ...identity, capabilities: [...identity.capabilities, 'library.operations.v1'] }
+      : { error: 'TIMEOUT' },
+  );
+  try {
+    const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 1 });
+    const signal = new AbortController().signal;
+    const before = Date.now();
+    await assert.rejects(
+      client.operation(token, 'operation.prepare', { items: [{ capability: ADD_BY_IDENTIFIER }] }, signal),
+      { code: 'TIMEOUT' },
+    );
+    const { deadline } = p.requests[1]!.request as { deadline: number };
+    assert.ok(deadline >= before + IDENTIFIER_SOCKET_MS && deadline <= Date.now() + IDENTIFIER_SOCKET_MS);
+    await assert.rejects(client.operation(token, 'operation.undo', { selection: {} }, signal), {
+      code: 'TIMEOUT',
+    });
+    assert.equal(Object.hasOwn(p.requests[3]!.request as object, 'deadline'), false);
+  } finally {
+    await p.close();
+  }
+});
 
 test('the live client verifies bridge version 1 identity before any token leaves, and wraps every later request in bridge.call', async () => {
   const instanceId = randomUUID(),

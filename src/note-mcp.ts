@@ -3,6 +3,14 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { publicErrorCode } from '../shared/bridge-protocol.sys.mjs';
 import {
+  ADD_BY_IDENTIFIER,
+  IDENTIFIER_BATCH_ITEMS,
+  IDENTIFIER_LENGTH,
+  identifierAddCount,
+  identifierInput,
+  identifierTypes,
+} from '../shared/item-identifier.sys.mjs';
+import {
   capabilityCatalog,
   hashPattern,
   NOTE_TEXT_BYTES,
@@ -51,8 +59,22 @@ const creator = z.union([
     .strictObject({ creatorType, firstName: creatorName, lastName: creatorName })
     .refine(({ firstName, lastName }) => !!(firstName.trim() || lastName.trim())),
 ]);
+const identifier = z
+  .strictObject({
+    type: z.enum(identifierTypes),
+    value: z.string().min(1).max(IDENTIFIER_LENGTH),
+  })
+  .refine((value) => {
+    try {
+      identifierInput(value);
+      return true;
+    } catch {
+      return false;
+    }
+  }, 'Expected a valid DOI, ISBN, PMID or arXiv identifier.');
 const inputFields = {
   item,
+  identifier,
   optionalCollection: item.optional(),
   library: z.number().int().positive().safe(),
   name,
@@ -117,6 +139,10 @@ const itemResult = {
   failureCode: z.enum(failures).nullable(),
 };
 const detailsSchemas = {
+  [ADD_BY_IDENTIFIER]: z.strictObject({
+    identifier,
+    duplicateKey: item.shape.key.nullable(),
+  }),
   'item.tag.add': z.strictObject({ tag: name }),
   'item.tag.remove': z.strictObject({ tag: name }),
   'collection.item.add': z.strictObject({ collection: item }),
@@ -130,7 +156,12 @@ const detailsSchemas = {
 };
 const resultItems = writeCapabilities.map(({ id }) => {
   const details = detailsSchemas[id as keyof typeof detailsSchemas];
-  return z.strictObject({ ...itemResult, capability: z.literal(id), ...(details ? { details } : {}) });
+  return z.strictObject({
+    ...itemResult,
+    ...(id === ADD_BY_IDENTIFIER ? { target: item.nullable() } : {}),
+    capability: z.literal(id),
+    ...(details ? { details } : {}),
+  });
 });
 const [firstResult, ...otherResults] = resultItems;
 if (!firstResult) throw new Error('MISSING_WRITE_CAPABILITY');
@@ -198,10 +229,19 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 note, metadata, manual-tag, collection-membership or collection changes. Get collection identities from library_collections and baseEtag for edits from library_details. Pass editable: true for metadata etags. Metadata always opens native review. Other tier 1 writes can run automatically with per-capability opt-in and available undo. Group writes and edits to notes without intact client provenance require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
-      inputSchema: z.strictObject({ items: z.array(changeInput).min(1).max(BATCH_ITEMS) }),
+        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse matching DOIs or ISBNs as DUPLICATE. Lookup failures are reported per item. Get collection identities from library_collections and baseEtag for edits from library_details. Pass editable: true for metadata etags. Metadata edits always open native review. Other tier 1 writes can run automatically with per-capability opt-in and available undo. Group writes and edits to notes without intact client provenance require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
+      inputSchema: z.strictObject({
+        items: z
+          .array(changeInput)
+          .min(1)
+          .max(BATCH_ITEMS)
+          .refine(
+            (items) => identifierAddCount(items) <= IDENTIFIER_BATCH_ITEMS,
+            'At most 10 identifier adds per batch.',
+          ),
+      }),
       outputSchema: operationBatchSchema,
-      annotations,
+      annotations: { ...annotations, openWorldHint: true },
     },
     (args, context) => invoke('operation.prepare', args, context.mcpReq.signal),
   );
@@ -209,7 +249,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_result',
     {
       description:
-        'Get your batch and item states. Reconcile an uncertain transaction from the current Zotero state. Inspect Zotero if it remains unknown. Never repeat a write automatically.',
+        'Get your batch and item states, including identifier lookup failures, existing keys for duplicate refusals and created item keys. Reconcile an uncertain transaction from the current Zotero state. Inspect Zotero if it remains unknown. Never repeat a write automatically.',
       inputSchema: z.strictObject({ batchId: uuid }),
       outputSchema: operationBatchSchema,
       annotations,
@@ -220,7 +260,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_undo',
     {
       description:
-        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before restoring notes or metadata or reversing tag, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
+        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before trashing an item added by identifier, restoring notes or metadata or reversing tag, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
       inputSchema: undoInput,
       outputSchema: operationBatchSchema,
       annotations: { ...annotations, destructiveHint: true },
@@ -231,7 +271,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_operations',
     {
       description:
-        'List your recent Library operation batches, their states and how many items are undoable. Use library_result for item IDs and outcomes.',
+        'List your recent Library operation batches, including metadata-only identifier adds, their states and how many items are undoable. Use library_result for item IDs and outcomes.',
       inputSchema: z.strictObject({ limit: size.optional() }),
       outputSchema: operationListSchema,
       annotations,

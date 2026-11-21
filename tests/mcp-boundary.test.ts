@@ -125,6 +125,12 @@ test('operation tools validate the discriminated batch and send only their fixed
     baseEtag: 'b'.repeat(64),
     fields: { title: 'New', extra: 'A\nB', DOI: null },
   };
+  const identifier = {
+    capability: 'item.add_by_identifier',
+    library: 1,
+    collection,
+    identifier: { type: 'doi', value: 'https://doi.org/10.1234/Generated' },
+  };
   const changes = [
     item,
     { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
@@ -145,6 +151,8 @@ test('operation tools validate the discriminated batch and send only their fixed
     { capability: 'collection.create', library: 1, name: 'Root collection' },
     { capability: 'collection.create', library: 1, parent: collection, name: 'Subcollection' },
     { capability: 'collection.rename', collection, name: 'Renamed' },
+    identifier,
+    { ...identifier, identifier: { type: 'isbn', value: '0-306-40615-2' } },
   ];
   const outputs = [
     { capability: 'note.create', target },
@@ -168,6 +176,18 @@ test('operation tools validate the discriminated batch and send only their fixed
       details: { name: 'Subcollection', parent: collection },
     },
     { capability: 'collection.rename', target: collection, details: { name: 'Renamed' } },
+    {
+      capability: identifier.capability,
+      target,
+      details: { identifier: { type: 'doi', value: '10.1234/generated' }, duplicateKey: null },
+    },
+    {
+      capability: identifier.capability,
+      target: null,
+      state: 'failed',
+      failureCode: 'DUPLICATE',
+      details: { identifier: { type: 'isbn', value: '9780306406157' }, duplicateKey: target.key },
+    },
   ];
   const batch = {
     schema: 'library.operation.batch.v1',
@@ -219,6 +239,20 @@ test('operation tools validate the discriminated batch and send only their fixed
     for (const [name, args] of [
       ['library_prepare', { items: [{ capability: 'trash.empty' }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
+      ['library_prepare', { items: [{ ...identifier, saveAttachments: true }] }],
+      [
+        'library_prepare',
+        { items: [{ ...identifier, identifier: { ...identifier.identifier, host: 'x' } }] },
+      ],
+      [
+        'library_prepare',
+        { items: [{ ...identifier, identifier: { type: 'url', value: 'https://example.invalid/' } }] },
+      ],
+      [
+        'library_prepare',
+        { items: [{ ...identifier, identifier: { type: 'isbn', value: '9780306406158' } }] },
+      ],
+      ['library_prepare', { items: Array.from({ length: 11 }, () => identifier) }],
       ['library_prepare', { items: [{ ...replace, baseEtag: 'stale' }] }],
       ['library_prepare', { items: [{ ...replace, text: '\0' }] }],
       ['library_prepare', { items: [{ ...replace, parent: target }] }],

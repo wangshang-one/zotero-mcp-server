@@ -1,6 +1,7 @@
 /** Common Node ZMP1 framing and loopback request transport. */
 import { connect } from 'node:net';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import { IDENTIFIER_SOCKET_MS } from '../shared/item-identifier.sys.mjs';
 import { SOCKET_REQUEST_BYTES, SOCKET_RESPONSE_BYTES } from '../shared/bridge-protocol.sys.mjs';
 
 export function frame(value: unknown): Buffer {
@@ -24,7 +25,7 @@ export function socketFrameRequest(
     limits.maxResponseBytes > SOCKET_RESPONSE_BYTES ||
     !Number.isSafeInteger(limits.timeoutMs) ||
     limits.timeoutMs < 1 ||
-    limits.timeoutMs > 12000
+    (limits.timeoutMs > 12000 && limits.timeoutMs !== IDENTIFIER_SOCKET_MS)
   )
     throw new BridgeError('INVALID_PROBE_CONFIG');
   const outgoing = frame(request);

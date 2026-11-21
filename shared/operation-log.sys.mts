@@ -1,5 +1,12 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import {
+  ADD_BY_IDENTIFIER,
+  IDENTIFIER_BATCH_ITEMS,
+  identifierAddCount,
+  identifierInput,
+  type Identifier,
+} from './item-identifier.sys.mjs';
+import {
   isMetadataField,
   METADATA_PREVIEW_LENGTH,
   NOTE_HISTORY_LENGTH,
@@ -57,8 +64,23 @@ export const states = [
 export type OperationState = (typeof states)[number];
 export const undoStates = ['unavailable', 'available', 'undone', 'evicted'] as const;
 export type UndoState = (typeof undoStates)[number];
-export const failures = ['STATE_CHANGED', 'FORBIDDEN', 'CANCELLED', 'NATIVE_FAILED'] as const;
+export const lookupFailures = ['NOT_FOUND', 'LOOKUP_FAILED', 'TIMEOUT', 'DUPLICATE'] as const;
+export type LookupFailure = (typeof lookupFailures)[number];
+export const failures = [
+  'STATE_CHANGED',
+  'FORBIDDEN',
+  'CANCELLED',
+  'NATIVE_FAILED',
+  ...lookupFailures,
+] as const;
 export type Failure = (typeof failures)[number];
+export const identifierPreviewFields = ['title', 'creators', 'year', 'publication', 'itemType'] as const;
+export type IdentifierPreview = Record<(typeof identifierPreviewFields)[number], string | null>;
+export type IdentifierDetails = {
+  identifier: Identifier;
+  preview: IdentifierPreview | null;
+  duplicateKey: string | null;
+};
 export type LibraryChangeDetails =
   | { tag: string }
   | { collection: LibraryItem }
@@ -66,17 +88,31 @@ export type LibraryChangeDetails =
   | { name: string; previousName: string | null };
 export type WriteDetails =
   | LibraryChangeDetails
+  | IdentifierDetails
   | { metadata: (MetadataPreview | { field: string })[] }
   | { replacement: { beforeHTML: string | null; afterHTML: string } | null };
 export const BATCH_PREVIEW_BYTES = 64 * 1024;
 export function isLibraryChangeDetails(details: WriteDetails | null): details is LibraryChangeDetails {
-  return details !== null && !('metadata' in details || 'replacement' in details);
+  return details !== null && !('metadata' in details || 'replacement' in details || 'identifier' in details);
+}
+export function identifierRefusal(row: Pick<OperationItem, 'capability' | 'state' | 'failureCode'>) {
+  return (
+    row.capability === ADD_BY_IDENTIFIER &&
+    row.state === 'failed' &&
+    lookupFailures.includes(row.failureCode as LookupFailure)
+  );
 }
 export type NoteTransition = { before: string; after: string };
 export function targetsItem(details: WriteDetails | null) {
   return details !== null && ('tag' in details || 'collection' in details);
 }
 export function copyDetails(details: WriteDetails): WriteDetails {
+  if ('identifier' in details)
+    return {
+      ...details,
+      identifier: { ...details.identifier },
+      preview: details.preview && { ...details.preview },
+    };
   if ('metadata' in details) return { metadata: details.metadata.map((entry) => ({ ...entry })) };
   if ('replacement' in details) return { replacement: details.replacement && { ...details.replacement } };
   if ('collection' in details) return { collection: { ...details.collection } };
@@ -176,6 +212,7 @@ export function mutationKey({ details, target }: Pick<OperationItem, 'details' |
   return 'collection:' + key;
 }
 export function independentTargets(items: readonly OperationItem[]) {
+  items = items.filter((item) => !identifierRefusal(item));
   if (new Set(items.map(mutationKey)).size !== items.length) return false;
   const addedTags = items.flatMap(({ capability, target, details, reverses }) =>
     details && 'tag' in details && (capability === 'item.tag.add') !== !!reverses
@@ -188,15 +225,19 @@ export function independentTargets(items: readonly OperationItem[]) {
       .filter((row) => row.capability === 'collection.create' && row.reverses)
       .map((row) => itemKey(row.target)),
   );
-  const trashedNotes = new Set(
-    items.filter((row) => row.capability === 'note.create' && row.reverses).map((row) => itemKey(row.target)),
+  const trashedItems = new Set(
+    items
+      .filter(
+        (row) => (row.capability === 'note.create' || row.capability === ADD_BY_IDENTIFIER) && row.reverses,
+      )
+      .map((row) => itemKey(row.target)),
   );
   return !items.some(
     ({ details, target }) =>
       details &&
-      (('tag' in details && trashedNotes.has(itemKey(target))) ||
+      (('tag' in details && trashedItems.has(itemKey(target))) ||
         ('collection' in details &&
-          (trashedNotes.has(itemKey(target)) || trashedCollections.has(itemKey(details.collection))))),
+          (trashedItems.has(itemKey(target)) || trashedCollections.has(itemKey(details.collection))))),
   );
 }
 const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
@@ -206,6 +247,7 @@ export function withoutHistoryPreview(details: WriteDetails | null): WriteDetail
   if (details && 'metadata' in details && details.metadata.some((entry) => 'before' in entry))
     return { metadata: details.metadata.map(({ field }) => ({ field })) };
   if (details && 'replacement' in details && details.replacement) return { replacement: null };
+  if (details && 'identifier' in details && details.preview) return { ...details, preview: null };
   return details;
 }
 
@@ -247,6 +289,18 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
     return identity;
   };
   switch (capability) {
+    case ADD_BY_IDENTIFIER: {
+      const { identifier: input, preview, duplicateKey } = exact(value, 'identifier,preview,duplicateKey');
+      const identifier = identifierInput(input);
+      if (identifier.value !== (input as Identifier).value) invalid();
+      if (duplicateKey !== null && (typeof duplicateKey !== 'string' || !/^[A-Z0-9]{8}$/.test(duplicateKey)))
+        invalid();
+      if (preview === null) return { identifier, preview, duplicateKey };
+      const parts = exact(preview, identifierPreviewFields.join(','));
+      if (identifierPreviewFields.some((field) => !validPreview(parts[field], METADATA_PREVIEW_LENGTH)))
+        invalid();
+      return { identifier, preview: parts as IdentifierPreview, duplicateKey };
+    }
     case 'metadata.edit': {
       const { metadata } = exact(value, 'metadata');
       if (!Array.isArray(metadata) || !metadata.length) invalid();
@@ -347,8 +401,19 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     ((row.state === 'pending' || row.state === 'conflict') && row.afterGuard !== null) ||
     (row.state === 'committed' && row.afterGuard === null) ||
     (row.failureCode !== null && !failures.includes(row.failureCode as Failure)) ||
-    (row.state === 'conflict' && row.failureCode !== 'STATE_CHANGED') ||
+    (row.state === 'conflict' && row.failureCode !== 'STATE_CHANGED' && row.failureCode !== 'DUPLICATE') ||
     (row.state !== 'conflict' && row.state !== 'failed' && row.failureCode !== null)
+  )
+    invalid();
+  if (
+    (lookupFailures.includes(row.failureCode as LookupFailure) &&
+      (capability.id !== ADD_BY_IDENTIFIER || inverse)) ||
+    (details &&
+      'identifier' in details &&
+      (details.duplicateKey !== null) !== (row.failureCode === 'DUPLICATE')) ||
+    (row.state === 'failed' &&
+      lookupFailures.includes(row.failureCode as LookupFailure) &&
+      row.afterGuard !== null)
   )
     invalid();
   if (details && 'metadata' in details && typeof row.before === 'string')
@@ -371,7 +436,10 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     noteTransition = { before: etag(raw.before), after: etag(raw.after) };
   }
   const baseGuard = row.baseGuard === null ? null : etag(row.baseGuard);
-  const creates = capability.id === 'note.create' || capability.id === 'collection.create';
+  const creates =
+    capability.id === 'note.create' ||
+    capability.id === 'collection.create' ||
+    capability.id === ADD_BY_IDENTIFIER;
   if ((inverse || capability.noteEffect === 'edit' || (details && !creates)) && baseGuard === null) invalid();
   if (!inverse && creates && baseGuard !== null) invalid();
   if (isLibraryChangeDetails(details) && row.afterGuard !== null && row.afterGuard !== row.afterHash)
@@ -405,9 +473,11 @@ const includesState = (items: readonly OperationItem[], state: OperationState) =
   items.some((item) => item.state === state);
 export function batchState(items: readonly OperationItem[]): OperationState {
   // A cancelled tick does not determine the outcome of the selected items.
+  const admitted = items.filter((item) => !identifierRefusal(item));
+  if (!admitted.length) return 'failed';
   return (
     (['pending', 'unknown', 'conflict', 'failed', 'expired', 'committed'] as const).find((state) =>
-      includesState(items, state),
+      includesState(admitted, state),
     ) ?? 'cancelled'
   );
 }
@@ -421,14 +491,18 @@ function validateBatch(value: unknown, client: string, catalog: readonly Capabil
   if (
     !uuid(row.id) ||
     row.client !== client ||
+    identifierAddCount(items.filter(({ reverses }) => reverses === null)) > IDENTIFIER_BATCH_ITEMS ||
     !isState(row.state) ||
     row.state !== batchState(items) ||
     (row.approval !== null && row.approval !== 'automatic' && row.approval !== 'user') ||
     (row.state === 'pending' && row.approval !== null) ||
-    (['unknown', 'committed', 'conflict', 'failed'].includes(row.state) && row.approval === null) ||
+    (['unknown', 'committed', 'conflict', 'failed'].includes(row.state) &&
+      row.approval === null &&
+      !items.every(identifierRefusal)) ||
     typeof row.operatorUndo !== 'boolean' ||
     (row.operatorUndo && items.some((item) => item.reverses === null)) ||
-    (row.approval === 'automatic' && items.some((item) => item.tier !== 1 || item.reverses !== null)) ||
+    (row.approval === 'automatic' &&
+      items.some((item) => !identifierRefusal(item) && (item.tier !== 1 || item.reverses !== null))) ||
     !timestamp(row.createdAt) ||
     row.expiresAt !== row.createdAt + REVIEW_MS ||
     (isOpen(row.state)
@@ -440,6 +514,7 @@ function validateBatch(value: unknown, client: string, catalog: readonly Capabil
     items.some(
       (item) =>
         item.state !== 'cancelled' &&
+        !identifierRefusal(item) &&
         item.state !== row.state &&
         !(row.state === 'conflict' && item.state === 'failed'),
     )

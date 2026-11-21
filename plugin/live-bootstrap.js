@@ -259,7 +259,7 @@ function createRun(rootURI, previous) {
       scopeStore: store('library-scope', 8192),
       serviceStore,
       operationStore: store('operation-log', OPERATION_LOG_BYTES),
-      noteAdapter: new NativeNoteAdapter(Zotero, hash),
+      noteAdapter: new NativeNoteAdapter(Zotero, hash, runtime.schedule),
       source,
       userLibraryID: Zotero.Libraries.userLibraryID,
       directory: () => source.directory(),

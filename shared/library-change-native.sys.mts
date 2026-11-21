@@ -88,6 +88,17 @@ export class NativeLibraryChanges {
       throw new BridgeError('FORBIDDEN');
   }
 
+  async itemDestination(libraryID: number, identity: LibraryItem | undefined, check: Check) {
+    this.editable(null, libraryID);
+    if (!identity) return { collection: null, path: undefined };
+    if (identity.libraryID !== libraryID) throw new BridgeError('FORBIDDEN');
+    const collection = await this.lookup(this.zotero.Collections, identity, check);
+    const path = await this.path(collection, check, false, true);
+    if (!path) throw new BridgeError('FORBIDDEN');
+    this.editable(collection, libraryID);
+    return { collection, path };
+  }
+
   private tagType(item: any, tag: string): number | null {
     const entry = item.getTags().find((entry: { tag: string }) => entry.tag === tag);
     return entry ? (entry.type ?? 0) : null;

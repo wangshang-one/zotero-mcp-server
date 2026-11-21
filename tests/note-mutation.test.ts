@@ -36,6 +36,14 @@ import {
 } from '../shared/operation-log.sys.mjs';
 import { libraryBinding, noteEtag } from '../shared/library-read-contract.sys.mjs';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import {
+  ADD_BY_IDENTIFIER,
+  IDENTIFIER_BATCH_ITEMS,
+  IDENTIFIER_SOCKET_MS,
+  LOOKUP_MS,
+  identifierInput,
+} from '../shared/item-identifier.sys.mjs';
+import { MAX_CREATORS, METADATA_PREVIEW_LENGTH } from '../shared/item-metadata.sys.mjs';
 import { NativeNoteAdapter } from '../shared/note-native.sys.mjs';
 import { createNoteReadHost } from '../shared/note-read-host.sys.mjs';
 import { hostFixture, libraryFixture, pairingRuntime } from './library-fixture.js';
@@ -194,6 +202,10 @@ function nativeFixture(allowTier2 = true) {
     number,
     { title: string; fields: Record<string, string>; creators: unknown[] }
   >();
+  const stagedItemState = new Map<
+    number,
+    { version: string; deleted: boolean; tags: [string, number][]; members: number[] }
+  >();
   const restoreObjects = new Map<number, () => void>();
   const unloadedCollections: number[] = [];
   const rollback: (() => void)[] = [];
@@ -269,7 +281,9 @@ function nativeFixture(allowTier2 = true) {
     getCreatorsJSON(this: any) {
       return this.creators;
     },
-    getField(this: any, field: string, raw = false) {
+    getField(this: any, field: string, raw = false, includeBaseMapped = false) {
+      const mapped = includeBaseMapped && fieldFromBase(this.itemTypeID, read.z.ItemFields.getID(field));
+      if (mapped) field = read.z.ItemFields.getName(mapped) ?? field;
       const value = field === 'title' ? this.title : this.fields[field] || '';
       return field === 'date' && !raw && read.z.Date.isMultipart(value) ? value.slice(11) : value;
     },
@@ -278,6 +292,7 @@ function nativeFixture(allowTier2 = true) {
     let tags: [string, number][] = item.tags.map((tag: string) => [tag, 0]);
     let members: number[] = [...item.collectionIDs];
     let version: string = item.dateModified;
+    let deleted: boolean = item.deleted;
     const metadata = () => ({
       title: item.title,
       fields: { ...item.fields },
@@ -290,9 +305,13 @@ function nativeFixture(allowTier2 = true) {
       if (item.isNote() && (types.includes('note') || types.includes('primaryData'))) {
         await nativeReload?.();
       }
-      if (!item.isNote() && types.includes('primaryData')) item.dateModified = version;
-      if (types.includes('tags')) item.manualTags = new Map(tags);
-      if (types.includes('collections')) item.collectionIDs = [...members];
+      const state = stagedItemState.get(item.id);
+      if (!item.isNote() && types.includes('primaryData')) {
+        item.dateModified = state?.version ?? version;
+        item.deleted = state?.deleted ?? deleted;
+      }
+      if (types.includes('tags')) item.manualTags = new Map(state?.tags ?? tags);
+      if (types.includes('collections')) item.collectionIDs = [...(state?.members ?? members)];
       const currentMetadata = stagedMetadata.get(item.id) ?? savedMetadata;
       if (types.includes('itemData')) {
         item.title = currentMetadata.title;
@@ -313,6 +332,7 @@ function nativeFixture(allowTier2 = true) {
       tags = [...item.manualTags];
       members = [...item.collectionIDs];
       version = item.dateModified;
+      deleted = item.deleted;
       savedMetadata = metadata();
     };
     if (item.isNote()) {
@@ -334,12 +354,15 @@ function nativeFixture(allowTier2 = true) {
           tags: [...item.manualTags] as [string, number][],
           members: [...item.collectionIDs],
           version: item.dateModified,
+          deleted: item.deleted,
         };
         const nextMetadata = metadata();
+        stagedItemState.set(item.id, state);
         stagedMetadata.set(item.id, nextMetadata);
         return saveObject(item.id, () => {
-          ({ tags, members, version } = state);
+          ({ tags, members, version, deleted } = state);
           savedMetadata = nextMetadata;
+          read.items.set(item.id, item);
         });
       };
     }
@@ -409,6 +432,28 @@ function nativeFixture(allowTier2 = true) {
   const collection = makeCollection(1, 1, 'Generated collection');
   const nested = makeCollection(2, 1, 'Nested', collection.key);
   const groupCollection = makeCollection(3, 2, 'Group collection');
+  const addedFields = { ISBN: 7, publisher: 8, university: 9 };
+  const regularTypes = ['journalArticle', 'book', 'thesis'];
+  const itemFieldID = read.z.ItemFields.getID;
+  const itemFieldName = read.z.ItemFields.getName;
+  const itemTypeFields = read.z.ItemFields.getItemTypeFields;
+  read.z.ItemFields.getID = (name: keyof typeof addedFields) => addedFields[name] ?? itemFieldID(name);
+  read.z.ItemFields.getName = (id: number) => Object.keys(addedFields)[id - 7] ?? itemFieldName(id);
+  read.z.ItemFields.getItemTypeFields = (id: number) => [
+    ...itemTypeFields(id),
+    ...(id === 2 ? [7, 8] : id === 3 ? [9] : []),
+  ];
+  read.z.ItemFields.isValidForType = (field: number, id: number) =>
+    read.z.ItemFields.getItemTypeFields(id).includes(field);
+  const fieldFromBase = (type: number, field: number) =>
+    type === 3 && field === addedFields.publisher ? addedFields.university : false;
+  Object.assign(read.z.ItemFields, { getFieldIDFromTypeAndBase: fieldFromBase });
+  Object.assign(read.z.CreatorTypes, {
+    getPrimaryIDForType: (type: number) => (type === 3 ? 2 : 1),
+    getName: (id: number) => (id === 2 ? 'editor' : 'author'),
+  });
+  read.z.ItemTypes.getID = (type: string) => regularTypes.indexOf(type) + 1 || false;
+  read.z.ItemTypes.getLocalizedString = (id: number) => ['Journal article', 'Book', 'Thesis'][id - 1] ?? '';
   read.z.Item = class {
     constructor(readonly kind: string | number) {
       if (typeof kind === 'number') Object.assign(this, metadataSetters);
@@ -416,25 +461,64 @@ function nativeFixture(allowTier2 = true) {
     id = ++nextNoteId;
     key = '';
     libraryID = 0;
+    version = 0;
     deleted = false;
     parentID: number | null = null;
     tags = [];
     collectionIDs = [];
     title = 'Generated note';
-    fields = {};
+    fields: Record<string, string> = {};
     creators = [];
     get itemType() {
-      return this.kind === 1 ? 'journalArticle' : this.kind === 2 ? 'book' : 'note';
+      return typeof this.kind === 'number' ? regularTypes[this.kind - 1] : 'note';
     }
     isRegularItem = () => typeof this.kind === 'number';
     isNote = () => this.kind === 'note';
+    get itemTypeID() {
+      return this.kind;
+    }
+    getDisplayTitle = () => this.title;
+    getCollections = () => this.collectionIDs;
+    getRelations = () => ({});
+    getNotes = () =>
+      [...read.items.values()]
+        .filter((item) => item.parentID === this.id && item.isNote())
+        .map((item) => item.id);
+    getAttachments = () =>
+      [...read.items.values()]
+        .filter((item) => item.parentID === this.id && item.isAttachment())
+        .map((item) => item.id);
+    fromJSON(json: Record<string, any>) {
+      assert.equal(this.isRegularItem(), true);
+      for (const [field, value] of Object.entries(json)) {
+        if (field !== 'itemType' && field !== 'creators') {
+          assert.ok(
+            read.z.ItemFields.isValidForType(read.z.ItemFields.getID(field), this.itemTypeID as number),
+          );
+        }
+        if (field === 'creators') this.creators = value;
+        else if (field === 'title') this.title = value;
+        else if (field !== 'itemType') this.fields[field] = value;
+      }
+    }
     async loadPrimaryData() {
-      attach(this, '');
+      if (this.isNote()) attach(this, '');
       enableItem(this);
     }
     async loadDataType() {}
   };
   read.z.DB = {
+    async queryAsync(sql: string, [libraryID, ...fields]: number[]) {
+      assert.match(sql, /WHERE items\.libraryID = \?/);
+      return [...read.items.values()]
+        .filter((item) => item.libraryID === libraryID && !item.deleted)
+        .flatMap((item) =>
+          fields.flatMap((fieldID) => {
+            const value = item.getField(read.z.ItemFields.getName(fieldID));
+            return value ? [{ key: item.key, itemTypeID: item.itemTypeID, fieldID, value }] : [];
+          }),
+        );
+    },
     addCurrentCallback(type: string, callback: () => void) {
       assert.equal(type, 'rollback');
       rollback.push(callback);
@@ -459,6 +543,7 @@ function nativeFixture(allowTier2 = true) {
       } catch (error) {
         if (!committed) {
           stagedMetadata.clear();
+          stagedItemState.clear();
           for (const callback of rollback) callback();
         }
         throw error;
@@ -466,11 +551,51 @@ function nativeFixture(allowTier2 = true) {
         staged = undefined;
         stagedObjects.clear();
         stagedMetadata.clear();
+        stagedItemState.clear();
         rollback.length = 0;
       }
     },
   };
-  const f = fixture(new NativeNoteAdapter(read.z, hash));
+  const translator = new Map<string, () => unknown[] | Promise<unknown[]>>();
+  const lookupCalls: Record<string, string>[] = [];
+  const lookupTimers = new Set<() => void>();
+  read.z.Translate = {
+    Search: class {
+      identifier: Record<string, string> = {};
+      ERROR_NO_RESULTS = 'No items returned from any translator';
+      complete(_success: boolean, _error?: Error) {}
+      setIdentifier(identifier: Record<string, string>) {
+        this.identifier = identifier;
+      }
+      async getTranslators() {
+        return ['generated'];
+      }
+      setTranslator(translators: string[]) {
+        assert.deepEqual(translators, ['generated']);
+      }
+      async translate(options: object) {
+        assert.deepEqual(options, { libraryID: false, saveAttachments: false, saveNotes: false });
+        lookupCalls.push(this.identifier);
+        try {
+          const result = await translator.get(Object.values(this.identifier)[0]!)?.();
+          if (result?.length) return result;
+          this.complete(true);
+        } catch (error) {
+          this.complete(false, error as Error);
+        }
+        throw this.ERROR_NO_RESULTS;
+      }
+    },
+  };
+  const f = fixture(
+    new NativeNoteAdapter(read.z, hash, (callback, ms) => {
+      assert.equal(ms, LOOKUP_MS);
+      lookupTimers.add(callback);
+      return () => {
+        lookupTimers.delete(callback);
+      };
+    }),
+  );
   read.enable(binding.scope, f.client);
   const identity = (note: any) => ({ libraryID: note.libraryID, key: note.key });
   const update = (note: any, body: string) => {
@@ -506,6 +631,9 @@ function nativeFixture(allowTier2 = true) {
     groupCollection,
     makeCollection,
     unloadedCollections,
+    translator,
+    lookupCalls,
+    lookupTimers,
     saves: () => saves,
     afterNativeSave: (fn: typeof afterNativeSave) => {
       afterNativeSave = fn;
@@ -530,7 +658,7 @@ test('capabilities declare a tier, object set, input schema and reversible strat
   }
   assert.deepEqual(
     capabilityCatalog.filter(isWriteCapability).map((entry) => entry.id),
-    ['note.create', 'note.append', 'note.replace', ...libraryChangeIds, 'metadata.edit'],
+    ['note.create', 'note.append', 'note.replace', ...libraryChangeIds, 'metadata.edit', ADD_BY_IDENTIFIER],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
   const futureMetadata = {
@@ -538,6 +666,650 @@ test('capabilities declare a tier, object set, input schema and reversible strat
     id: 'metadata.edit',
   };
   assert.equal(allowsAutomatic(futureMetadata), false);
+});
+
+const identifierAdd = (type: string, value: string, library = 1) => ({
+  capability: ADD_BY_IDENTIFIER,
+  library,
+  identifier: { type, value },
+});
+const generateArticle = (DOI = '10.1234/generated') => ({
+  itemType: 'journalArticle',
+  title: 'Generated translation',
+  creators: [
+    { creatorType: 'author', firstName: 'Test', lastName: 'Author' },
+    { creatorType: 'editor', lastName: 'Generated group', fieldMode: 1 },
+  ],
+  DOI,
+  date: '2026',
+  publicationTitle: 'Generated journal',
+  abstractNote: 'ABSTRACT_ONLY_IN_MEMORY_UNTIL_SAVE',
+  attachments: [{ url: 'https://example.invalid/generated.pdf' }],
+  notes: [{ note: 'TRANSLATOR_NOTE_NEVER_SAVED' }],
+  parentItem: 'UNSCOPED',
+  collections: ['EXTERNAL'],
+  tags: ['TRANSLATOR_TAG_NEVER_SAVED'],
+});
+
+test('identifier inputs canonicalize resolver DOI, ISBN checksums, PMID and both arXiv styles', () => {
+  for (const [type, value, expected] of [
+    ['doi', ' https://DX.DOI.org/10.1234/UP%2FCase?ref=generated ', '10.1234/up/case?ref=generated'],
+    ['doi', 'https://doi.org/10.1234/Example?part=A%2FB#C%2CD;', '10.1234/example?part=a/b#c,d'],
+    ['doi', 'doi.org/10.1234/Example%3Fpart%23section', '10.1234/example?part#section'],
+    ['doi', '10.1234/Example.,;', '10.1234/example'],
+    ['doi', '10.1234/Example.1', '10.1234/example.1'],
+    ['doi', 'DOI: 10.1234/Example', '10.1234/example'],
+    ['doi', 'https://www.doi.org/10.1234/Example', '10.1234/example'],
+    ['doi', 'www.doi.org/10.1234/Example', '10.1234/example'],
+    ['doi', 'doi.org/10.1234/Example', '10.1234/example'],
+    ['doi', 'info:doi/10.1234/Example', '10.1234/example'],
+    ['doi', 'urn:doi:10.1234/Example', '10.1234/example'],
+    ['isbn', '0-306-40615-2', '9780306406157'],
+    ['isbn', '0 8044 2957 x', '9780804429573'],
+    ['isbn', '979-10-90636-07-1', '9791090636071'],
+    ['pmid', ' 12345678 ', '12345678'],
+    ['arxiv', 'arXiv: 2601.01234V2', '2601.01234v2'],
+    ['arxiv', 'math.gt/0309136v1', 'math.GT/0309136v1'],
+    ['arxiv', 'hep-th/9901001', 'hep-th/9901001'],
+  ] as const)
+    assert.deepEqual(identifierInput({ type, value }), { type, value: expected });
+  for (const [type, value] of [
+    ['doi', 'https://example.invalid/10.1234/wrong-host'],
+    ['doi', 'https://doi.org/10.1234/Example#%ZZ'],
+    ['doi', '10.1234/with space'],
+    ['isbn', '0306406153'],
+    ['isbn', '9780306406158'],
+    ['isbn', '1234567890128'],
+    ['pmid', '123+45'],
+    ['arxiv', '2613.12345'],
+    ['arxiv', 'hep-th/9913001'],
+    ['arxiv', '2601.12345v0'],
+    ['url', 'https://example.invalid/'],
+  ])
+    assert.throws(() => identifierInput({ type, value }), /INVALID_INPUT/);
+});
+
+test('identifier review uses in-memory metadata and saves a single regular item in the chosen collection', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.translator.set('10.1234/generated', () => [generateArticle()]);
+  const pending = await f.prepare([
+    { ...identifierAdd('doi', 'https://doi.org/10.1234/GENERATED'), collection: f.identity(f.nested) },
+  ]);
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.items[0]!.tier, 1);
+  assert.deepEqual(f.lookupCalls, [{ DOI: '10.1234/generated' }]);
+  assert.equal(f.saves(), 0);
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.identifierPreview, {
+    title: 'Generated translation',
+    creators: 'Author, Test (author), Generated group [single field] (editor)',
+    year: '2026',
+    publication: 'Generated journal',
+    itemType: 'Journal article',
+  });
+  assert.equal(f.engine.pending()[0]?.items[0]?.labels?.collectionPath, 'Generated collection › Nested');
+  assert.doesNotMatch(JSON.stringify(f.snapshot()), /ABSTRACT_ONLY|TRANSLATOR_|generated\.pdf/);
+  const committed = await f.confirm(pending);
+  assert.equal(committed.state, 'committed');
+  assert.equal(committed.approval, 'user');
+  assert.equal(f.lookupCalls.length, 1);
+  assert.equal(f.saves(), 1);
+  const created = [...f.read.items.values()].find((item) => item.key === committed.items[0]!.target!.key)!;
+  assert.equal(created.getField('abstractNote'), generateArticle().abstractNote);
+  assert.equal(created.parentID, null);
+  assert.deepEqual(created.getTags(), []);
+  assert.deepEqual(created.getCollections(), [f.nested.id]);
+  assert.deepEqual(created.getNotes(), []);
+  assert.deepEqual(created.getAttachments(), []);
+  assert.match(f.log().batches[0]?.items[0]?.afterGuard ?? '', /^[a-f0-9]{64}$/);
+  assert.deepEqual(committed.items[0]!.details, {
+    identifier: { type: 'doi', value: '10.1234/generated' },
+    duplicateKey: null,
+  });
+  assert.deepEqual((await f.engine.list(f.client, 1)).batches[0]?.capabilities, [ADD_BY_IDENTIFIER]);
+  const undo = await f.undo({ batchId: committed.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(created.deleted, true);
+  assert.equal(f.lookupCalls.length, 1);
+  assert.equal((await f.engine.status(f.client, committed.batchId)).items[0]!.undoState, 'undone');
+});
+
+test('identifier lookup failures settle per item and survive confirmation and restart', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.translator.set('10.1234/generated', () => [generateArticle()]);
+  f.translator.set('2345', () => {
+    throw new Error('private simulated provider failure');
+  });
+  const started = gate();
+  f.translator.set('2601.12345v2', () => {
+    started.release();
+    return new Promise(() => {});
+  });
+  const request = f.prepare([
+    identifierAdd('pmid', '1234'),
+    identifierAdd('doi', '10.1234/generated'),
+    identifierAdd('arxiv', '2601.12345v2'),
+    identifierAdd('pmid', '2345'),
+  ]);
+  await started.wait;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(f.lookupTimers.size, 1);
+  for (const timeout of f.lookupTimers) timeout();
+  const batch = await request;
+  assert.deepEqual(
+    batch.items.map((row) => row.failureCode),
+    ['NOT_FOUND', null, 'TIMEOUT', 'LOOKUP_FAILED'],
+  );
+  assert.deepEqual(f.lookupCalls.map((input) => Object.keys(input)[0]).sort(), [
+    'DOI',
+    'PMID',
+    'PMID',
+    'arXiv',
+  ]);
+  assert.equal(f.lookupTimers.size, 0);
+  assert.equal(batch.state, 'pending');
+  const review = f.engine.pending()[0]!;
+  assert.deepEqual(
+    review.items.map((row) => row.id),
+    [batch.items[1]!.itemId],
+  );
+  assert.equal(batch.items[0]!.target, null);
+  const committed = await f.confirm(
+    batch,
+    review.items.map((row) => row.id),
+  );
+  assert.equal(committed.state, 'committed');
+  assert.deepEqual(
+    committed.items.map((row) => row.state),
+    ['failed', 'committed', 'failed', 'failed'],
+  );
+  assert.doesNotMatch(JSON.stringify(f.snapshot()), /private simulated/);
+  const allFailed = await f.prepare([identifierAdd('pmid', '1234')]);
+  assert.equal(allFailed.state, 'failed');
+  assert.equal(allFailed.approval, null);
+  assert.ok(allFailed.finishedAt);
+  const restarted = new LibraryOperations(f.ports);
+  t.after(() => restarted.close());
+  await restarted.initialize();
+  assert.deepEqual(await restarted.status(f.client, committed.batchId), committed);
+  assert.deepEqual(await restarted.status(f.client, allFailed.batchId), allFailed);
+});
+
+test('identifier prepares validate local failures first and keep lookup charges for rejected batches', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const proposal = Array.from({ length: IDENTIFIER_BATCH_ITEMS }, (_, i) => {
+    const pmid = String(i + 1);
+    f.translator.set(pmid, () => [generateArticle()]);
+    return identifierAdd('pmid', pmid);
+  });
+  for (let i = 0; i < 3; i++) {
+    await assert.rejects(
+      f.prepare([
+        identifierAdd('doi', 'doi.org/10.1234/Example'),
+        identifierAdd('doi', 'urn:doi:10.1234/example'),
+      ]),
+      { code: 'INVALID_INPUT' },
+    );
+    await assert.rejects(f.prepare([...proposal, { ...f.append(f.first), baseEtag: hash('stale') }]), {
+      code: 'STATE_CHANGED',
+    });
+  }
+  assert.equal(f.lookupCalls.length, 0);
+  assert.deepEqual(f.log().rate, []);
+
+  for (let i = 0; i < HOURLY_ITEMS / proposal.length; i++)
+    await assert.rejects(f.prepare(proposal), { code: 'INVALID_INPUT' });
+  assert.deepEqual(f.log().batches, []);
+  assert.equal(
+    f.log().rate.reduce((sum, { count }) => sum + count, 0),
+    HOURLY_ITEMS,
+  );
+  await assert.rejects(f.prepare(proposal), { code: 'RATE_LIMIT' });
+  assert.equal(f.lookupCalls.length, HOURLY_ITEMS);
+});
+
+for (const change of ['pause', 'revoke'] as const) {
+  test(
+    `another client can confirm while an identifier lookup is pending and ${change} aborts the lookup`,
+    { timeout: 3000 },
+    async (t) => {
+      const f = nativeFixture(false);
+      t.after(() => f.engine.close());
+      await f.ready();
+      await f.engine.setClientWrite(f.other, true, binding);
+      const review = await f.prepare([f.create], f.other);
+      const started = gate();
+      const release = gate();
+      f.translator.set('1234', async () => {
+        started.release();
+        await release.wait;
+        return [generateArticle()];
+      });
+      const preparation = f.prepare([identifierAdd('pmid', '1234')]);
+      const cancelled = assert.rejects(preparation, { code: 'CANCELLED' });
+      try {
+        await started.wait;
+        assert.equal((await f.confirm(review, ids(review), f.other)).state, 'committed');
+        assert.equal(f.lookupTimers.size, 1);
+        if (change === 'pause') await f.engine.setClientWrite(f.client, false);
+        else await f.engine.revokeClient(f.client);
+        await cancelled;
+        assert.equal(f.lookupTimers.size, 0);
+        assert.deepEqual(f.log().batches, []);
+        assert.deepEqual(
+          f.log().rate.map(({ count }) => count),
+          [1],
+        );
+        assert.equal(f.saves(), 1);
+      } finally {
+        release.release();
+      }
+    },
+  );
+}
+
+test('only two identifier prepares per client can hold a lookup slot', { timeout: 3000 }, async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientWrite(f.other, true, binding);
+  const release = gate();
+  const started = [gate(), gate()];
+  const pending = started.map((gate, i) => {
+    const pmid = String(100 + i);
+    f.translator.set(pmid, async () => {
+      gate.release();
+      await release.wait;
+      return [];
+    });
+    return f.prepare([identifierAdd('pmid', pmid)]);
+  });
+  const done = Promise.all(pending);
+  try {
+    await Promise.all(started.map(({ wait }) => wait));
+    const third = [identifierAdd('pmid', '102')];
+    await assert.rejects(
+      f.engine.prepare(f.client, third, signal(), {
+        deadline: f.ports.now() + IDENTIFIER_SOCKET_MS,
+        start: () => assert.fail('A refused prepare must keep its original socket deadline'),
+      }),
+      { code: 'BUSY' },
+    );
+    assert.deepEqual(
+      f.log().rate.map(({ count }) => count),
+      [1, 1],
+    );
+    assert.equal(f.lookupCalls.length, 2);
+    assert.equal((await f.prepare(third, f.other)).items[0]?.failureCode, 'NOT_FOUND');
+    release.release();
+    await done;
+    assert.equal((await f.prepare(third)).items[0]?.failureCode, 'NOT_FOUND');
+    assert.deepEqual(
+      f.log().rate.map(({ count }) => count),
+      [1, 1, 1],
+    );
+  } finally {
+    release.release();
+  }
+});
+
+test('an outstanding identifier lookup reserves a pending batch slot', { timeout: 3000 }, async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  for (let i = 0; i < PENDING_BATCHES - 1; i++) await f.prepare([f.create]);
+  const started = gate();
+  const release = gate();
+  f.translator.set('1234', async () => {
+    started.release();
+    await release.wait;
+    return [generateArticle()];
+  });
+  const preparation = f.prepare([identifierAdd('pmid', '1234')]);
+  try {
+    await started.wait;
+    await assert.rejects(f.prepare([f.create]), { code: 'BUSY' });
+    await assert.rejects(f.prepare([identifierAdd('pmid', '4321')]), { code: 'BUSY' });
+    assert.equal(f.log().rate.length, PENDING_BATCHES);
+    assert.equal(f.lookupCalls.length, 1);
+    release.release();
+    assert.equal((await preparation).state, 'pending');
+    assert.equal(f.log().batches.length, PENDING_BATCHES);
+  } finally {
+    release.release();
+  }
+});
+
+test('identifier prepare revalidates the scoped binding after lookup', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.translator.set('1234', () => {
+    f.setAccess(libraryBinding({ ...binding.scope, notes: false }, binding.identities));
+    return [generateArticle()];
+  });
+  await assert.rejects(f.prepare([identifierAdd('pmid', '1234')]), { code: 'FORBIDDEN' });
+  assert.deepEqual(f.log().batches, []);
+  assert.equal(f.saves(), 0);
+});
+
+for (const delay of ['lookup', 'persistence'] as const) {
+  test(`identifier prepare refuses automatic execution when ${delay} consumes the response margin`, async (t) => {
+    const f = nativeFixture(false);
+    t.after(() => f.engine.close());
+    await f.ready();
+    await f.engine.setClientAutomatic(f.client, ADD_BY_IDENTIFIER, true);
+    const consumeMargin = () => f.advance(IDENTIFIER_SOCKET_MS - 1000);
+    let started = false;
+    f.translator.set('1234', async () => {
+      assert.equal(started, true);
+      if (delay === 'lookup') await consumeMargin();
+      return [generateArticle()];
+    });
+    if (delay === 'persistence') {
+      f.beforeStoreSave(async (value) => {
+        if (value.clients[0]?.batches.some(({ state }) => state === 'pending')) await consumeMargin();
+      });
+    }
+    await assert.rejects(
+      f.engine.prepare(f.client, [identifierAdd('pmid', '1234')], signal(), {
+        deadline: f.ports.now() + IDENTIFIER_SOCKET_MS,
+        start: () => {
+          started = true;
+        },
+      }),
+      { code: 'TIMEOUT' },
+    );
+    assert.equal(f.engine.pending().length, 0);
+    assert.deepEqual(
+      f.log().batches.map(({ state }) => state),
+      delay === 'lookup' ? [] : ['cancelled'],
+    );
+    assert.equal(f.saves(), 0);
+  });
+}
+
+test('aborting prepare discards an in-flight lookup and its late result', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const started = gate();
+  const release = gate();
+  f.translator.set('10.1234/generated', async () => {
+    started.release();
+    await release.wait;
+    return [generateArticle()];
+  });
+  const controller = new AbortController();
+  const preparation = f.engine.prepare(
+    f.client,
+    [identifierAdd('doi', '10.1234/generated')],
+    controller.signal,
+  );
+  await started.wait;
+  controller.abort();
+  await assert.rejects(preparation, /CANCELLED/);
+  release.release();
+  assert.equal(f.lookupTimers.size, 0);
+  assert.equal(f.saves(), 0);
+  assert.deepEqual(f.log().batches, []);
+  assert.deepEqual(
+    f.log().rate.map(({ count }) => count),
+    [1],
+  );
+});
+
+for (const scenario of [
+  {
+    type: 'doi',
+    value: '10.1234/generated',
+    field: 'DOI',
+    legacy: 'https://doi.org/10.1234/GENERATED',
+    kind: 'journalArticle',
+  },
+  {
+    type: 'isbn',
+    value: '9780306406157',
+    field: 'ISBN',
+    legacy: 'ISBN: 0-306-40615-2 (hardcover)',
+    kind: 'book',
+  },
+  {
+    type: 'doi',
+    value: '10.1234/generated',
+    field: 'extra',
+    legacy: 'Other: value\r\nDOI: doi.org/10.1234/GENERATED',
+    kind: 'book',
+  },
+  {
+    type: 'doi',
+    value: '10.1234/generated',
+    field: 'extra',
+    legacy: 'DOI: info:doi/10.1234/GENERATED.,;',
+    kind: 'journalArticle',
+  },
+]) {
+  test(`identifier adds refuse ${scenario.field} duplicates at prepare and execute`, async (t) => {
+    const f = nativeFixture(false);
+    t.after(() => f.engine.close());
+    await f.ready();
+    const input = identifierAdd(scenario.type, scenario.value);
+    f.translator.set(scenario.value, () => [
+      scenario.type === 'isbn'
+        ? { itemType: 'book', title: 'Generated book', ISBN: '0-306-40615-2' }
+        : generateArticle(),
+    ]);
+    const trashed = f.read.add(754, scenario.kind);
+    trashed.fields[scenario.field] = scenario.legacy;
+    trashed.deleted = true;
+    const waiting = await f.prepare([input]);
+    assert.equal(waiting.state, 'pending');
+    const found = f.read.add(755, scenario.kind);
+    found.fields[scenario.field] = scenario.legacy;
+    const rejected = await f.confirm(waiting);
+    assert.equal(rejected.state, 'conflict');
+    const already = await f.prepare([input]);
+    assert.equal(already.state, 'failed');
+    for (const batch of [rejected, already]) {
+      assert.equal(batch.items[0]?.failureCode, 'DUPLICATE');
+      assert.deepEqual(batch.items[0]?.details, { identifier: input.identifier, duplicateKey: found.key });
+      assert.equal(batch.items[0]?.target, null);
+    }
+    assert.equal(f.lookupCalls.length, 1);
+    assert.equal(f.saves(), 0);
+  });
+}
+
+test('fetched DOI is checked for duplicates even when the lookup is by PMID', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const found = f.read.add(755);
+  found.fields.DOI = '10.1234/generated';
+  f.translator.set('12345', () => [generateArticle()]);
+  const result = await f.prepare([identifierAdd('pmid', '12345')]);
+  assert.equal(result.items[0]?.failureCode, 'DUPLICATE');
+  assert.deepEqual(result.items[0]?.details, {
+    identifier: { type: 'pmid', value: '12345' },
+    duplicateKey: found.key,
+  });
+  assert.equal(f.saves(), 0);
+});
+
+test('identifier lookup drops invalid translator metadata and bounds the review preview', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.translator.set('1234', () => [
+    {
+      ...generateArticle(),
+      title: 'a'.repeat(METADATA_PREVIEW_LENGTH + 10),
+      abstractNote: 'x'.repeat(64 * 1024 + 1),
+      date: '2026\u0000',
+      publisher: 'Invalid for an article',
+      accessDate: 'CURRENT_TIMESTAMP',
+      creators: [
+        { creatorType: 'invalidRole', name: 'Unknown role' },
+        { creatorType: 'author', name: 'bad\u0000name' },
+        { creatorType: 'author', firstName: 42, lastName: 'Invalid name' },
+        ...Array.from({ length: MAX_CREATORS + 1 }, (_, i) => ({
+          creatorType: 'author',
+          name: 'Creator ' + i,
+        })),
+      ],
+    },
+  ]);
+  const batch = await f.prepare([identifierAdd('pmid', '1234')]);
+  const preview = f.engine.pending()[0]!.items[0]!;
+  assert.equal(preview.identifierOmissions, 'abstractNote, accessDate, creators, date, publisher');
+  assert.equal(preview.identifierPreview?.title?.length, METADATA_PREVIEW_LENGTH);
+  assert.equal(preview.identifierPreview?.creators?.length, METADATA_PREVIEW_LENGTH);
+  assert.equal((await f.confirm(batch)).state, 'committed');
+  const saved = [...f.read.items.values()].find((item) => item.key === batch.items[0]?.target?.key)!;
+  assert.deepEqual(Object.keys(saved.fields).sort(), ['DOI', 'publicationTitle']);
+  assert.equal(saved.getDisplayTitle().length, METADATA_PREVIEW_LENGTH + 10);
+  assert.equal(saved.creators.length, MAX_CREATORS);
+  assert.equal(saved.creators[0].name, 'Creator 0');
+  assert.equal(saved.creators.at(-1).name, 'Creator ' + (MAX_CREATORS - 1));
+});
+
+test('identifier imports preserve DOI and ISBN in Extra and map base fields and the primary creator', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const doi = '10.1234/request?part=1#section';
+  const isbn = '9780306406157';
+  f.translator.set(doi, () => [
+    {
+      itemType: 'thesis',
+      title: 'Generated thesis',
+      publisher: 'Generated university',
+      creators: [{ firstName: 'Test', lastName: 'Creator' }],
+      extra: 'Translator note',
+      DOI: 'urn:doi:10.1234/provider',
+      ISBN: '0-8044-2957-X',
+    },
+  ]);
+  f.translator.set(isbn, () => [{ itemType: 'thesis', title: 'Generated second thesis' }]);
+  const doiInput = identifierAdd('doi', 'https://doi.org/' + doi + '.');
+  const isbnInput = identifierAdd('isbn', '0-306-40615-2');
+  const first = await f.prepare([doiInput]);
+  const review = f.engine.pending()[0]?.items[0];
+  assert.equal(review?.identifierOmissions, undefined);
+  assert.equal(review?.identifierPreview?.publication, 'Generated university');
+  assert.equal(review?.identifierPreview?.creators, 'Creator, Test (editor)');
+  const committed = await f.confirm(first);
+  const second = await f.confirm(await f.prepare([isbnInput]));
+  assert.equal(committed.state, 'committed');
+  assert.equal(second.state, 'committed');
+  const firstKey = committed.items[0]?.target?.key;
+  const secondKey = second.items[0]?.target?.key;
+  const items = [...f.read.items.values()];
+  const saved = items.find((item) => item.key === firstKey);
+  assert.deepEqual(saved?.fields, {
+    university: 'Generated university',
+    extra: 'Translator note\nDOI: ' + doi + '\nDOI: 10.1234/provider\nISBN: 9780804429573',
+  });
+  assert.equal(items.find((item) => item.key === secondKey)?.getField('extra'), 'ISBN: ' + isbn);
+  for (const [input, expected] of [
+    [doiInput, firstKey],
+    [identifierAdd('doi', '10.1234/provider,'), firstKey],
+    [identifierAdd('isbn', '0-8044-2957-X'), firstKey],
+    [isbnInput, secondKey],
+  ] as const) {
+    const batch = await f.prepare([input]);
+    assert.equal(batch.items[0]?.failureCode, 'DUPLICATE');
+    assert.equal((batch.items[0]?.details as { duplicateKey: string }).duplicateKey, expected);
+  }
+  assert.equal(f.lookupCalls.length, 2);
+});
+
+test('identifier batch limits, scoped collections and personal and group approval are enforced', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const addBook = identifierAdd('isbn', '0-306-40615-2');
+  f.translator.set('9780306406157', () => [
+    { itemType: 'book', title: 'Generated book', ISBN: '0-306-40615-2' },
+  ]);
+  await assert.rejects(f.prepare(Array(11).fill(addBook)), /INVALID_INPUT/);
+  await assert.rejects(f.prepare([{ ...addBook, collection: f.identity(f.groupCollection) }]), /FORBIDDEN/);
+  await assert.rejects(
+    f.prepare([{ ...addBook, collection: { libraryID: 1, key: 'NOTFOUND' } }]),
+    /FORBIDDEN/,
+  );
+  assert.equal(f.lookupCalls.length, 0);
+  const access = libraryBinding({ ...binding.scope, libraries: [1, 2] }, [
+    ...binding.identities,
+    { libraryID: 2, type: 'group', groupID: 200 },
+  ]);
+  f.setAccess(access);
+  f.read.z.Libraries.get(2).editable = true;
+  await f.engine.setClientWrite(f.client, true, access);
+  await f.engine.setClientAutomatic(f.client, ADD_BY_IDENTIFIER, true);
+  const group = { ...addBook, library: 2, collection: f.identity(f.groupCollection) };
+  await assert.rejects(f.prepare([group]), /FORBIDDEN/);
+  await f.engine.setClientTier2(f.client, true);
+  const groupBatch = await f.prepare([group]);
+  assert.equal(groupBatch.items[0]?.tier, 2);
+  assert.equal(f.engine.pending()[0]?.id, groupBatch.batchId);
+  assert.equal((await f.confirm(groupBatch)).approval, 'user');
+  const personal = await f.prepare([addBook]);
+  const committed = await f.engine.status(f.client, personal.batchId);
+  assert.equal(committed.approval, 'automatic');
+  assert.equal(committed.state, 'committed');
+  const saved = [...f.read.items.values()].find((item) => item.key === committed.items[0]?.target?.key);
+  assert.equal(saved?.getField('ISBN'), '9780306406157');
+});
+
+test('undo of identifier creation conflicts on metadata edits and newly added children', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  for (const [index, suffix] of ['edited', 'child'].entries()) {
+    const doi = '10.1234/' + suffix;
+    f.translator.set(doi, () => [generateArticle(doi)]);
+    const committed = await f.confirm(await f.prepare([identifierAdd('doi', doi)]));
+    const created = [...f.read.items.values()].find((item) => item.key === committed.items[0]?.target?.key)!;
+    const undo = await f.undo({ batchId: committed.batchId });
+    if (suffix === 'edited') {
+      created.setField('title', 'User edit');
+      created.commitOutside();
+    } else {
+      f.read.add(756 + index, 'attachment', 1, created.id).deleted = true;
+    }
+    const result = await f.confirm(undo);
+    assert.equal(result.state, 'conflict');
+    assert.equal(result.items[0]?.failureCode, 'STATE_CHANGED');
+    assert.equal(created.deleted, false);
+  }
+});
+
+test('more than ten identifier creations can be undone in one batch without lookups', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const adds = Array.from({ length: IDENTIFIER_BATCH_ITEMS + 1 }, (_, i) => {
+    const doi = '10.1234/generated-' + i;
+    f.translator.set(doi, () => [generateArticle(doi)]);
+    return identifierAdd('doi', doi);
+  });
+  const first = await f.confirm(await f.prepare(adds.slice(0, IDENTIFIER_BATCH_ITEMS)));
+  const last = await f.confirm(await f.prepare(adds.slice(IDENTIFIER_BATCH_ITEMS)));
+  const undo = await f.undo({ itemIds: [...ids(first), ...ids(last)] });
+  assert.equal(undo.items.length, adds.length);
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(f.lookupCalls.length, adds.length);
+  const keys = new Set(undo.items.map(({ target }) => target?.key));
+  assert.equal(
+    [...f.read.items.values()].filter((item) => keys.has(item.key) && item.deleted).length,
+    adds.length,
+  );
 });
 
 test('note input requires an append etag and limits nonblank text to 64 KiB UTF-8', () => {
@@ -890,7 +1662,7 @@ test('created collection undo conflicts after a rename, move or membership chang
     const batch = await f.prepare([{ capability: 'collection.create', library: 1, name: 'Metrics' }]);
     assert.equal((await f.confirm(batch)).state, 'committed');
     const created = [...f.read.collections.values()].find(
-      (entry) => entry.key === batch.items[0]!.target.key,
+      (entry) => entry.key === batch.items[0]!.target!.key,
     );
     if (outside === 'rename') created.name = 'Outside name';
     if (outside === 'move') created.parentKey = f.collection.key;
@@ -958,7 +1730,7 @@ test('an own-note tag continues provenance for automatic append and create undo 
   await f.ready();
   const creation = await f.prepare([f.create]);
   assert.equal((await f.confirm(creation)).state, 'committed');
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const before = f.append(note).baseEtag;
   const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
   assert.equal((await f.confirm(tag)).state, 'committed');
@@ -988,7 +1760,7 @@ test('a saved outside edit between creation and tagging breaks provenance and bl
   await f.ready();
   const creation = await f.prepare([f.create]);
   await f.confirm(creation);
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   f.update(note, '<p>Outside edit</p>');
   const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
   assert.equal((await f.confirm(tag)).state, 'committed');
@@ -1007,7 +1779,7 @@ test('an append inverse follows its own tag changes and restores the prior body'
   await f.ready();
   const creation = await f.prepare([f.create]);
   await f.confirm(creation);
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const original = note.getNote();
   const appended = await f.prepare([f.append(note)]);
   await f.confirm(appended);
@@ -1250,7 +2022,7 @@ test('one selected etag conflict rolls back the batch and identifies the mismatc
   assert.equal(f.saves(), 0);
   assert.equal(f.transactions(), 1);
   assert.equal(f.durable.get(f.second.key)!.body, original);
-  assert.equal(f.durable.has(pending.items[0]!.target.key), false);
+  assert.equal(f.durable.has(pending.items[0]!.target!.key), false);
 });
 
 test('cancel, expiry, aborted prepare and scope loss cannot start a save', async (t) => {
@@ -1310,7 +2082,7 @@ test('undo restores exact append HTML and trashes the note this client created',
   t.after(() => f.engine.close());
   await f.ready();
   const forward = await f.confirm(await f.prepare([f.create, f.append(f.first)]));
-  const createdKey = forward.items[0]!.target.key;
+  const createdKey = forward.items[0]!.target!.key;
   const undo = await f.undo({ batchId: forward.batchId });
   assert.deepEqual(
     undo.items.map((row) => row.reverses),
@@ -1356,7 +2128,7 @@ test('an undo etag conflict reverts no other selected item; an explicit single i
     ['failed', 'conflict'],
   );
   assert.equal(f.durable.get(f.first.key)!.body, 'user edit after append');
-  assert.equal(f.durable.get(forward.items[0]!.target.key)!.deleted, false);
+  assert.equal(f.durable.get(forward.items[0]!.target!.key)!.deleted, false);
   const single = await f.undo({ itemIds: [ids(forward)[0]!] });
   assert.equal((await f.confirm(single)).state, 'committed');
 });
@@ -1519,7 +2291,7 @@ test('an occupied create key conflicts and a native setter failure is definite',
   await f.ready();
   const waiting = await f.prepare([f.create]);
   const userItem = f.read.add(888);
-  userItem.key = waiting.items[0]!.target.key;
+  userItem.key = waiting.items[0]!.target!.key;
   assert.equal((await f.confirm(waiting)).state, 'conflict');
   f.read.z.Utilities.generateObjectKey = () => userItem.key;
   await assert.rejects(f.prepare([f.create]), /STATE_CHANGED/);
@@ -1653,7 +2425,7 @@ test('the authenticated bridge exposes only prepare, result, list and undo opera
   try {
     const reader = await pair(),
       writer = await pair();
-    const call = (request: object) =>
+    const call = (request: object, startIdentifierPrepare?: () => void) =>
       h.router.handle(
         {
           operation: 'bridge.call',
@@ -1662,6 +2434,7 @@ test('the authenticated bridge exposes only prepare, result, list and undo opera
           request,
         },
         signal(),
+        startIdentifierPrepare,
       );
     const writable = async (token: string) =>
       ((await call({ operation: 'client.status', token })) as { noteWrite: boolean }).noteWrite;
@@ -1684,6 +2457,20 @@ test('the authenticated bridge exposes only prepare, result, list and undo opera
     assert.deepEqual(await prepare(writer.token, [{ capability: 'trash.empty' }]), {
       error: 'INVALID_INPUT',
     });
+    const identifierRequest = {
+      operation: 'operation.prepare',
+      token: writer.token,
+      items: [identifierAdd('pmid', '1234')],
+    };
+    assert.deepEqual(await call(identifierRequest), { error: 'INVALID_INPUT' });
+    let identifierStarted = false;
+    assert.deepEqual(
+      await call({ ...identifierRequest, deadline: time + 1000 }, () => {
+        identifierStarted = true;
+      }),
+      { error: 'TIMEOUT' },
+    );
+    assert.equal(identifierStarted, true);
     let notifications = 0;
     const remove = h.backend.onNotePending(() => {
       notifications++;
@@ -1772,7 +2559,7 @@ test('automatic permission is per capability, including mixed eligible tier 1 ba
   await assert.rejects(f.engine.setClientAutomatic(f.client, 'metadata.edit', true), /FORBIDDEN/);
   const initial = await f.prepare([f.create]);
   assert.equal((await f.engine.status(f.client, initial.batchId)).state, 'committed');
-  const note = f.durable.get(initial.items[0]!.target.key)!.item;
+  const note = f.durable.get(initial.items[0]!.target!.key)!.item;
 
   const manualAppend = await f.prepare([f.append(note)]);
   assert.equal(f.engine.pending()[0]?.id, manualAppend.batchId);
@@ -1836,7 +2623,7 @@ test('an append stays tier 1 only for a note with this client’s intact creatio
   await f.ready();
   await f.engine.setClientAutomatic(f.client, 'note.append', true);
   const created = await f.confirm(await f.prepare([f.create]));
-  const own = f.durable.get(created.items[0]!.target.key)!.item;
+  const own = f.durable.get(created.items[0]!.target!.key)!.item;
 
   const first = await f.prepare([f.append(own)]);
   assert.equal(first.items[0]?.tier, 1);
@@ -2211,7 +2998,7 @@ test('replacement of an own note is automatic, continues provenance, and undoes 
   t.after(() => f.engine.close());
   await f.ready();
   const created = await f.confirm(await f.prepare([f.create]));
-  const own = f.durable.get(created.items[0]!.target.key)!.item;
+  const own = f.durable.get(created.items[0]!.target!.key)!.item;
   const appended = await f.confirm(await f.prepare([f.append(own, 'First & second')]));
   assert.equal(appended.state, 'committed');
   const html = own.getNote();
@@ -2243,7 +3030,7 @@ test('replacement of a user-created or externally edited note requires tier 2 an
   await f.ready();
   await f.engine.setClientAutomatic(f.client, 'note.replace', true);
   const created = await f.confirm(await f.prepare([f.create]));
-  const own = f.durable.get(created.items[0]!.target.key)!.item;
+  const own = f.durable.get(created.items[0]!.target!.key)!.item;
   f.update(own, original);
   const edits = [own, f.first].map((note) => ({
     ...f.append(note, 'Replacement'),
@@ -2276,7 +3063,7 @@ test('another client’s note remains tier 2 for note replacement', async (t) =>
   await f.engine.setClientWrite(f.other, true, binding);
   const creation = await f.prepare([f.create], f.other);
   assert.equal((await f.confirm(creation, ids(creation), f.other)).state, 'committed');
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const change = { ...f.append(note, 'Replacement'), capability: 'note.replace' };
   await f.engine.setClientAutomatic(f.client, 'note.replace', true);
   await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
@@ -2292,7 +3079,7 @@ test('undoing a replacement preserves provenance for the next automatic replacem
   t.after(() => f.engine.close());
   await f.ready();
   const creation = await f.confirm(await f.prepare([f.create]));
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const originalHTML = note.getNote();
   await f.engine.setClientAutomatic(f.client, 'note.replace', true);
   const replace = (text: string) => f.prepare([{ ...f.append(note, text), capability: 'note.replace' }]);
@@ -2320,7 +3107,7 @@ test('large automatic replacement batches evict oldest previews before undo data
     await f.prepare(Array.from({ length: BATCH_ITEMS }, () => ({ ...f.create, text }))),
   );
   assert.equal(created.state, 'committed');
-  const notes = created.items.map(({ target }) => f.durable.get(target.key)!.item);
+  const notes = created.items.map(({ target }) => f.durable.get(target!.key)!.item);
   const originalHTML = notes[0].getNote();
   await f.engine.setClientAutomatic(f.client, 'note.replace', true);
   const replacements: string[] = [];
@@ -2457,7 +3244,7 @@ test('missing undo data forces review of the whole eligible batch and still perm
   const large = '\n'.repeat(NOTE_TEXT_BYTES - 1) + 'x';
   const creation = await f.prepare([{ ...f.create, text: large }]);
   await f.engine.status(f.client, creation.batchId);
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   for (let i = 0; i < 2; i++) {
     const pending = await f.prepare([f.append(note, large)]);
     assert.equal((await f.engine.status(f.client, pending.batchId)).state, 'committed');
@@ -2494,7 +3281,7 @@ test('a queued append to the client’s note still reports a native conflict whe
   t.after(() => f.engine.close());
   await f.ready();
   const creation = await f.confirm(await f.prepare([f.create]));
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const first = await f.prepare([f.append(note, 'first')]);
   const second = await f.prepare([f.append(note, 'stale')]);
   assert.equal((await f.confirm(first)).state, 'committed');
@@ -2508,7 +3295,7 @@ test('an expired creation record makes a matching later client etag insufficient
   t.after(() => f.engine.close());
   await f.ready();
   const creation = await f.confirm(await f.prepare([f.create]));
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   await f.advance(REVIEW_MS);
   const append = await f.confirm(await f.prepare([f.append(note)]));
   await f.advance(RETENTION_MS - REVIEW_MS);
@@ -2523,7 +3310,7 @@ test('operator undo of a create conflicts if the user edited the created note', 
   t.after(() => f.engine.close());
   await f.ready();
   const creation = await f.confirm(await f.prepare([f.create]));
-  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   f.update(note, 'saved user edit');
   await f.engine.setClientWrite(f.client, false);
   const undo = await f.engine.undoFromSettings(f.client, { batchId: creation.batchId });
@@ -2655,7 +3442,7 @@ for (const change of ['disable capability', 'pause client'] as const) {
     assert.equal(status.state, 'failed');
     assert.equal(status.approval, 'automatic');
     assert.equal(f.saves(), 1);
-    assert.ok(pending.items.every((row) => !f.durable.has(row.target.key)));
+    assert.ok(pending.items.every((row) => !f.durable.has(row.target!.key)));
     assert.deepEqual(f.engine.settings(f.client).automaticCapabilities, []);
   });
 }

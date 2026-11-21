@@ -2,15 +2,15 @@
 
 ## Current state (2026-11-21)
 
-- Z1, Z2 and Z3a are committed. Z3b is uncommitted and awaits Claude's final review. It adds reviewed metadata and creator edits, regular-item metadata etags in `library_details`, provenance-based note replacement, and guarded undo and history previews. The second review fixes reclaim terminal history without available undo under byte pressure, refuse metadata inverses that normalize to a no-op, and allow soft hyphens and emoji tag characters alongside ZWNJ and ZWJ.
+- Z1 through Z3b are committed. Z3c is implemented and awaits Claude's independent review and commit. It adds metadata-only Zotero search translator imports by DOI, ISBN, PMID and arXiv ID, with duplicate refusal and guarded trash undo. URL adds are deferred.
 - Regression tests use generated data. Claude owns `export:local`, `verify-local` and native acceptance on a generated Zotero profile.
+- Z3c limits. Aborting stops waiting, and Zotero may finish translator requests already in flight. Duplicate detection scans library DOI, ISBN and Extra values several times per add, including once inside the write transaction. This is acceptable for typical libraries and a candidate for a future index.
 
 ## Next steps
 
-1. **Z3c.** Implement Zotero translator adds by DOI, ISBN or URL. Check identifiers for duplicates before creating items and fetch metadata only.
-2. **Z4: metrics.** The `Metrics v1` table codec from decision 13 with list, validate, definitions and propose, built on Z2 and Z3.
-3. **Z5: tier 2 and automation.** Additional explicitly confirmed user-note edits, trash, merge and collection deletion, plus Citation Tracker-triggered extraction. Reuse Z2's tier policy and review.
-4. **Native acceptance.** On a generated profile, verify metadata field validation and clearing, date normalization, personal and group review, creator ordering and name modes, stale metadata and undo conflicts, and preservation of unrelated edits on undo. In Word, refresh a document's Zotero citation and bibliography after title, date and creator edits and again after undo. Check the corresponding LibreOffice refresh. Verify replacement previews, automatic own-note replacement, exact HTML undo, and open-editor behavior for automatic append and replacement. Retain the Z3a checks for tag types, membership, empty-collection trash, cache reload and collection registry after mixed-batch rollback, tag re-add after rollback, and dateModified behavior. The user's daily Zotero requires separate approval.
+1. **Z4 metrics.** Implement the `Metrics v1` table codec from decision 13 with list, validate, definitions and propose, built on Z2 and Z3.
+2. **Z5 tier 2 and automation.** Add explicitly confirmed user-note edits, trash, merge and collection deletion, plus Citation Tracker-triggered extraction. Reuse Z2's tier policy and review.
+3. **Native acceptance.** On a generated profile, verify real DOI and ISBN lookups, duplicate refusal during preparation and approval, metadata-only creation, undo of an add and real `fromJSON` behavior with invalid-for-type fields. Retain Z3b checks for metadata normalization, creator modes, review, conflicts, citation refresh in Word and LibreOffice, and note replacement and editor behavior. Retain Z3a checks for tag types, membership, collection trash, rollback cache recovery, tag re-add and dateModified. The user's daily Zotero requires separate approval.
 
 Use Node 24.19 per process as described in AGENTS.md.
 

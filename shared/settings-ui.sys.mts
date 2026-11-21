@@ -1,5 +1,6 @@
 import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './library-read-contract.sys.mjs';
 import { describeChange, type OperationReview, type OperationResult } from './note-mutation.sys.mjs';
+import { lookupFailures, type LookupFailure } from './operation-log.sys.mjs';
 import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
 import type { UndoSelection } from './operation-log.sys.mjs';
 import type { MetadataPreview } from './item-metadata.sys.mjs';
@@ -569,7 +570,9 @@ export function mountPreferences(
                 localize(status, 'zmp-operation-state-' + item.state);
                 localize(availability, 'zmp-operation-undo-' + item.undoState);
                 const change = doc.createElementNS(html, 'span');
-                change.textContent = item.capability + ' · ' + item.target.libraryID + ':' + item.target.key;
+                change.textContent = item.target
+                  ? item.capability + ' · ' + item.target.libraryID + ':' + item.target.key
+                  : item.capability;
                 if ((item.details || item.capability === 'note.replace') && description) {
                   void description.then(
                     (entries) => {
@@ -590,6 +593,14 @@ export function mountPreferences(
                   );
                 }
                 row.append(change, ' · ', status, ' · ', availability);
+                if (lookupFailures.includes(item.failureCode as LookupFailure)) {
+                  const failure = doc.createElementNS(html, 'span');
+                  localize(
+                    failure,
+                    'zmp-identifier-failure-' + item.failureCode!.toLowerCase().replaceAll('_', '-'),
+                  );
+                  row.append(' · ', failure);
+                }
                 if (backend.undoOperation && item.undoState === 'available')
                   row.append(undo({ itemIds: [item.itemId] }, 'zmp-operation-undo-item'));
                 details.append(row);

@@ -14,6 +14,7 @@ import {
   type Creator,
   type MetadataFields,
 } from './item-metadata.sys.mjs';
+import { ADD_BY_IDENTIFIER, identifierInput, type Identifier } from './item-identifier.sys.mjs';
 
 export const NOTE_TEXT_BYTES = 64 * 1024;
 export const hashPattern = /^[a-f0-9]{64}$/;
@@ -50,7 +51,8 @@ type InputField =
   | 'noteText'
   | 'etag'
   | 'metadataFields'
-  | 'optionalCreators';
+  | 'optionalCreators'
+  | 'identifier';
 type FieldValue = {
   item: LibraryItem;
   optionalCollection: LibraryItem | undefined;
@@ -60,6 +62,7 @@ type FieldValue = {
   etag: string;
   metadataFields: MetadataFields;
   optionalCreators: Creator[] | undefined;
+  identifier: Identifier;
 };
 type Fields = Readonly<Record<string, InputField>>;
 type Input<F extends Fields> = { [K in keyof F]: FieldValue[F[K]] };
@@ -126,6 +129,16 @@ const metadataEdit = {
   objects: ['item-metadata'],
   undo: { action: 'restore-metadata', storesBefore: true },
   targetField: 'item',
+} as const satisfies Capability;
+
+const identifierAdd = {
+  id: ADD_BY_IDENTIFIER,
+  tier: 1,
+  autoAllowed: true,
+  inputSchema: { library: 'library', collection: 'optionalCollection', identifier: 'identifier' },
+  objects: ['regular-item'],
+  undo: { action: 'trash-created-item', storesBefore: false },
+  targetField: 'library',
 } as const satisfies Capability;
 
 const libraryChanges = [
@@ -205,6 +218,7 @@ export const capabilityCatalog = [
   ...noteCapabilities,
   ...libraryChanges,
   metadataEdit,
+  identifierAdd,
   {
     id: 'trash.empty',
     tier: 'reserved',
@@ -310,6 +324,7 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     etag,
     metadataFields: metadataFieldsInput,
     optionalCreators: metadataCreatorsInput,
+    identifier: identifierInput,
   };
   const input: Record<string, unknown> & { capability: string } = {
     capability: capability.id,
@@ -342,6 +357,12 @@ export function noteChange(value: unknown): NoteChange {
 export function metadataChange(value: unknown) {
   return validateWrite(value, metadataEdit) as { capability: 'metadata.edit' } & Input<
     typeof metadataEdit.inputSchema
+  >;
+}
+
+export function identifierChange(value: unknown) {
+  return validateWrite(value, identifierAdd) as { capability: typeof ADD_BY_IDENTIFIER } & Input<
+    typeof identifierAdd.inputSchema
   >;
 }
 

@@ -12,3 +12,4 @@
 - 2026-11-21: Z2 added durable note batches and etag-guarded undo, per-capability automatic opt-ins, mandatory group and user-note confirmation, and manual review when undo data cannot fit. Settings can undo paused or revoked clients’ changes, pausing clears automatic opt-ins, and batch history records the approval mode.
 - 2026-11-21: Z3a added reversible manual tag, collection membership, and collection create and rename operations, with scoped guards and automatic switches in a schema-2 operation log, continuous own-note provenance, and native cache recovery after rollback.
 - 2026-11-21: Z3b added reviewed metadata and creator edits, note replacement with provenance-based approval, and guarded undo and history previews for both.
+- 2026-11-21: Z3c added metadata-only DOI, ISBN, PMID and arXiv imports with DOI and ISBN duplicate refusal and guarded trash undo.

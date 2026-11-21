@@ -6,6 +6,7 @@ import { socketFrameRequest, frame } from '../src/socket-transport.js';
 import { requireAvailableNativePort } from '../shared/native-port-probe.sys.mjs';
 import { createNativeReadSocket } from '../shared/native-read-socket.sys.mjs';
 import { SOCKET_REQUEST_BYTES } from '../shared/bridge-protocol.sys.mjs';
+import { IDENTIFIER_SOCKET_MS } from '../shared/item-identifier.sys.mjs';
 
 async function serve(handler: (socket: Socket) => void, action: (port: number) => Promise<void>) {
   const peers = new Set<Socket>();
@@ -118,6 +119,7 @@ test('the bridge and native framing accept exactly 1 MiB and reject an oversized
   let accept!: (server: unknown, transport: object) => void;
   let input!: { read(size: number): Uint8Array };
   const requests: unknown[] = [];
+  const deadlines = new Set<number>();
   const socket = createNativeReadSocket({
     component(contract) {
       if (contract.includes('server-socket'))
@@ -144,10 +146,20 @@ test('the bridge and native framing accept exactly 1 MiB and reject an oversized
     },
     thread: {},
     asyncInput: {},
-    schedule: () => () => {},
+    schedule: (_callback, ms) => {
+      deadlines.add(ms);
+      return () => {
+        deadlines.delete(ms);
+      };
+    },
     copy: (_input, _output, done) => done(0),
-    async handle(request) {
+    async handle(request, _signal, startIdentifierPrepare) {
       requests.push(request);
+      assert.deepEqual([...deadlines], [11000]);
+      if ((request as { identifierPrepare?: boolean }).identifierPrepare) {
+        startIdentifierPrepare();
+        assert.deepEqual([...deadlines], [IDENTIFIER_SOCKET_MS]);
+      }
       return {};
     },
   });
@@ -181,16 +193,19 @@ test('the bridge and native framing accept exactly 1 MiB and reject an oversized
     });
     for (const bytes of chunks) {
       chunk = bytes;
+      assert.deepEqual([...deadlines], [11000]);
       await next.onInputStreamReady();
     }
     assert.ok(closed);
     assert.equal(socket.connections, 0);
+    assert.equal(deadlines.size, 0);
   }
   try {
     await send([outgoing.subarray(0, 3), outgoing.subarray(3, 17), outgoing.subarray(17)]);
     await send([oversized]);
     await send([Buffer.concat([outgoing, Buffer.from('x')])]);
-    assert.equal(requests.length, 1);
+    await send([frame({ identifierPrepare: true })]);
+    assert.equal(requests.length, 2);
     assert.deepEqual(requests[0], { text });
   } finally {
     socket.stop();
