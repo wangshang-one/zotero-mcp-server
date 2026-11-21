@@ -220,7 +220,6 @@ zmp-identifier-failure-duplicate = Duplicate
 zmp-identifier-failure-not-found = Identifier not found
 zmp-identifier-failure-lookup-failed = Metadata lookup failed
 zmp-identifier-failure-timeout = Metadata lookup timed out
-zmp-change-creators = Creators
 zmp-change-value-empty = Empty
 zmp-change-preview-removed = Preview no longer stored
 zmp-change-raw-before = Stored before

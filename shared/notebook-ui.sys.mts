@@ -25,6 +25,16 @@ export function registerNotebookUI(
   const menus = zotero.MenuManager;
   zotero.ftl.addResourceIds([locale]);
   const localize = (id: string, args?: Record<string, number>) => zotero.ftl.formatValueSync(id, args);
+  const logFailure = (error: unknown) => {
+    const detail = error as { message?: unknown; stack?: unknown; cause?: unknown } | null;
+    const message = typeof detail?.message === 'string' ? detail.message : String(error);
+    const stack = typeof detail?.stack === 'string' ? detail.stack : new Error(message).stack;
+    const cause = detail?.cause as { stack?: string } | undefined;
+    const causeDetails = cause === undefined ? '' : `\nCaused by ${String(cause)}\n${cause?.stack ?? ''}`;
+    zotero.debug?.(`AI Notebook operation failed: ${message}\n${stack}${causeDetails}`, 1);
+    zotero.logError?.(error);
+    return message.trim().replace(/\s+/g, ' ').slice(0, 160) || 'Error';
+  };
   let column: string | false = false;
   let menu: string | false = false;
   let cancelRefresh: (() => void) | undefined;
@@ -94,7 +104,8 @@ export function registerNotebookUI(
           const item = selected(context);
           if (!item) return;
           const window = zotero.getMainWindow?.() ?? context.menuElem?.ownerDocument.defaultView;
-          const report = (outcome: string) => window?.alert(localize('zmp-notebook-outcome-' + outcome));
+          const report = (outcome: string, detail = '') =>
+            window?.alert(localize('zmp-notebook-outcome-' + outcome) + detail);
           try {
             const target = await notebook.refreshReview(item);
             if (!target) return report('missing');
@@ -105,7 +116,7 @@ export function registerNotebookUI(
               throw new BridgeError(result.items[0]?.failureCode ?? 'NATIVE_FAILED');
             report(result ? 'marked' : 'already-reviewed');
             // A later editor change must not replace a successful write's outcome.
-            void notebook.refreshReview(item).catch((error: unknown) => zotero.logError(error));
+            void notebook.refreshReview(item).catch(logFailure);
           } catch (error) {
             const reason = error instanceof BridgeError ? error.code : undefined;
             switch (reason) {
@@ -119,9 +130,10 @@ export function registerNotebookUI(
                 return report('invalid');
               case 'FORBIDDEN':
                 return report('forbidden');
-              default:
-                zotero.logError(error);
-                return report('failed');
+              default: {
+                const message = logFailure(error);
+                return report('failed', '\n\n' + (reason ?? message));
+              }
             }
           }
         },

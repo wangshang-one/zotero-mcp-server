@@ -312,7 +312,7 @@ export class NativeNotebook {
   }
 
   private async rebuild(libraryID: number) {
-    const start = performance.now();
+    const start = Date.now();
     const ids = await this.search(libraryID, NOTEBOOK_MARKER);
     let notes = 0;
     for (let i = 0; i < ids.length && !this.closed; i += METADATA_CHUNK) {
@@ -324,7 +324,7 @@ export class NativeNotebook {
       notes += await this.scan(libraryID, batch, metadata);
     }
     if (this.closed) return;
-    this.rebuilds.set(libraryID, { milliseconds: performance.now() - start, notes });
+    this.rebuilds.set(libraryID, { milliseconds: Math.max(0, Date.now() - start), notes });
     this.changed(false);
   }
 
@@ -416,14 +416,17 @@ export class NativeNotebook {
       }));
   }
 
-  private async liveEntry(note: any, html?: string) {
+  private async liveEntry(
+    note: any,
+    { html, rebuildOnMetadataError = true }: { html?: string; rebuildOnMetadataError?: boolean } = {},
+  ) {
     if (!note?.isNote()) return;
     if (!this.persistent || !this.metadataAvailable) return this.indexEntry(note, undefined, html);
     try {
       const [row] = await this.metadataByIDs(note.libraryID, [note.id]);
       if (row) return this.indexEntry(note, row, html);
     } catch (error) {
-      if (!(error instanceof NotebookMetadataError)) throw error;
+      if (!(error instanceof NotebookMetadataError) || !rebuildOnMetadataError) throw error;
       if (this.metadataAvailable) {
         this.disableMetadata(error);
         this.snapshot = undefined;
@@ -580,23 +583,34 @@ export class NativeNotebook {
     if (this.closed || !item || item.deleted) return;
     const parent = item.isNote() && item.parentID ? await this.zotero.Items.getAsync(item.parentID) : item;
     if (!parent?.isRegularItem() || parent.deleted) return;
-    await this.ensureLibrary(parent.libraryID);
-    const active = await this.childNotes(parent, () => {}, true);
-    const entries = [];
-    for (const { note, html } of active) {
-      if (this.closed) return;
-      const entry = await this.liveEntry(note, html);
-      if (entry) entries.push(entry);
-    }
+    // Let any startup scan finish without starting a library rebuild from the menu.
+    await (this.starting ?? this.libraries.get(parent.libraryID));
     if (this.closed) return;
-    for (const { row } of this.indexed(parent.id)) this.setEntry(row[1]);
-    for (const entry of entries) this.setEntry(entry.row[1], entry);
-    this.markDirty();
-    this.changed();
+    const active = await this.childNotes(parent, () => {}, true);
     if (active.length > 1) throw new BridgeError('NOTEBOOK_CONFLICT');
-    const note = active[0]?.note;
-    if (note && (!item.isNote() || note.id === item.id))
-      return { parent: identity(parent), note: identity(note) };
+    const [first] = active;
+    const candidate =
+      first && (await this.liveEntry(first.note, { html: first.html, rebuildOnMetadataError: false }));
+    if (this.closed) return;
+    const entry = candidate?.row[3] === parent.id ? candidate : undefined;
+    const note = first?.note;
+    const target =
+      entry && (!item.isNote() || note.id === item.id)
+        ? { parent: identity(parent), note: identity(note) }
+        : undefined;
+    const affected = new Set(this.byParent.get(parent.id));
+    const entryID = entry?.row[1];
+    if (entryID !== undefined) affected.add(entryID);
+    const previous = [...affected].map((id) => [id, this.byNote.get(id)] as const);
+    try {
+      for (const id of affected) this.setEntry(id, id === entryID ? entry : undefined);
+      this.markDirty();
+      this.changed();
+    } catch (error) {
+      for (const [id, entry] of previous) this.setEntry(id, entry);
+      throw error;
+    }
+    return target;
   }
 
   async childNotes(parent: any, check: Check, fresh = false) {

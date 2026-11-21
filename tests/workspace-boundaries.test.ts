@@ -97,3 +97,15 @@ test('the shipped plugin JavaScript only loads packaged add-on modules', async (
       assert.ok(packaged.has(name), `${file} loads ${name}, which is not a packaged entry`);
   }
 });
+
+test('each packaged Fluent resource has unique IDs', async () => {
+  const locales = await readdir(new URL('plugin/locale/', root), { withFileTypes: true });
+  for (const locale of locales.filter((entry) => entry.isDirectory())) {
+    const file = `plugin/locale/${locale.name}/zotero-mcp-local.ftl`;
+    const ids = new Set<string>();
+    for (const [, id] of (await source(file)).matchAll(/^(-?[a-zA-Z][a-zA-Z0-9_-]*)[ \t]*=/gm)) {
+      assert.ok(!ids.has(id!), `${file} defines ${id} more than once`);
+      ids.add(id!);
+    }
+  }
+});

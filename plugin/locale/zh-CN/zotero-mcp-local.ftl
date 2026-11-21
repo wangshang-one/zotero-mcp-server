@@ -191,7 +191,6 @@ zmp-identifier-failure-duplicate = 重复条目
 zmp-identifier-failure-not-found = 未找到该标识符
 zmp-identifier-failure-lookup-failed = 元数据查询失败
 zmp-identifier-failure-timeout = 元数据查询超时
-zmp-change-creators = 创建者
 zmp-change-value-empty = 空
 zmp-change-preview-removed = 预览已不再保留
 zmp-change-raw-before = 更改前的存储值

@@ -8,7 +8,7 @@
 
 ## Next steps
 
-1. **Native acceptance in the user's Zotero (in progress 2026-11-21, test profile).** Passed so far: the status column shows yellow, and editing every status to `reviewed` turns it green. The user must be present and grant permission to use their daily library. Check the status column, editing a status to `reviewed`, the right-click actions **Refresh review state** and **Mark all reviewed**, index survival across restart and upgrade, and `clientDateModified` for notes synced while the add-on was disabled.
+1. **Native acceptance (2026-11-21, test profile).** Editing every status to `reviewed` turns the column from yellow to green. Refresh cleared the dots because the rebuild used `performance.now()` in a Zotero system module. The rebuild now uses `Date.now()` and a failed refresh preserves the index. This fix also adds clearer failure alerts and removes the duplicate Fluent IDs. It is committed after Codex checks (export + verify ok, `zotero-mcp-server_11212047.xpi`), an independent Claude review with no high or medium findings, and Claude's `npm test` outside the sandbox (318/318). The startup scan used the same rebuild, which is why the dots stayed blank after a restart. Next, the user installs the new xpi in the test profile and rechecks **Refresh review state**, then check **Mark all reviewed**, restart, upgrade, and `clientDateModified` for notes synced while the add-on was disabled. Daily-library checks require the user's permission and presence.
 2. **Single review status (decision 23).** Implement one overall `Status:` line per AI Notebook, the automatic return to `unreviewed` after an AI write, and reading of existing notes with per-part statuses. Then repeat the native acceptance items for the status column.
 3. **Z5b details.** Discuss extraction scope and other details with the user.
 4. **AI Notebook dictionary.** The user has yet to decide the categories and fields.
@@ -25,6 +25,14 @@ Use Node 24.19 per process as described in AGENTS.md.
 
 - `local-delivery-` cleanup under `.artifacts` is a prefix match; tighten it to the generated name format.
 - A Ctrl-C between the ZIP move and the XPI publish leaves an orphan ZIP until the next `-IncludeZip` export.
+
+### Refresh fix follow-ups (low, review of 2026-11-21)
+
+- The "failed notebook refresh" test fails inside `liveEntry`, before any `setEntry`, so the rollback `catch` in `refreshReview` is untested. Add a case where `changed()` or `markDirty()` throws after the new entry is set, then assert that old entries are restored and the new note is absent.
+- After a `changed()` failure, the rollback leaves the `dirty` flag set. The resulting save writes the restored state, so this is harmless. Calling `markDirty()` after `changed()` would avoid the save.
+- `refreshReview` no longer calls `ensureLibrary`. Without a built library it indexes only the refreshed parent until a later query rebuilds. Confirm that this is intended and document it.
+- The post-write refresh now rethrows metadata errors instead of rebuilding. The error is logged, and the index stays stale until the modify event.
+- The failure alert shows up to 160 characters of the raw error message, which can include paths or SQL. Consider showing only the reason code and keeping the message in the debug log.
 
 ### AI Notebook follow-ups
 

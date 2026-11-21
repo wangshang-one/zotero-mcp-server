@@ -154,12 +154,86 @@ function indexFixture(t: TestContext) {
       () => state.events++,
       { io, environment: () => structuredClone(environment) },
     );
-  return { state, io, environment, reads, open, add, modify, erase, trash, restore, move, tick };
+  return {
+    state,
+    io,
+    environment,
+    reads,
+    open,
+    add,
+    modify,
+    erase,
+    trash,
+    restore,
+    move,
+    tick,
+    addItem: f.add,
+  };
 }
 
 const unreviewed = { unreviewed: 4, reviewed: 0, issues: 0 };
 const reviewed = { unreviewed: 0, reviewed: 4, issues: 0 };
 const reviewedHTML = notebookHTML().replaceAll('unreviewed', 'reviewed');
+
+test('native notebook review refresh works without a window performance global', async (t) => {
+  t.mock.getter(globalThis, 'performance', () => {
+    throw new ReferenceError('performance is not defined');
+  });
+  const f = indexFixture(t);
+  const parent = f.add(100);
+  const note = f.add(200, parent.id);
+  f.addItem(300, 'attachment', 1, parent.id);
+  parent.reload = note.reload = async () => {};
+  note.hasChanged = () => false;
+  const index = f.open();
+  t.after(() => index.close());
+  await index.start([1]);
+  const initialReview = index.reviewState(parent);
+
+  const edited = reviewedHTML.replaceAll('th>', 'td>').replaceAll('<td>', '<td colspan="1">');
+  f.modify(note.id, `<div data-schema-version="9">${edited}</div>`);
+  index.notify('modify', 'item', [note.id]);
+  await f.tick(2000);
+  assert.deepEqual(index.reviewState(parent), reviewed);
+  assert.deepEqual(index.reviewState(note), reviewed);
+  assert.deepEqual(await index.refreshReview(parent), {
+    parent: { libraryID: 1, key: parent.key },
+    note: { libraryID: 1, key: note.key },
+  });
+  assert.deepEqual(index.reviewState(parent), reviewed);
+  assert.deepEqual(index.reviewState(note), reviewed);
+  assert.deepEqual(initialReview, unreviewed);
+  assert.deepEqual(f.state.errors, []);
+});
+
+test('failed notebook refresh preserves the previous review entries and persisted rows', async (t) => {
+  const f = indexFixture(t);
+  const parent = f.add(100);
+  const note = f.add(200, parent.id);
+  const other = f.add(101);
+  f.add(201, other.id);
+  parent.reload = note.reload = async () => {};
+  note.hasChanged = () => false;
+  const index = f.open();
+  t.after(() => index.close());
+  await index.start([1]);
+  await f.tick(3000);
+  const saved = f.state.file;
+  assert.ok(saved);
+  f.modify(note.id, reviewedHTML);
+  f.state.database = async () => {
+    throw Error('metadata query failed');
+  };
+  f.state.onYield = async () => {
+    throw Error('rebuild failed');
+  };
+  await assert.rejects(index.refreshReview(parent));
+  assert.deepEqual(index.reviewState(parent), unreviewed);
+  assert.deepEqual(index.reviewState(note), unreviewed);
+  assert.deepEqual(index.reviewState(other), unreviewed);
+  await f.tick(3000);
+  assert.equal(f.state.file, saved);
+});
 
 test('warm notebook startup displays cached review and reads only changed, added or moved note bodies', async (t) => {
   const f = indexFixture(t);

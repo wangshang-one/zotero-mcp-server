@@ -496,6 +496,10 @@ test('native notebook column sorts by review state and registers the item menu a
   };
   const marked: unknown[] = [];
   const outcomes: string[] = [];
+  const logged: unknown[] = [];
+  const debug: string[] = [];
+  f.z.logError = (error: unknown) => logged.push(error);
+  f.z.debug = (message: string) => debug.push(message);
   const context = (item: any) => ({
     items: [item],
     menuElem: { ownerDocument: { defaultView: { alert: (message: string) => outcomes.push(message) } } },
@@ -541,10 +545,30 @@ test('native notebook column sorts by review state and registers the item menu a
   assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-changed');
 
   note.hasChanged = () => false;
+  failure = 'NATIVE_FAILED';
+  await menu.menus[1].onCommand(null, context(note));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-failed\n\nNATIVE_FAILED');
+  assert.equal((logged.at(-1) as BridgeError).code, 'NATIVE_FAILED');
+  assert.ok(debug.at(-1)?.includes((logged.at(-1) as BridgeError).stack!));
+
+  const reloadError = new Error('Could not reload child items');
+  parent.reload = async () => {
+    throw reloadError;
+  };
+  await menu.menus[0].onCommand(null, context(parent));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-failed\n\nCould not reload child items');
+  assert.equal(logged.at(-1), reloadError);
+  assert.ok(debug.at(-1)?.includes(reloadError.stack!));
+  assert.equal(column.dataProvider(parent), green);
+  assert.equal(column.dataProvider(note), green);
+
+  parent.reload = note.reload;
   const duplicate = f.add(725, 'note', 1, parent.id);
   duplicate.getNote = note.getNote;
   duplicate.reload = note.reload;
   duplicate.hasChanged = note.hasChanged;
   await menu.menus[0].onCommand(null, context(parent));
   assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-conflict');
+  assert.equal(column.dataProvider(parent), green);
+  assert.equal(column.dataProvider(note), green);
 });
