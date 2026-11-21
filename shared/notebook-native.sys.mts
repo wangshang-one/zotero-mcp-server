@@ -715,9 +715,12 @@ export class NativeNotebook {
     if (query.kind === 'notebook-validate') {
       if ('libraryID' in query) {
         const { report } = await this.dictionary(query.libraryID, check);
+        const validation = report.issues.length
+          ? { issues: report.issues }
+          : validateProposedNotebook(query, report.definitions);
         return {
           state: 'notebook-validation',
-          issues: report.issues.length ? report.issues : validateProposedNotebook(query, report.definitions),
+          ...validation,
         };
       }
       if (!scope.libraries.includes(query.item.libraryID)) return { state: 'not-found' };
@@ -733,13 +736,13 @@ export class NativeNotebook {
       check();
       const notes = await this.childNotes(parent, check);
       const html: string = note.getNote();
-      const { issues } = await this.notebookRow(
+      const { issues, results } = await this.notebookRow(
         parent,
         { note, parsed: parseNotebook(html), etag: noteEtag(note, html, this.hash) },
         async () => (await this.dictionary(note.libraryID, check)).report,
       );
       if (notes.length > 1) issues.push({ code: 'conflicting-notes' });
-      return { state: 'notebook-validation', issues };
+      return { state: 'notebook-validation', issues, ...(results.length ? { results } : {}) };
     }
     return this.list(query, scope, check);
   }
@@ -815,8 +818,8 @@ export class NativeNotebook {
     if (table) {
       const report = await dictionary();
       const typed = readMetricResults(table, report.issues.length ? undefined : report.definitions, status);
-      row.results = typed.results.map(({ id, fields }) => ({
-        id,
+      row.results = typed.results.map(({ fields, ...result }) => ({
+        ...result,
         fields: fields['source type'] === 'abstract' ? { ...fields, 'source type': 'abstract only' } : fields,
       }));
       row.issues.push(...typed.issues);

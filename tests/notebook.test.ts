@@ -1,5 +1,6 @@
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 import {
   isNotebookNote,
@@ -68,7 +69,9 @@ test('notebook codec round-trips ordered English sections, escaped evidence and 
     ['Key Parameters', 'Innovations', 'Breakthroughs', 'Limitations', 'My notes'],
   );
   assert.ok(plan.html!.endsWith('<h2>My notes</h2>'));
-  assert.deepEqual(readMetricResults(plan.note!.table!, definitions).results, draft.results);
+  assert.deepEqual(readMetricResults(plan.note!.table!, definitions).results, [
+    { ...draft.results[0], numberCells: { power: { text: '12.5', baseValue: 12.5 } } },
+  ]);
   assert.deepEqual(
     Object.fromEntries(Object.entries(plan.note!.sections).map(([key, section]) => [key, section.bullets])),
     draft.sections,
@@ -346,11 +349,13 @@ test('dictionary parses category and type definitions and validates applicable f
     [{ categories: 'devices' }, 'invalid-category'],
     [{ regime: 'CW' }, 'invalid-category'],
     [{ categories: 'devices | performance', regime: 'cw' }, 'invalid-value'],
-    [{ power: '12 W' }, 'invalid-value'],
+    [{ power: '12 J' }, 'invalid-value'],
     [{ invented: 'x' }, 'unknown-field'],
     [{ quote: '' }, 'missing-required'],
   ] as [Record<string, string>, string][]) {
-    assert.ok(validateProposedNotebook(proposed(fields), definitions).some((issue) => issue.code === code));
+    assert.ok(
+      validateProposedNotebook(proposed(fields), definitions).issues.some((issue) => issue.code === code),
+    );
   }
   const wrongUnit = parseNotebook(notebookHTML(renderNotebook(grid()).replace('power (W)', 'power (mW)')))
     .note!.table!;
@@ -364,6 +369,98 @@ test('dictionary parses category and type definitions and validates applicable f
   const larger = parseDictionary(dictionaryHTML.replace('</tbody>', extraRows + '</tbody>'));
   assert.deepEqual(larger.issues, []);
   assert.equal(larger.definitions.length, definitions.length + 65);
+});
+
+test('the documented dictionary generates a Zotero note with all 46 definitions', async () => {
+  const root = new URL('../../', import.meta.url);
+  const { dictionaryNoteHTML }: { dictionaryNoteHTML(markdown: string): string } = await import(
+    new URL('scripts/dictionary-html.mjs', root).href
+  );
+  const markdown = await readFile(new URL('docs/notebook-dictionary.md', root), 'utf8');
+  const html = dictionaryNoteHTML(markdown);
+  assert.match(html, /^<p>AI Notebook dictionary · v1<\/p>\n<table>/);
+  const { definitions, issues } = parseDictionary(html);
+  assert.deepEqual(issues, []);
+  assert.equal(definitions.length, 46);
+  assert.deepEqual(
+    [...new Set(definitions.map(({ category }) => category))],
+    ['laser output', 'pump', 'solid-state gain medium', 'fiber gain medium', 'nonlinear conversion'],
+  );
+  assert.deepEqual(definitions[0]?.allowed, ['CW', 'Q-switched', 'mode-locked', 'gain-switched', 'other']);
+});
+
+test('number cells round-trip both suffix forms for every prefix and base unit', () => {
+  const definition = parseDictionary(dictionaryHTML).definitions[0]!;
+  const prefixes = [
+    ['f', 5e-15],
+    ['p', 5e-12],
+    ['n', 5e-9],
+    ['µ', 5e-6],
+    ['μ', 5e-6],
+    ['u', 5e-6],
+    ['m', 0.005],
+    ['k', 5000],
+    ['M', 5000000],
+    ['G', 5000000000],
+    ['', 5],
+  ] as const;
+  for (const unit of ['s', 'J', 'W', 'Hz', 'm']) {
+    const definitions = [{ ...definition, unit }];
+    const cells: [string, number][] = [
+      ...prefixes.flatMap(([prefix, baseValue]) =>
+        [' ', ''].map((space): [string, number] => ['5' + space + prefix + unit, baseValue]),
+      ),
+      ['+005.00', 5],
+      ['-2.5E+1', -25],
+      ['.5e1 n' + unit, 5e-9],
+      ['5\u00a0m' + unit, 0.005],
+      ['-0e999 ' + unit, 0],
+      ['1e309 m' + unit, 1e306],
+      ['1e-325 G' + unit, 1e-316],
+    ];
+    const results = cells.map(([text], i) => result('R' + i, text));
+    const plan = planNotebook({ results, sections: {} }, definitions);
+    assert.deepEqual(plan.issues, [], unit);
+    const table = parseNotebook(plan.html!).note!.table!;
+    assert.deepEqual(table.rows.at(-1), ['power (' + unit + ')', ...cells.map(([text]) => text)]);
+    const read = readMetricResults(table, definitions);
+    assert.deepEqual(read.issues, []);
+    assert.deepEqual(
+      read.results.map(({ fields, numberCells }) => [fields.power, numberCells?.power]),
+      cells.map(([text, baseValue]) => [baseValue, { text, baseValue }]),
+    );
+  }
+});
+
+test('number cells reject wrong quantities, unsupported prefixes and unrepresentable values', () => {
+  const definition = parseDictionary(dictionaryHTML).definitions[0]!;
+  for (const [unit, bad] of [
+    ['s', ['5 W', '5 min', '5 mks', '5 ksS', '5 S', '5 qs', '5  ns', '0x5', '1e309 s', '1e-320 fs']],
+    ['Hz', ['5 hz', '5 MHzHz']],
+    ['%', ['5 m%']],
+    ['at.%', ['5 nat.%']],
+    ['dB/m', ['5 kdB/m']],
+    ['', ['5 n', '5 nW']],
+    ['rpm', ['5 Mrpm', '5 RPM']],
+  ] as const) {
+    const definitions = [{ ...definition, unit }];
+    const label = unit ? 'power (' + unit + ')' : 'power';
+    for (const text of bad) {
+      const draft = { results: [result('R1', text)], sections: {} };
+      const expected = [{ code: 'invalid-value', field: 'power', result: 'R1' }];
+      assert.deepEqual(planNotebook(draft, definitions).issues, expected, text);
+      const table = { ids: ['R1'], rows: [...grid().slice(1, -1), [label, text]] };
+      assert.deepEqual(readMetricResults(table, definitions).issues, expected, text);
+      assert.deepEqual(readMetricResults(table, definitions, 'reviewed').issues, expected, text);
+    }
+    const text = unit ? '5 ' + unit : '5';
+    assert.deepEqual(
+      planNotebook({ results: [result('R1', text)], sections: {} }, definitions).results?.[0]?.numberCells,
+      {
+        power: { text, baseValue: 5 },
+      },
+    );
+  }
 });
 
 test('notebook markers suppress extraction until cleared or superseded by qualifying evidence', () => {
@@ -435,7 +532,10 @@ test('notebook reads filter recursive collections once per paper and queue only 
   for (const id of [1, 2, 3, 4, 5, 6, 8])
     Object.assign(f.items.get(id), { save, addTag: save, removeTag: save });
   const first = f.items.get(11);
-  first.getNote = () => notebookHTML(undefined, '', 'reviewed');
+  const powerRows = grid();
+  powerRows.at(-1)![1] = '12500mW';
+  first.getNote = () => notebookHTML(renderNotebook(powerRows), '', 'reviewed');
+  const firstResult = { ...result(), numberCells: { power: { text: '12500mW', baseValue: 12.5 } } };
   const abstractRows = grid('R2').map((row) => [...row]);
   abstractRows.find(([label]) => label === 'source type')![1] = 'abstract';
   abstractRows.push(['comment', 'Reported briefly']);
@@ -467,7 +567,7 @@ test('notebook reads filter recursive collections once per paper and queue only 
     marker: null,
     status: 'reviewed',
     sections: emptySections,
-    results: [result()],
+    results: [firstResult],
     issues: [],
   });
   const next = await query({ ...list, cursor: page.nextCursor! });
@@ -534,12 +634,21 @@ test('notebook reads filter recursive collections once per paper and queue only 
   assert.deepEqual((await query({ kind: 'notebook-validate', item: item(11) })).data, {
     state: 'notebook-validation',
     issues: [],
+    results: [firstResult],
   });
   assert.deepEqual(
-    (await query({ kind: 'notebook-validate', libraryID: 1, results: [result()], sections: {} })).data,
+    (
+      await query({
+        kind: 'notebook-validate',
+        libraryID: 1,
+        results: [result('R1', '12500mW')],
+        sections: {},
+      })
+    ).data,
     {
       state: 'notebook-validation',
       issues: [],
+      results: [firstResult],
     },
   );
 

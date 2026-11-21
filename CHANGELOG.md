@@ -21,3 +21,4 @@
 - 2026-11-21: Local exports retain the latest verified XPI and optional offline ZIP, allow checkout paths beneath junctions, and prune legacy `.artifacts/local-delivery-*` folders.
 - 2026-11-21: Fixed native AI Notebook review refresh and preserved indexed status on failure, added alert and debug details, and removed duplicate Fluent IDs.
 - 2026-11-21: Decision 23 gives each AI Notebook one review status, resets it after AI content changes, migrates legacy statuses on write and rebuilds the review index.
+- 2026-11-21: Decision 24 adds unit-aware AI Notebook number cells, base-unit read values and a paste-ready dictionary generator.

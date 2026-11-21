@@ -16,25 +16,35 @@ import {
 
 const label = z.string().min(1).max(NOTEBOOK_LABEL);
 const cell = z.string().max(NOTEBOOK_CELL);
+const fieldsWithoutProto = (value: unknown) => (Object.hasOwn(value ?? {}, '__proto__') ? undefined : value);
+const result = {
+  id: label,
+  fields: z.preprocess(fieldsWithoutProto, z.record(label, z.union([cell, z.number(), z.null()]))),
+};
 export const notebookResultsSchema = z
   .array(
     z.strictObject({
-      id: label,
-      fields: z.preprocess(
-        (value) => (Object.hasOwn(value ?? {}, '__proto__') ? undefined : value),
-        z.record(label, z.union([cell, z.number(), z.null()])),
-      ),
+      ...result,
+      numberCells: z
+        .preprocess(
+          fieldsWithoutProto,
+          z.record(label, z.strictObject({ text: cell, baseValue: z.number() })),
+        )
+        .optional(),
     }),
   )
   .max(NOTEBOOK_RESULTS);
-export const notebookClientResultsSchema = notebookResultsSchema.refine((value) => {
-  try {
-    metricResultsInput(value);
-    return true;
-  } catch {
-    return false;
-  }
-});
+export const notebookClientResultsSchema = z
+  .array(z.strictObject(result))
+  .max(NOTEBOOK_RESULTS)
+  .refine((value) => {
+    try {
+      metricResultsInput(value);
+      return true;
+    } catch {
+      return false;
+    }
+  });
 export const metricIssuesSchema = z
   .array(
     z.strictObject({

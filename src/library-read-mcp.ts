@@ -121,7 +121,11 @@ export const libraryOutputSchema = z
         definitions: metricDefinitionsSchema,
         issues: metricIssuesSchema,
       }),
-      z.strictObject({ state: z.literal('notebook-validation'), issues: metricIssuesSchema }),
+      z.strictObject({
+        state: z.literal('notebook-validation'),
+        issues: metricIssuesSchema,
+        results: notebookResultsSchema.optional(),
+      }),
       z
         .object({
           state: z.literal('unavailable'),

@@ -386,6 +386,7 @@ test('notebook read tools map strict model arguments and project typed responses
   const seen: unknown[] = [];
   const parent = { libraryID: 1, key: 'ABCDEFGH' };
   const note = { libraryID: 1, key: 'NOTE0001' };
+  const powerResult = { ...result(), numberCells: { power: { text: '12500mW', baseValue: 12.5 } } };
   const envelope = {
     schema: 'library.read.result.v1',
     requestId: randomUUID(),
@@ -415,7 +416,7 @@ test('notebook read tools map strict model arguments and project typed responses
           marker: null,
           status: 'unreviewed',
           sections: emptySections,
-          results: [result()],
+          results: [powerResult],
           issues: [],
         },
       ],
@@ -426,9 +427,14 @@ test('notebook read tools map strict model arguments and project typed responses
       hasMore: false,
       rows: [{ type: 'notebook-queue', item: parent }],
     },
-    { state: 'notebook-validation', issues: [] },
-    { state: 'notebook-validation', issues: [] },
+    { state: 'notebook-validation', issues: [], results: [powerResult] },
+    { state: 'notebook-validation', issues: [], results: [powerResult] },
     { state: 'notebook-validation', issues: [{ code: 'unknown-field', leaked: 'private' }] },
+    {
+      state: 'notebook-validation',
+      issues: [],
+      results: [{ ...powerResult, numberCells: { power: { text: '12500mW', baseValue: 12500 } } }],
+    },
   ];
   const server = createLibraryReadServer({
     async read(query) {
@@ -453,13 +459,16 @@ test('notebook read tools map strict model arguments and project typed responses
       const response = await client.callTool({ name, arguments: args });
       assert.deepEqual(response.structuredContent, { ...envelope, data: outputs[index] }, name);
     }
-    const badOutput = await client.callTool({ name: 'notebook_validate', arguments: { note } });
-    assert.deepEqual(badOutput.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
+    for (const _ of [0, 1]) {
+      const badOutput = await client.callTool({ name: 'notebook_validate', arguments: { note } });
+      assert.deepEqual(badOutput.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
+    }
     for (const [name, args] of [
       ['notebook_dictionary', { libraryID: 1, libraries: [1] }],
       ['notebook_list', { category: 'performance', collection: 'ABCDEFGH' }],
       ['notebook_list', { category: '', limit: 51 }],
       ['notebook_validate', { note, libraryID: 1, results: [result()], sections: {} }],
+      ['notebook_validate', { libraryID: 1, results: [powerResult], sections: {} }],
       ['notebook_validate', { libraryID: 1, html: '<table></table>' }],
       ['notebook_validate', { note: { ...note, path: 'private' } }],
     ] as const) {
@@ -472,6 +481,7 @@ test('notebook read tools map strict model arguments and project typed responses
       { kind: 'notebook-queue', collection: parent, limit: 50 },
       { kind: 'notebook-validate', item: note },
       { kind: 'notebook-validate', libraryID: 1, results: [result()], sections: {} },
+      { kind: 'notebook-validate', item: note },
       { kind: 'notebook-validate', item: note },
     ]);
   } finally {

@@ -83,6 +83,9 @@ export type MetricIssue = {
 };
 export type MetricValue = string | number | null;
 export type MetricResult = { id: string; fields: Record<string, MetricValue> };
+export type MetricReadResult = MetricResult & {
+  numberCells?: Record<string, { text: string; baseValue: number }>;
+};
 export type MetricDefinition = {
   name: string;
   category: string;
@@ -124,16 +127,17 @@ const cellText = (value: string) =>
 const fieldLabel = (name: string, unit: string) => (unit ? name + ' (' + unit + ')' : name);
 const implicit = (name: string) => requiredFields.some((field) => field === name);
 
-export const metricResultsInput = (value: unknown) => metricResults(value, true);
+export const metricResultsInput = (value: unknown): MetricResult[] => metricResults(value, true);
 export const metricResultsOutput = (value: unknown) => metricResults(value, false);
 
-function metricResults(value: unknown, clientInput: boolean): MetricResult[] {
+function metricResults(value: unknown, clientInput: boolean): MetricReadResult[] {
   if (!Array.isArray(value) || value.length > NOTEBOOK_RESULTS) throw new BridgeError('INVALID_INPUT');
   const results = value.map((entry: unknown) => {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw new BridgeError('INVALID_INPUT');
-    const { id, fields } = entry as MetricResult;
+    const { id, fields, numberCells } = entry as MetricReadResult;
+    const hasNumberCells = !clientInput && Object.hasOwn(entry, 'numberCells');
     if (
-      Object.keys(entry).length !== 2 ||
+      Object.keys(entry).length !== (hasNumberCells ? 3 : 2) ||
       !Object.hasOwn(entry, 'id') ||
       !Object.hasOwn(entry, 'fields') ||
       typeof id !== 'string' ||
@@ -159,7 +163,34 @@ function metricResults(value: unknown, clientInput: boolean): MetricResult[] {
       )
     )
       throw new BridgeError('INVALID_INPUT');
-    return { id, fields: Object.fromEntries(entries) };
+    const result: MetricReadResult = { id, fields: Object.fromEntries(entries) };
+    if (hasNumberCells) {
+      if (!numberCells || typeof numberCells !== 'object' || Array.isArray(numberCells))
+        throw new BridgeError('INVALID_INPUT');
+      const cells = Object.entries(numberCells);
+      if (!cells.length || cells.length > entries.length) throw new BridgeError('INVALID_INPUT');
+      result.numberCells = Object.fromEntries(
+        cells.map(([name, cell]) => {
+          if (
+            !Object.hasOwn(result.fields, name) ||
+            !cell ||
+            typeof cell !== 'object' ||
+            Array.isArray(cell) ||
+            Object.keys(cell).length !== 2 ||
+            !Object.hasOwn(cell, 'text') ||
+            !Object.hasOwn(cell, 'baseValue') ||
+            typeof cell.text !== 'string' ||
+            !cell.text.trim() ||
+            !cellText(cell.text) ||
+            !Number.isFinite(cell.baseValue) ||
+            result.fields[name] !== cell.baseValue
+          )
+            throw new BridgeError('INVALID_INPUT');
+          return [name, { text: cell.text, baseValue: cell.baseValue }];
+        }),
+      );
+    }
+    return result;
   });
   if (size(JSON.stringify(results)) > NOTEBOOK_BYTES) throw new BridgeError('RESULT_TOO_LARGE');
   return results;
@@ -536,6 +567,40 @@ function validCategories(value: string) {
   );
 }
 
+const decimalNumber = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:[eE]([+-]?\d+))?$/;
+const prefixedUnits = new Set(['s', 'J', 'W', 'Hz', 'm']);
+const prefixPowers = new Map([
+  ['f', -15],
+  ['p', -12],
+  ['n', -9],
+  ['µ', -6],
+  ['μ', -6],
+  ['u', -6],
+  ['m', -3],
+  ['k', 3],
+  ['M', 6],
+  ['G', 9],
+]);
+
+function numberCell(value: string | number, unit: string): number | undefined {
+  if (typeof value === 'number') return Number.isFinite(value) ? value || 0 : undefined;
+  const written = value.trim();
+  let decimal = decimalNumber.exec(written);
+  let power = 0;
+  if (!decimal && unit && written.endsWith(unit)) {
+    const stem = written.slice(0, -unit.length);
+    const prefix = prefixedUnits.has(unit) ? prefixPowers.get(stem.slice(-1)) : undefined;
+    power = prefix ?? 0;
+    decimal = decimalNumber.exec((prefix === undefined ? stem : stem.slice(0, -1)).replace(/[ \u00a0]$/, ''));
+  }
+  if (!decimal) return undefined;
+  const [, significand, exponent] = decimal;
+  if (!/[1-9]/.test(significand!)) return 0;
+  // Combine exponents before converting so only the final base-unit value has to fit in a number.
+  const base = Number(significand + 'e' + (Number(exponent ?? 0) + power));
+  return Number.isFinite(base) && base !== 0 ? base : undefined;
+}
+
 function validateResults(
   results: MetricResult[],
   definitions: MetricDefinition[],
@@ -555,6 +620,7 @@ function validateResults(
     )
       issues.push({ code: 'invalid-category', field: 'categories', result: id });
     const values: [string, MetricValue][] = [];
+    const numberCells: [string, { text: string; baseValue: number }][] = [];
     for (const [field, value] of Object.entries(raw)) {
       const definition = fields.get(field);
       const issue = (code: MetricIssue['code']) => issues.push({ code, field, result: id });
@@ -576,18 +642,13 @@ function validateResults(
       }
       let typed: MetricValue = value;
       if (definition?.type === 'number') {
-        if (typeof value === 'string') {
-          const decimal = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i.exec(value.trim());
-          if (decimal) {
-            const number = Number(value);
-            if (number !== 0 || !/[1-9]/.test(decimal[1]!)) typed = number;
-          }
-        }
-        if (typeof typed !== 'number' || !Number.isFinite(typed)) {
+        const baseValue = numberCell(value, definition.unit);
+        if (baseValue === undefined) {
           issue('invalid-value');
           continue;
         }
-        if (Object.is(typed, -0)) typed = 0;
+        typed = baseValue;
+        numberCells.push([field, { text: String(value), baseValue }]);
       } else if (
         typeof value !== 'string' ||
         (definition?.type === 'enum' && !definition.allowed.includes(value)) ||
@@ -603,7 +664,11 @@ function validateResults(
       if (!Object.hasOwn(raw, field) || (field !== 'Basis' && (value === null || value === '')))
         issues.push({ code: 'missing-required', field, result: id });
     }
-    return { id, fields: Object.fromEntries(values) };
+    return {
+      id,
+      fields: Object.fromEntries(values),
+      ...(numberCells.length ? { numberCells: Object.fromEntries(numberCells) } : {}),
+    };
   });
   return { results: typed, issues };
 }
@@ -613,7 +678,7 @@ export function readMetricResults(
   definitions?: MetricDefinition[],
   status: NotebookStatus = 'unreviewed',
 ) {
-  const currentUnits = new Map(definitions?.map(({ name, unit }) => [name, unit]));
+  const currentDefinitions = new Map(definitions?.map((definition) => [definition.name, definition]));
   const issues: MetricIssue[] = [];
   const results = table.ids.map((id, i) => {
     const pending = (table.legacyStatus?.values[i] ?? status) === 'unreviewed';
@@ -625,20 +690,27 @@ export function readMetricResults(
       const value = values[i] || null;
       if (
         value === null &&
-        (fields.has(name) || (pending && definitions && !implicit(name) && currentUnits.get(name) !== unit))
+        (fields.has(name) ||
+          (pending && definitions && !implicit(name) && currentDefinitions.get(name)?.unit !== unit))
       )
         continue;
       fields.set(name, value);
       units.set(name, unit);
     }
-    const result = { id, fields: Object.fromEntries(fields) };
+    const result: MetricReadResult = { id, fields: Object.fromEntries(fields) };
     if (!definitions) return result;
     const validated = validateResults([result], definitions, [units]);
+    const typed = validated.results[0]!;
     if (pending) {
       issues.push(...validated.issues);
-      return validated.results[0]!;
+      return typed;
     }
-    return { id, fields: { ...result.fields, ...validated.results[0]!.fields } };
+    issues.push(
+      ...validated.issues.filter(
+        ({ code, field }) => code === 'invalid-value' && currentDefinitions.get(field!)?.type === 'number',
+      ),
+    );
+    return { ...typed, fields: { ...result.fields, ...typed.fields } };
   });
   return { results, issues };
 }
@@ -755,10 +827,9 @@ function proposedMetricGrid(
 ): { grid?: string[][]; issues: MetricIssue[] } {
   if (proposed.some(({ id }) => reviewed.has(id))) throw new BridgeError('FORBIDDEN');
   if (append && prior && !proposed.length) return { grid: metricGrid(prior), issues: [] };
-  const input = validateResults(proposed, definitions);
-  const { issues } = input;
+  const { issues } = validateResults(proposed, definitions);
   if (issues.length) return { issues };
-  const offered = new Map(input.results.map((result) => [result.id, result.fields]));
+  const offered = new Map(proposed.map((result) => [result.id, result.fields]));
   const retainedColumns = new Map(reviewed);
   if (append && prior) {
     if (prior.ids.some((id) => offered.has(id))) throw new BridgeError('INVALID_INPUT');
@@ -784,7 +855,7 @@ function proposedMetricGrid(
     if (
       !requiredFields.some((field) => field === name) &&
       !oldRows.has(label) &&
-      !input.results.some(({ fields }) => Object.hasOwn(fields, name))
+      !proposed.some(({ fields }) => Object.hasOwn(fields, name))
     )
       return [];
     retained.add(label);
@@ -1615,11 +1686,11 @@ export function planNotebook(
   const parsed = parseNotebook(html);
   if (!parsed.note) return { issues: parsed.issues };
   const expected = parsed.note;
-  if (expected.table) {
-    const typed = readMetricResults(expected.table, definitions, expected.status);
-    if (size(JSON.stringify(typed.results)) > NOTEBOOK_BYTES)
-      return { issues: [{ code: 'too-large' } as MetricIssue] };
-  }
+  const { results: readResults } = expected.table
+    ? readMetricResults(expected.table, definitions, expected.status)
+    : { results: [] };
+  if (size(JSON.stringify(readResults)) > NOTEBOOK_BYTES)
+    return { issues: [{ code: 'too-large' } as MetricIssue] };
   const outsideParameters = ({ parameters, parameterContent }: NotebookNote) =>
     parameterContent ? withoutRanges(parameters, [parameterContent]) : parameters;
   const matches = (saved: NotebookNote) =>
@@ -1649,7 +1720,7 @@ export function planNotebook(
     (prior.status === 'reviewed' ||
       !!prior.table?.legacyStatus ||
       prior.sectionParts.some(({ reviewed }) => reviewed));
-  return { html, note: expected, matches, outside, needsReview, reviewReset, issues };
+  return { html, note: expected, matches, outside, needsReview, reviewReset, issues, results: readResults };
 }
 
 export function planNotebookReview(html: string, baseline?: NotebookBaseline) {
@@ -1673,10 +1744,11 @@ export function markNotebookReviewed(html: string) {
 
 export function validateProposedNotebook(draft: NotebookDraft, definitions: MetricDefinition[]) {
   try {
-    return planNotebook(draft, definitions).issues;
+    const { issues, results } = planNotebook(draft, definitions);
+    return { issues, ...(results?.length ? { results } : {}) };
   } catch (error) {
     if (error instanceof BridgeError && error.code === 'FORBIDDEN')
-      return [{ code: 'invalid-value' } as const];
+      return { issues: [{ code: 'invalid-value' } as const] };
     throw error;
   }
 }

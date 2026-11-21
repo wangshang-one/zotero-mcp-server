@@ -933,7 +933,10 @@ test('notebook create and replace use opt-in automation and support guarded undo
   assert.deepEqual(f.tags(), tags);
 
   await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
-  const replacement = await f.prepare([f.write([result('R2')], note)]);
+  const written = '12.50e3 mW';
+  const after = grid('R2');
+  after.at(-1)![1] = written;
+  const replacement = await f.prepare([f.write([result('R2', written)], note)]);
   const saved = await f.engine.status(f.client, replacement.batchId);
   assert.equal(saved.state, 'committed');
   assert.equal(saved.approval, 'automatic');
@@ -944,11 +947,11 @@ test('notebook create and replace use opt-in automation and support guarded undo
   assert.ok(details && 'notebook' in details);
   assert.deepEqual(details.notebook.preview, {
     before: grid(),
-    after: grid('R2'),
+    after,
     beforeText: sectionPreview,
     afterText: sectionPreview,
   });
-  assert.deepEqual(metricGrid(parseNotebook(note.getNote()).note!.table!), grid('R2'));
+  assert.deepEqual(metricGrid(parseNotebook(note.getNote()).note!.table!), after);
   assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
   const undo = await f.undo({ batchId: replacement.batchId });
   assert.equal((await f.confirm(undo)).state, 'committed');

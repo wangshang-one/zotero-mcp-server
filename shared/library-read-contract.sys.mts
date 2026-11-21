@@ -19,6 +19,7 @@ import {
   metricTypes,
   type MetricDefinition,
   type MetricIssue,
+  type MetricReadResult,
   type MetricResult,
   type NotebookDraft,
   type NotebookMarker,
@@ -364,7 +365,7 @@ export type LibraryRow =
       marker: NotebookMarker | null;
       status: NotebookStatus | null;
       sections: NotebookSections | null;
-      results: MetricResult[];
+      results: MetricReadResult[];
       issues: MetricIssue[];
     }
   | { type: 'notebook-queue'; item: LibraryItem }
@@ -390,7 +391,7 @@ export type LibraryResult =
       definitions: MetricDefinition[];
       issues: MetricIssue[];
     }
-  | { state: 'notebook-validation'; issues: MetricIssue[] }
+  | { state: 'notebook-validation'; issues: MetricIssue[]; results?: MetricReadResult[] }
   | {
       state: 'text';
       mode: 'indexed' | 'pdf-page';
@@ -676,9 +677,13 @@ export function projectLibraryResult(
       };
     }
     if (query.kind === 'notebook-validate' && scope.notes) {
-      exact(raw, 'state,issues');
+      exact(raw, 'state,issues', 'results');
       if (raw.state !== 'notebook-validation') throw new Error();
-      return { state: raw.state, issues: projectMetricIssues(raw.issues) };
+      return {
+        state: raw.state,
+        issues: projectMetricIssues(raw.issues),
+        ...('results' in raw ? { results: metricResultsOutput(raw.results) } : {}),
+      };
     }
     if (raw?.state === 'present') {
       exact(raw, 'state,row');

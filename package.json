@@ -13,6 +13,7 @@
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json",
     "build": "tsc",
+    "dictionary:html": "node scripts/dictionary-html.mjs",
     "test": "npm run build && node --test dist/tests/*.test.js",
     "export:local": "node scripts/local-build.mjs export"
   },
