@@ -1,7 +1,6 @@
-/** Offline exact-tree verifier. The expected manifest digest must come from
- * the source delivery record, not from an untrusted archive next to itself. */
+/** Offline XPI checksum and exact-tree verification using a trusted export digest. */
 import { readFile, lstat, readdir } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
+import { join, parse, relative, resolve, sep } from 'node:path';
 import { createHash } from 'node:crypto';
 const directory = resolve(process.argv[2] ?? ''),
   expected = process.argv[3];
@@ -25,8 +24,7 @@ async function plain(name, max = 16 * 1024 * 1024) {
   if (bytes.length > max) throw new Error();
   return bytes;
 }
-try {
-  if (!/^[a-f0-9]{64}$/.test(expected ?? '') || (await lstat(directory)).isSymbolicLink()) throw new Error();
+async function verifyDirectory() {
   const bytes = await plain('local-manifest.json', 1024 * 1024);
   if (digest(bytes) !== expected) throw new Error();
   const manifest = JSON.parse(bytes);
@@ -71,14 +69,29 @@ try {
       .filter((name) => trees.some((tree) => name.startsWith(tree + '/')))
       .sort();
   if (JSON.stringify(actual) !== JSON.stringify(listed)) throw new Error();
-  process.stdout.write(
-    JSON.stringify({
-      verified: true,
-      files: manifest.files.length,
-      totalBytes: total,
-      manifestSha256: expected,
-    }) + '\n',
-  );
+  return { files: manifest.files.length, totalBytes: total, manifestSha256: expected };
+}
+
+try {
+  if (!/^[a-f0-9]{64}$/.test(expected ?? '')) throw new Error();
+  const { root } = parse(directory);
+  let current = root;
+  let info = await lstat(root);
+  for (const segment of relative(root, directory).split(sep).filter(Boolean)) {
+    current = join(current, segment);
+    info = await lstat(current);
+    if (info.isSymbolicLink()) throw new Error();
+  }
+  let report;
+  if (info.isDirectory()) {
+    report = await verifyDirectory();
+  } else {
+    if (!info.isFile() || info.size > 64 * 1024 * 1024) throw new Error();
+    const bytes = await readFile(directory);
+    if (bytes.length > 64 * 1024 * 1024 || digest(bytes) !== expected) throw new Error();
+    report = { xpiSha256: expected, totalBytes: bytes.length };
+  }
+  process.stdout.write(JSON.stringify({ verified: true, ...report }) + '\n');
 } catch {
   process.stderr.write('LOCAL_DELIVERY_VERIFICATION_FAILED\n');
   process.exitCode = 1;

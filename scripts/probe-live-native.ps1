@@ -1,7 +1,8 @@
-param([Parameter(Mandatory=$true)][string]$NodeExe,[Parameter(Mandatory=$true)][string]$Delivery,[Parameter(Mandatory=$true)][string]$TrackerXpi,[int]$Port=24159,[ValidateSet('en-US','zh-CN')][string]$UILocale='en-US')
+param([Parameter(Mandatory=$true)][string]$NodeExe,[Parameter(Mandatory=$true)][string]$Delivery,[Parameter(Mandatory=$true)][string]$TrackerXpi,[int]$Port=24159,[ValidateSet('en-US','zh-CN')][string]$UILocale='en-US',[string]$McpXpi)
 $ErrorActionPreference='Stop';$root=Split-Path -Parent $PSScriptRoot;$run=Join-Path $root ('.artifacts\live-native-'+[guid]::NewGuid().ToString('N'));$profile=Join-Path $run 'profile';$zotero='C:\Program Files\Zotero\zotero.exe';$checks=[Collections.Generic.List[object]]::new();$utf8=[Text.UTF8Encoding]::new($false)
 # Accept dated exports and existing frozen deliveries; never pick an arbitrary XPI.
-$deliveryXpis=@(Get-ChildItem -LiteralPath $Delivery -File | Where-Object{$_.Name -match '^zotero-mcp-server_\d{8}\.xpi$' -or $_.Name -match '^zotero_mcp_server_\d{12}\.xpi$' -or $_.Name -eq 'zotero-mcp-server-local.xpi'})
+$candidates=if($McpXpi){Get-Item -LiteralPath $McpXpi}else{Get-ChildItem -LiteralPath $Delivery -File}
+$deliveryXpis=@($candidates | Where-Object{!$_.PSIsContainer -and !($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and ($_.Name -match '^zotero-mcp-server_\d{8}\.xpi$' -or $_.Name -match '^zotero_mcp_server_\d{12}\.xpi$' -or $_.Name -eq 'zotero-mcp-server-local.xpi')})
 if($deliveryXpis.Count -ne 1){throw 'Delivery must contain exactly one MCP XPI'}
 function Save($path,$body){[IO.File]::WriteAllText($path,$body,$utf8)}
 function Check($name,$passed){$checks.Add(@{name=$name;passed=[bool]$passed});if(-not $passed){throw "Check failed: $name"}}

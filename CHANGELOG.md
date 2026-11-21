@@ -18,3 +18,4 @@
 - 2026-11-21: Z5a added individually confirmed item trash, collection trash and duplicate merge with guarded restoration and bounded undo history.
 - 2026-11-21: Z4c renamed the AI Notebook tools, removed system tags, and added a persistent review index, native review column and guarded writes that preserve edited content.
 - 2026-11-21: Z4c review fixes preserve user content across editor round trips, display native review outcomes, and recover the review index from metadata query and save failures.
+- 2026-11-21: Local exports retain the latest verified XPI and optional offline ZIP, allow checkout paths beneath junctions, and prune legacy `.artifacts/local-delivery-*` folders.

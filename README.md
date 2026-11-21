@@ -42,12 +42,12 @@ npm.cmd run format:check  # checks Prettier formatting
 npm.cmd run typecheck     # TypeScript sources and tests, plus checkJs over the shipped plugin JavaScript
 npm.cmd test              # builds dist/ and runs the Node regression suite (no Zotero, no system credentials)
 npm.cmd run export:local  # builds the bridge and packages the local delivery
-node scripts/verify-local.mjs <delivery directory> <trusted manifest SHA-256>
+node scripts/verify-local.mjs <xpiPath> <xpiSha256>
 ```
 
-`export:local` writes the installable add-on to `.scaffold/build/zotero-mcp-server_MMDDHHmm.xpi` and the full delivery (bridge, add-on, audit source, licenses, manifest) to `.artifacts/local-delivery-*`. Add `-- --include-zip` for an offline ZIP. Both directories are git-ignored.
+`export:local` keeps one verified XPI in `.scaffold/build` and compiles the local bridge to `dist`. Pass the printed `xpiPath` and `xpiSha256` to the verifier. Add `-- --include-zip` to keep the latest offline delivery ZIP in `.scaffold`. The ZIP contains the bridge, unpacked add-on files, source audit, licenses and verification manifest. Verify the extracted bundle with the printed `manifestSha256` and install the separate XPI from `.scaffold/build`.
 
-Native probes (`scripts/probe-live-native.ps1` for the product, `scripts/probe-library-native.ps1` for Library/PDF details) start Zotero on a freshly generated profile and library only. Never point them at a daily profile.
+Native probes (`scripts/probe-live-native.ps1` for the product, `scripts/probe-library-native.ps1` for Library/PDF details) start Zotero on a freshly generated profile and library only. For a new export, pass the extracted offline bundle as `-Delivery` and the printed `xpiPath` as `-McpXpi`. Never point them at a daily profile.
 
 ## Limits and open acceptance items
 

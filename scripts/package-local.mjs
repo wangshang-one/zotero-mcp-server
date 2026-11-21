@@ -1,9 +1,9 @@
 /** Create-only, offline local delivery. No install hooks, profile copies,
  * credentials, upstream package identity, publishing, downloads or signing. */
 import { readFile, writeFile, mkdir, readdir, lstat } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { join, resolve, dirname, posix } from 'node:path';
+import { basename, join, resolve, dirname, posix } from 'node:path';
 import { isBuiltin } from 'node:module';
 import ts from 'typescript';
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -217,8 +217,17 @@ add(
   ),
 );
 add('LOCAL-INSTALL.md', await plain(join(root, 'docs', 'install.md')));
-const destination = join(root, '.artifacts', 'local-delivery-' + randomUUID().replaceAll('-', ''));
-await mkdir(destination, { recursive: true });
+const stage = resolve(process.argv[2] ?? ''),
+  scaffold = join(root, '.scaffold');
+if (
+  dirname(stage) !== scaffold ||
+  !/^local-export-[a-f0-9]{32}$/.test(basename(stage)) ||
+  !(await lstat(scaffold)).isDirectory() ||
+  !(await lstat(stage)).isDirectory()
+)
+  throw new Error('INVALID_PACKAGE_STAGING_DIRECTORY');
+const destination = join(stage, 'delivery');
+await mkdir(destination);
 let total = 0;
 for (const [name, bytes] of files) {
   total += bytes.length;

@@ -4,8 +4,10 @@ This is an unsigned Windows development delivery, version 0.0.0, not a public re
 
 ## Install
 
-1. Keep the delivery directory (it contains `bridge`) in a permanent location. If you received the optional ZIP, extract it into its own directory first. Nothing is downloaded or compiled at run time; no global npm install is needed.
-2. In Zotero, use the add-on manager's "Install Add-on From File" and choose `zotero-mcp-server_MMDDHHmm.xpi` (local month, day, hour and minute). The add-on ID is `zotero-mcp-server@wangshang-one`; it does not replace Citation Tracker. Install Citation Tracker separately if you want the Tracker source.
+Each successful local export keeps the latest generated XPI in `.scaffold/build` and removes legacy `.artifacts/local-delivery-*` folders. A successful ZIP export also replaces older generated ZIPs in `.scaffold`. The exporter warns if cleanup cannot remove an old entry.
+
+1. Run `npm.cmd run export:local` from the checkout and use its `dist/src/live-cli.js` for pairing. If you received an offline delivery ZIP, extract it to a permanent directory and use its `bridge/dist/src/live-cli.js`. The ZIP contains the bridge, unpacked add-on files, source audit, licenses and verification manifest. Use the separate XPI to install in Zotero.
+2. In Zotero, use the add-on manager's "Install Add-on From File" and choose `zotero-mcp-server_MMDDHHmm.xpi` in `.scaffold/build` or the XPI supplied alongside the offline delivery ZIP. The filename uses the local month, day, hour and minute. The add-on ID is `zotero-mcp-server@wangshang-one`. Install Citation Tracker separately if you want the Tracker source.
 3. Open the Zotero MCP Server settings. The service and all sources start off. Enable the service and choose an access level for each source. Library initially selects only the personal library, without notes or full text; groups and content types must be selected explicitly. Start with read-only access.
 4. The settings show the instance UUID and the loopback address. The default port is 23129. Before listening, the add-on probes the port without sending data or credentials; a conflict fails and the port is never changed automatically. Because Windows allows address reuse, do not run two profiles on the same port. To change the port, set `extensions.zotero-mcp-server-wangshang-one.port` (1024 to 65535) in Zotero's Config Editor and reload the add-on; clients then need the new port and a new connection profile.
 
@@ -26,7 +28,7 @@ Open the "add connection" window in the settings, then run in PowerShell (replac
 
 ```powershell
 $node = 'C:\path\to\node.exe'
-$cli = 'D:\path\to\delivery\bridge\dist\src\live-cli.js'
+$cli = 'D:\path\to\checkout\dist\src\live-cli.js'
 $state = Join-Path $env:LOCALAPPDATA 'ZoteroMCPServer-wangshang-one'
 $profile = [guid]::NewGuid().ToString('N')
 & $node $cli pair --profile $profile --state-root $state --instance '<instance UUID>' --port 23129 --name 'VS Code / GitHub Copilot'
