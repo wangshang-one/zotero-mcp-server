@@ -32,6 +32,12 @@ window.addEventListener(
       const { notePreviewText } = ChromeUtils.importESModule(
         'resource://zotero-mcp-library-read/ui/note-preview.sys.mjs',
       );
+      const { describeChange } = ChromeUtils.importESModule(
+        'resource://zotero-mcp-local/note-mutation.sys.mjs',
+      );
+      const { operationField, renderOperationChange } = ChromeUtils.importESModule(
+        'resource://zotero-mcp-local/settings-ui.sys.mjs',
+      );
       const renderHTML = (html) =>
         notePreviewText(html, (body) => {
           const template = create('template');
@@ -64,7 +70,14 @@ window.addEventListener(
           'note.create': item.reverses ? 'zmp-note-trash-created' : 'zmp-note-create',
           'note.append': item.reverses ? 'zmp-note-restore' : 'zmp-note-append',
         }[item.capability];
-        if (noteKind) localize(kind, noteKind);
+        if (item.details) {
+          renderOperationChange(
+            document,
+            localize,
+            kind,
+            describeChange(item.target, item.capability, item.reverses, item.details, item.labels),
+          );
+        } else if (noteKind) localize(kind, noteKind);
         else kind.textContent = item.capability;
         label.append(box, kind);
         if (item.tier === 2) {
@@ -73,11 +86,15 @@ window.addEventListener(
           label.append(tier);
         }
         legend.append(label);
-        if (item.parentTitle === null) localize(parent, 'zmp-note-no-parent');
-        else localize(parent, 'zmp-note-parent-title', { title: item.parentTitle });
+        section.append(legend);
+        if (!item.details) {
+          if (item.parentTitle === null) localize(parent, 'zmp-note-no-parent');
+          else parent.append(operationField(document, localize, 'zmp-note-parent-title', item.parentTitle));
+          section.append(parent);
+        }
         const target = create('p');
         localize(target, 'zmp-note-target-id', { id: item.target.libraryID + ':' + item.target.key });
-        section.append(legend, parent, target);
+        section.append(target);
         if (!item.undoable) {
           const warning = create('p');
           localize(warning, 'zmp-operation-cannot-undo');

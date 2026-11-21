@@ -6,6 +6,7 @@ import {
   capabilityCatalog,
   hashPattern,
   NOTE_TEXT_BYTES,
+  operationName,
   utf8Bytes,
   isWriteCapability,
   type Capability,
@@ -23,8 +24,19 @@ const item = z.strictObject({
   libraryID: z.number().int().positive().safe(),
   key: z.string().regex(/^[A-Z0-9]{8}$/),
 });
+const name = z.string().refine((value) => {
+  try {
+    operationName(value);
+    return true;
+  } catch {
+    return false;
+  }
+}, 'Expected a name or tag of 1 to 255 characters after trimming, without control or format characters.');
 const inputFields = {
   item,
+  optionalCollection: item.optional(),
+  library: z.number().int().positive().safe(),
+  name,
   etag: z.string().regex(hashPattern),
   noteText: z
     .string()
@@ -56,24 +68,36 @@ const batch = {
   createdAt: timestamp,
   finishedAt: timestamp.nullable(),
 };
+const itemResult = {
+  itemId: uuid,
+  tier: z.union([z.literal(1), z.literal(2)]),
+  target: item,
+  state: z.enum(states),
+  undoState: z.enum([...undoStates, 'pending']),
+  reverses: uuid.nullable(),
+  failureCode: z.enum(failures).nullable(),
+};
+const detailsSchemas = {
+  'item.tag.add': z.strictObject({ tag: name }),
+  'item.tag.remove': z.strictObject({ tag: name }),
+  'collection.item.add': z.strictObject({ collection: item }),
+  'collection.item.remove': z.strictObject({ collection: item }),
+  'collection.create': z.strictObject({ name, parent: item.nullable() }),
+  'collection.rename': z.strictObject({ name }),
+};
+const resultItems = writeCapabilities.map(({ id }) => {
+  const details = detailsSchemas[id as keyof typeof detailsSchemas];
+  return z.strictObject({ ...itemResult, capability: z.literal(id), ...(details ? { details } : {}) });
+});
+const [firstResult, ...otherResults] = resultItems;
+if (!firstResult) throw new Error('MISSING_WRITE_CAPABILITY');
 export const operationBatchSchema = z.strictObject({
   ...batch,
   schema: z.literal('library.operation.batch.v1'),
   expiresAt: timestamp,
   retryAllowed: z.literal(false),
   items: z
-    .array(
-      z.strictObject({
-        itemId: uuid,
-        capability: capabilityId,
-        tier: z.union([z.literal(1), z.literal(2)]),
-        target: item,
-        state: z.enum(states),
-        undoState: z.enum([...undoStates, 'pending']),
-        reverses: uuid.nullable(),
-        failureCode: z.enum(failures).nullable(),
-      }),
-    )
+    .array(z.discriminatedUnion('capability', [firstResult, ...otherResults]))
     .min(1)
     .max(BATCH_ITEMS),
 });
@@ -131,7 +155,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 note changes as one batch. Create uses parent and text; append uses item, text and a baseEtag from a Library note read. Zotero reviews the batch unless every item is eligible and its capability is enabled for automatic execution. Poll library_result for the durable outcome.',
+        'Prepare 1 to 50 note, manual-tag, collection-membership or collection changes. Get collection identities from library_collections and note append baseEtag from a Library note read. Personal-library writes are tier 1 except edits to notes without intact client provenance. Tier 1 can run automatically only with per-capability opt-in and available undo. Group writes and other tier 2 changes require the tier 2 grant and individual confirmation. Poll library_result for the outcome.',
       inputSchema: z.strictObject({ items: z.array(changeInput).min(1).max(BATCH_ITEMS) }),
       outputSchema: operationBatchSchema,
       annotations,
@@ -153,7 +177,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_undo',
     {
       description:
-        'Prepare an undo batch from one of your batch IDs or explicit item IDs. The inverse runs only against the saved after-state. Undo can trash a note this client created or restore the body before an append.',
+        'Prepare a reviewed undo batch from one of your batch IDs or explicit item IDs. Undo checks the saved after-state before reversing notes, tags, membership or collection changes. Tier 2 undo also needs the tier 2 grant.',
       inputSchema: undoInput,
       outputSchema: operationBatchSchema,
       annotations: { ...annotations, destructiveHint: true },

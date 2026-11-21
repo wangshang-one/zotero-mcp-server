@@ -1,5 +1,5 @@
 import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './library-read-contract.sys.mjs';
-import type { OperationReview, OperationResult } from './note-mutation.sys.mjs';
+import { describeChange, type OperationReview, type OperationResult } from './note-mutation.sys.mjs';
 import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
 import type { UndoSelection } from './operation-log.sys.mjs';
 
@@ -62,6 +62,10 @@ export interface SettingsBackend {
   setClientTier2?(client: string, enabled: boolean): Promise<void>;
   noteOperations?(): OperationReview[];
   operationHistory?(client: string): OperationResult[];
+  operationDescriptions?(
+    client: string,
+    batchId: string,
+  ): ReturnType<import('./note-mutation.sys.mjs').LibraryOperations['describeBatch']>;
   undoOperation?(client: string, selection: UndoSelection): Promise<OperationResult>;
   confirmNote?(id: string, client: string, itemIds: string[]): Promise<OperationResult>;
   onNotePending?(listener: () => void): () => void;
@@ -81,6 +85,34 @@ export type SettingsWindow = Window & {
 };
 const xul = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
 const html = 'http://www.w3.org/1999/xhtml';
+export function operationField(
+  doc: Pick<Document, 'createElementNS'>,
+  localize: (element: Element, key: string) => void,
+  label: string,
+  text: string | null,
+) {
+  const field = doc.createElementNS(html, 'span');
+  const heading = doc.createElementNS(html, 'span');
+  const value = doc.createElementNS(html, 'bdi');
+  localize(heading, label);
+  if (text === null) localize(value, 'zmp-change-value-unavailable');
+  else value.textContent = text;
+  field.append(heading, ' ', value);
+  return field;
+}
+
+export function renderOperationChange(
+  doc: Pick<Document, 'createElementNS'>,
+  localize: (element: Element, key: string) => void,
+  target: Element,
+  { key, fields }: ReturnType<typeof describeChange>,
+) {
+  const action = doc.createElementNS(html, 'span');
+  localize(action, key);
+  target.replaceChildren(action);
+  for (const field of fields) target.append(' · ', operationField(doc, localize, field.label, field.text));
+}
+
 export function settingsSourceKey(source: SettingsSource): string {
   if (source === 'citation-tracker') return 'zmp-source-tracker-read';
   if (source === 'zotero-library') return 'zmp-source-library-read';
@@ -161,6 +193,7 @@ export function mountPreferences(
     noteKey = '',
     operationKey = '',
     operationClient: string | undefined;
+  const descriptions = new Map<string, ReturnType<NonNullable<SettingsBackend['operationDescriptions']>>>();
   const scopeRows = new Map<number, NativeElement>();
   const historyRows = new Map<string, { row: Element; button: NativeElement }>();
   const allControls = () => Array.from(root.querySelectorAll('button,checkbox,menulist')) as NativeElement[];
@@ -435,6 +468,7 @@ export function mountPreferences(
       const list = get('operation-history-list');
       if (signature !== operationKey) {
         operationKey = signature;
+        descriptions.clear();
         list.replaceChildren();
         if (client) {
           localize(get('operation-history-title'), 'zmp-operation-history-title', { client: client.name });
@@ -470,18 +504,47 @@ export function mountPreferences(
               };
               if (backend.undoOperation && batch.items.some((item) => item.undoState === 'available'))
                 details.append(undo({ batchId: batch.batchId }, 'zmp-operation-undo-batch'));
+              let description = descriptions.get(batch.batchId);
+              if (!description && backend.operationDescriptions && batch.items.some((item) => item.details)) {
+                description = backend.operationDescriptions(client.clientId, batch.batchId);
+                descriptions.set(batch.batchId, description);
+                // A failed description is not cached, so the next expand retries it.
+                const batchId = batch.batchId,
+                  pending = description;
+                pending.catch(() => {
+                  if (descriptions.get(batchId) === pending) descriptions.delete(batchId);
+                });
+              }
               for (const item of batch.items) {
                 const row = doc.createElementNS(html, 'p');
                 const status = doc.createElementNS(html, 'span'),
                   availability = doc.createElementNS(html, 'span');
                 localize(status, 'zmp-operation-state-' + item.state);
                 localize(availability, 'zmp-operation-undo-' + item.undoState);
-                row.append(
-                  item.capability + ' · ' + item.target.libraryID + ':' + item.target.key + ' · ',
-                  status,
-                  ' · ',
-                  availability,
-                );
+                const change = doc.createElementNS(html, 'span');
+                change.textContent = item.capability + ' · ' + item.target.libraryID + ':' + item.target.key;
+                if (item.details && description) {
+                  void description.then(
+                    (entries) => {
+                      const entry = entries.get(item.itemId);
+                      if (!entry || disposed || signature !== operationKey) return;
+                      renderOperationChange(
+                        doc,
+                        localize,
+                        change,
+                        describeChange(
+                          item.target,
+                          item.capability,
+                          item.reverses,
+                          entry.details,
+                          entry.labels,
+                        ),
+                      );
+                    },
+                    () => {},
+                  );
+                }
+                row.append(change, ' · ', status, ' · ', availability);
                 if (backend.undoOperation && item.undoState === 'available')
                   row.append(undo({ itemIds: [item.itemId] }, 'zmp-operation-undo-item'));
                 details.append(row);

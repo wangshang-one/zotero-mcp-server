@@ -29,9 +29,13 @@ import {
   batchState,
   beforeBytes,
   capabilityIds,
+  copyDetails,
   emptyLog,
+  independentTargets,
   itemKey,
+  mutationKey,
   reservedBytes,
+  targetsItem,
   undoSelection,
   uuid,
   validateLog,
@@ -41,26 +45,70 @@ import {
   type OperationItem,
   type OperationLog,
   type OperationStore,
+  type NoteTransition,
+  type WriteDetails,
 } from './operation-log.sys.mjs';
 
+type Subject = { libraryID: number; key?: string };
 export type Command =
-  | { capability: string; subject: LibraryItem; input: unknown; source?: never }
-  | { capability: string; subject: LibraryItem; source: OperationItem; input?: never };
+  | { capability: string; subject: Subject; input: unknown; source?: never }
+  | { capability: string; subject: LibraryItem; source: OperationItem; undoGuard?: string; input?: never };
 export type ChangePreview = {
   parentTitle: string | null;
   beforeHTML: string | null;
   afterHTML: string | null;
   text: string | null;
+  labels?: OperationLabels;
 };
+export type OperationLabels = { itemTitle?: string; collectionPath?: string; previousName?: string };
+export function describeChange(
+  target: LibraryItem,
+  capability: string,
+  reverses: string | null,
+  details: WriteDetails,
+  labels?: OperationLabels,
+) {
+  const title = labels?.itemTitle || itemKey(target);
+  const add = capability.endsWith('.add') !== !!reverses;
+  const field = (label: string, text: string | null) => ({ label, text });
+  if ('tag' in details)
+    return {
+      key: add ? 'zmp-change-tag-add' : 'zmp-change-tag-remove',
+      fields: [field('zmp-change-item', title), field('zmp-change-tag', details.tag)],
+    };
+  if ('collection' in details)
+    return {
+      key: add ? 'zmp-change-membership-add' : 'zmp-change-membership-remove',
+      fields: [
+        field('zmp-change-item', title),
+        field('zmp-change-path', labels?.collectionPath || itemKey(details.collection)),
+      ],
+    };
+  if ('parent' in details)
+    return {
+      key: reverses ? 'zmp-change-collection-trash' : 'zmp-change-collection-create',
+      fields: [field('zmp-change-path', labels?.collectionPath || details.name)],
+    };
+  const previous = labels?.previousName ?? details.previousName;
+  return {
+    key: 'zmp-change-collection-rename',
+    fields: [
+      field('zmp-change-path', labels?.collectionPath || itemKey(target)),
+      field('zmp-change-from', reverses ? details.name : previous),
+      field('zmp-change-to', reverses ? previous : details.name),
+    ],
+  };
+}
 export type PreparedChange = {
   target: LibraryItem;
-  baseEtag: string | null;
+  baseGuard: string | null;
   before: string | null;
   afterHash: string;
+  details?: WriteDetails;
   preview: ChangePreview;
 };
 type Work = { command: Command; row: OperationItem; preview: ChangePreview };
-type After = { afterHash: string; afterEtag: string };
+export type AppliedChange = { afterHash: string; afterGuard: string; noteTransition?: NoteTransition };
 export interface OperationAdapter {
   prepare(command: Command, check: () => void): Promise<PreparedChange>;
   execute(
@@ -68,9 +116,10 @@ export interface OperationAdapter {
     check: () => void,
     arm: () => Promise<void>,
     saveStarted: () => void,
-    seal: (after: readonly After[]) => Promise<void>,
+    seal: (after: readonly AppliedChange[]) => Promise<void>,
   ): Promise<void>;
   reconcile(rows: readonly OperationItem[], check: () => void): Promise<'committed' | 'failed' | 'unknown'>;
+  describe?(row: OperationItem, check: () => void): Promise<OperationLabels>;
 }
 export class BatchConflict extends Error {
   constructor(readonly ids: readonly string[]) {
@@ -81,7 +130,7 @@ export class BatchConflict extends Error {
 type Pending = { work: Work[]; binding: LibraryBinding | undefined; automatic: boolean };
 
 export type OperationReview = Pick<Batch, 'id' | 'client' | 'expiresAt' | 'operatorUndo'> & {
-  items: (Pick<OperationItem, 'id' | 'capability' | 'tier' | 'target' | 'reverses'> &
+  items: (Pick<OperationItem, 'id' | 'capability' | 'tier' | 'target' | 'reverses' | 'details'> &
     ChangePreview & { undoable: boolean })[];
 };
 type SettleState = Exclude<OperationItem['state'], 'pending' | 'unknown'>;
@@ -300,7 +349,7 @@ export class LibraryOperations {
 
   private authorized(
     client: string,
-    items: readonly { subject: LibraryItem; tier: 1 | 2 }[],
+    items: readonly { subject: Subject; tier: 1 | 2 }[],
     binding?: LibraryBinding,
   ) {
     if (!this.canWrite(client)) throw new BridgeError('FORBIDDEN');
@@ -417,12 +466,36 @@ export class LibraryOperations {
   prepare(client: string, input: unknown, signal: AbortSignal) {
     return this.queue(async () => {
       if (!this.canWrite(client)) throw new BridgeError('FORBIDDEN');
+      const targets = new Set<string>();
       const commands = batchArray(input).map((item): Command => {
         const capability = writeCapability(this.catalog, (item as { capability?: unknown })?.capability);
-        const input = validateWrite(item, capability);
+        const input = validateWrite(item, capability) as Record<string, unknown>;
+        const subject =
+          capability.id === 'collection.create'
+            ? input.parent === undefined
+              ? { libraryID: input.library as number }
+              : libraryItem(input.parent)
+            : libraryItem(input[capability.targetField]);
+        const collection = input.collection === undefined ? null : libraryItem(input.collection);
+        if (
+          (capability.id === 'collection.create' && subject.libraryID !== input.library) ||
+          (collection && collection.libraryID !== subject.libraryID)
+        )
+          throw new BridgeError('FORBIDDEN');
+        const details =
+          typeof input.tag === 'string'
+            ? { tag: input.tag }
+            : collection && capability.id.startsWith('collection.item.')
+              ? { collection }
+              : null;
+        if (details) {
+          const key = mutationKey({ target: libraryItem(subject), details });
+          if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
+          targets.add(key);
+        }
         return {
           capability: capability.id,
-          subject: libraryItem((input as Record<string, unknown>)[capability.targetField]),
+          subject,
           input,
         };
       });
@@ -477,6 +550,9 @@ export class LibraryOperations {
         capability: source.capability,
         subject: source.target,
         source,
+        undoGuard: writeCapability(this.catalog, source.capability).noteEffect
+          ? this.noteChain(client, source.target, source.identity, source)
+          : undefined,
       })),
       signal,
       operatorUndo,
@@ -485,7 +561,13 @@ export class LibraryOperations {
 
   private canUndo(item: OperationItem) {
     const { undo } = writeCapability(this.catalog, item.capability);
-    return !item.reverses && undo !== 'none' && (!undo.storesBefore || item.before !== null);
+    const details = item.details;
+    return (
+      !item.reverses &&
+      undo !== 'none' &&
+      (!undo.storesBefore || item.before !== null) &&
+      !(details && 'previousName' in details && details.previousName === null)
+    );
   }
 
   private canRunAutomatically(client: string, items: readonly OperationItem[]) {
@@ -499,30 +581,51 @@ export class LibraryOperations {
     );
   }
 
-  private ownsNote(client: string, target: LibraryItem, identity: LibraryIdentity, baseEtag: string | null) {
+  private ownsNote(client: string, target: LibraryItem, identity: LibraryIdentity, baseGuard: string | null) {
+    return baseGuard !== null && this.noteChain(client, target, identity) === baseGuard;
+  }
+
+  private noteChain(client: string, target: LibraryItem, identity: LibraryIdentity, origin?: OperationItem) {
     const key = itemKey(target);
     const now = this.ports.now();
-    let created = false;
-    let latest: OperationItem | undefined;
+    const pinned = JSON.stringify(identity);
+    let found = !origin;
+    let tip: string | null = null;
     for (const batch of this.log(client)?.batches ?? []) {
       if (batch.finishedAt !== null && batch.finishedAt + RETENTION_MS <= now) continue;
-      for (const item of batch.items) {
-        if (
-          (item.state !== 'committed' && item.state !== 'unknown') ||
-          itemKey(item.target) !== key ||
-          JSON.stringify(item.identity) !== JSON.stringify(identity)
-        )
-          continue;
-        const effect = writeCapability(this.catalog, item.capability).noteEffect;
-        if (!effect) continue;
-        // A tier 2 write cannot turn an edited note back into this client's own note.
-        if (item.state === 'unknown' || item.tier === 2 || (effect === 'create' && item.reverses))
-          return false;
-        if (effect === 'create') created = true;
-        latest = item;
+      const rows = batch.items.filter(
+        (item) =>
+          (item.state === 'committed' || item.state === 'unknown') &&
+          itemKey(item.target) === key &&
+          JSON.stringify(item.identity) === pinned,
+      );
+      if (!found) {
+        if (rows.some(({ id }) => id === origin!.id)) {
+          found = true;
+          tip = origin!.afterGuard;
+        }
+        continue;
       }
+      const note = rows.find((item) => writeCapability(this.catalog, item.capability).noteEffect);
+      const auxiliary = rows.filter((item) => targetsItem(item.details));
+      if (note?.state === 'unknown' || auxiliary.some((item) => item.state === 'unknown')) return undefined;
+      const recorded = auxiliary.flatMap((item) => (item.noteTransition ? [item.noteTransition] : []));
+      const transition = note ? { before: note.baseGuard, after: note.afterGuard } : recorded[0];
+      if (!transition) continue;
+      if (recorded.some(({ before, after }) => before !== transition.before || after !== transition.after))
+        return undefined;
+      const create = note && writeCapability(this.catalog, note.capability).noteEffect === 'create';
+      // Ownership starts with a creation and cannot be recovered by tagging externally edited content.
+      if (
+        (!origin && note?.tier === 2) ||
+        (create && note.reverses) ||
+        (tip === null && !create) ||
+        tip !== transition.before
+      )
+        return undefined;
+      tip = transition.after;
     }
-    return created && latest?.afterEtag === baseEtag;
+    return tip ?? undefined;
   }
 
   private async prepareBatch(client: string, commands: Command[], signal: AbortSignal, operatorUndo = false) {
@@ -567,14 +670,15 @@ export class LibraryOperations {
         (command.source && JSON.stringify(identity) !== JSON.stringify(command.source.identity))
       )
         throw new BridgeError('FORBIDDEN');
-      const key = itemKey(prepared.target);
+      const details = prepared.details ?? null;
+      const key = mutationKey({ target: prepared.target, details });
       if (targets.has(key)) throw new BridgeError('INVALID_INPUT');
       targets.add(key);
       const guardedNote = capability.noteEffect === 'edit';
       const tier =
         identity.type === 'group' ||
         subjects[i]!.tier === 2 ||
-        (guardedNote && !this.ownsNote(client, prepared.target, identity, prepared.baseEtag))
+        (guardedNote && !this.ownsNote(client, prepared.target, identity, prepared.baseGuard))
           ? 2
           : 1;
       subjects[i]!.tier = tier;
@@ -586,13 +690,15 @@ export class LibraryOperations {
         id: this.ports.id(),
         capability: capability.id,
         tier,
-        subject: command.subject,
+        subject: command.subject.key === undefined ? prepared.target : libraryItem(command.subject),
         target: prepared.target,
         identity,
-        baseEtag: prepared.baseEtag,
+        details,
+        baseGuard: prepared.baseGuard,
         before: retainsBefore ? prepared.before : null,
         afterHash: prepared.afterHash,
-        afterEtag: null,
+        afterGuard: null,
+        noteTransition: null,
         reverses: command.source?.id ?? null,
         state: 'pending',
         undoState: 'unavailable',
@@ -603,6 +709,7 @@ export class LibraryOperations {
     }
     const now = this.ports.now(),
       items = work.map((entry) => entry.row);
+    if (!independentTargets(items)) throw new BridgeError('INVALID_INPUT');
     const batch: Batch = {
       id: this.ports.id(),
       client,
@@ -724,6 +831,7 @@ export class LibraryOperations {
                 tier: row.tier,
                 target: { ...row.target },
                 reverses: row.reverses,
+                details: row.details && copyDetails(row.details),
                 undoable: this.canUndo(row),
                 ...preview,
               })),
@@ -775,7 +883,7 @@ export class LibraryOperations {
               (row) =>
                 row.tier === 1 &&
                 writeCapability(this.catalog, row.capability).noteEffect === 'edit' &&
-                !this.ownsNote(batch.client, row.target, row.identity, row.baseEtag),
+                !this.ownsNote(batch.client, row.target, row.identity, row.baseGuard),
             )
           )
             throw new BridgeError('FORBIDDEN');
@@ -875,16 +983,21 @@ export class LibraryOperations {
       expiresAt: batch.expiresAt,
       finishedAt: batch.finishedAt,
       retryAllowed: false as const,
-      items: batch.items.map(({ id, capability, tier, target, state, undoState, failureCode, reverses }) => ({
-        itemId: id,
-        capability,
-        tier,
-        target: { ...target },
-        state,
-        undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
-        failureCode,
-        reverses,
-      })),
+      items: batch.items.map(
+        ({ id, capability, tier, target, state, undoState, failureCode, reverses, details }) => ({
+          itemId: id,
+          capability,
+          tier,
+          target: { ...target },
+          state,
+          undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
+          failureCode,
+          reverses,
+          ...(details
+            ? { details: 'previousName' in details ? { name: details.name } : copyDetails(details) }
+            : {}),
+        }),
+      ),
     };
   }
 
@@ -965,6 +1078,22 @@ export class LibraryOperations {
     return this.recent(client, true)
       .filter((batch) => batch.finishedAt === null || terminal++ < TERMINAL_BATCHES)
       .map((batch) => this.result(batch));
+  }
+
+  describeBatch(client: string, batchId: string) {
+    return this.queue(async () => {
+      const rows = this.find(client, batchId).items;
+      const check = () => this.checkOperatorTargets(rows);
+      check();
+      const descriptions = new Map<string, { details: WriteDetails; labels?: OperationLabels }>();
+      for (const row of rows) {
+        if (!row.details) continue;
+        const labels = await this.ports.adapter.describe?.(row, check).catch(() => undefined);
+        check();
+        descriptions.set(row.id, { details: copyDetails(row.details), labels });
+      }
+      return descriptions;
+    });
   }
 
   async close() {

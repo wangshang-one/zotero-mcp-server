@@ -123,6 +123,7 @@ export function createNoteReadHost(
     },
     noteOperations: () => operations.pending(),
     operationHistory: (client: string) => operations.history(client),
+    operationDescriptions: (client: string, batchId: string) => operations.describeBatch(client, batchId),
     undoOperation: (client: string, selection: unknown) =>
       notifyPending(operations.undoFromSettings(client, selection)),
     onNotePending(listener: () => void) {

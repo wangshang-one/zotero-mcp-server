@@ -10,3 +10,4 @@
 - 2026-11-21: Z1b made note writes append-only for existing notes, ran saves on native approval, added per-note etags and reconciliation, bounded terminal history and increased note and request limits.
 - 2026-11-21: Z1b review fixes added HTML-safe text previews, sync-stable etags, per-client ledger quotas, a 2 MiB ledger cap, and client pause and cooldown in note reviews.
 - 2026-11-21: Z2 added durable note batches and etag-guarded undo, per-capability automatic opt-ins, mandatory group and user-note confirmation, and manual review when undo data cannot fit. Settings can undo paused or revoked clients’ changes, pausing clears automatic opt-ins, and batch history records the approval mode.
+- 2026-11-21: Z3a added reversible manual tag, collection membership, and collection create and rename operations, with scoped guards and automatic switches in a schema-2 operation log, continuous own-note provenance, and native cache recovery after rollback.

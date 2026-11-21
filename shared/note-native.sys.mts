@@ -1,8 +1,10 @@
-/** Executes the two registered note capabilities and their inverses through Zotero. */
+/** Executes Library operation batches and their inverses through Zotero. */
 import { BridgeError } from './gateway-error.sys.mjs';
-import { noteChange } from './capability-catalog.sys.mjs';
+import { libraryChangeIds, noteChange, type LibraryChange } from './capability-catalog.sys.mjs';
+import { NativeLibraryChanges } from './library-change-native.sys.mjs';
 import {
   BatchConflict,
+  type AppliedChange,
   type Command,
   type OperationAdapter,
   type PreparedChange,
@@ -36,10 +38,13 @@ function mismatch(): never {
 }
 
 export class NativeNoteAdapter implements OperationAdapter {
+  private readonly libraryChanges: NativeLibraryChanges;
   constructor(
     private readonly zotero: any,
     private readonly hash: Hash,
-  ) {}
+  ) {
+    this.libraryChanges = new NativeLibraryChanges(zotero, hash);
+  }
 
   private lookup(identity: LibraryItem) {
     return this.zotero.Items.getByLibraryAndKeyAsync(identity.libraryID, identity.key);
@@ -77,25 +82,30 @@ export class NativeNoteAdapter implements OperationAdapter {
 
   async prepare(command: Command, check: () => void): Promise<PreparedChange> {
     check();
-    const item = await this.lookup(command.subject);
+    if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
+      return this.libraryChanges.prepare(command, check);
+    const { libraryID, key } = command.subject;
+    if (key === undefined) throw new BridgeError('INVALID_INPUT');
+    const item = await this.lookup({ libraryID, key });
     check();
     if (command.source) {
       if (command.capability !== 'note.create' && command.capability !== 'note.append')
         throw new BridgeError('INVALID_INPUT');
       const source = command.source;
-      if (!source.afterEtag || (command.capability === 'note.append' && source.before === null))
+      if (!source.afterGuard || (command.capability === 'note.append' && source.before === null))
         throw new BridgeError('FORBIDDEN');
+      const guard = command.undoGuard ?? source.afterGuard;
       const parent = await this.parent(item, check, false);
       let beforeHTML = null;
       if (item?.isNote() && !item.deleted && !item.hasChanged()) {
         await item.loadDataType('note');
         check();
         const html: string = item.getNote();
-        if (noteEtag(item, html, this.hash) === source.afterEtag) beforeHTML = html;
+        if (noteEtag(item, html, this.hash) === guard) beforeHTML = html;
       }
       return {
         target: source.target,
-        baseEtag: source.afterEtag,
+        baseGuard: guard,
         before: null,
         afterHash: source.before === null ? source.afterHash : this.hash(source.before),
         preview: {
@@ -108,10 +118,7 @@ export class NativeNoteAdapter implements OperationAdapter {
     }
     const change = noteChange(command.input);
     const create = change.capability === 'note.create';
-    if (!item || item.deleted) {
-      if (create) throw new BridgeError('FORBIDDEN');
-      mismatch();
-    }
+    if (!item || item.deleted) mismatch();
     this.editable(item, command.subject.libraryID);
     if (create && !item.isRegularItem()) throw new BridgeError('INVALID_INPUT');
     const target = create
@@ -133,7 +140,7 @@ export class NativeNoteAdapter implements OperationAdapter {
     return {
       target,
       before: retained,
-      baseEtag: create ? null : change.baseEtag,
+      baseGuard: create ? null : change.baseEtag,
       afterHash: this.hash(before === null ? addition : append(before, addition)),
       preview: {
         parentTitle: await this.title(parent, check),
@@ -150,28 +157,59 @@ export class NativeNoteAdapter implements OperationAdapter {
       throw new BridgeError('INVALID_INPUT');
     const item = await this.lookup(row.subject);
     check();
+    if (!item || item.hasChanged()) mismatch();
+    await item.reload(['primaryData'], true);
+    check();
     if (!item || item.deleted) mismatch();
     this.editable(item, row.subject.libraryID);
     if (row.capability === 'note.create' && !row.reverses) {
       if (!item.isRegularItem() || (await this.lookup(row.target))) mismatch();
       check();
-      return { item, body: null };
+      return { item, body: null, parent: null };
     }
     if (!item.isNote()) mismatch();
     await item.loadDataType('note');
-    await this.parent(item, check, true);
+    await item.reload(['note'], true);
+    const parent = await this.parent(item, check, true);
     check();
-    return { item, body: this.checkedBody(item, row.baseEtag!) };
+    return { item, body: this.checkedBody(item, row.baseGuard!), parent };
+  }
+
+  async describe(row: OperationItem, check: () => void) {
+    return row.details ? this.libraryChanges.describe({ ...row, details: row.details }, check) : {};
+  }
+
+  private noteAfter(item: any) {
+    const html: string = item.getNote();
+    return { afterHash: this.hash(html), afterGuard: noteEtag(item, html, this.hash) };
   }
 
   async execute(...[work, check, arm, saveStarted, seal]: Parameters<OperationAdapter['execute']>) {
-    await this.zotero.DB.executeTransaction(async () => {
+    const touched = new Map<any, Set<string>>();
+    const created = new Map<any, { manager: any; id?: number }>();
+    const track = (object: any, types: string[], manager?: any) => {
+      if (manager) created.set(object, { manager });
+      else {
+        const fields = touched.get(object) ?? new Set<string>();
+        for (const type of types) fields.add(type);
+        touched.set(object, fields);
+      }
+    };
+    let rolledBack = false;
+    const mutate = async () => {
+      this.zotero.DB.addCurrentCallback('rollback', () => {
+        rolledBack = true;
+      });
       const preflight = async () => {
         const conflicts: string[] = [];
         const items = [];
         for (const { row } of work) {
           try {
-            items.push(await this.checkTarget(row, check));
+            items.push(
+              row.details
+                ? await this.libraryChanges.preflight({ ...row, details: row.details }, check)
+                : await this.checkTarget(row, check),
+            );
           } catch (error) {
             if (!(error instanceof BridgeError) || error.code !== 'STATE_CHANGED') throw error;
             conflicts.push(row.id);
@@ -184,10 +222,39 @@ export class NativeNoteAdapter implements OperationAdapter {
       await arm();
       // A filesystem await separates the marker from the first native write.
       const items = await preflight();
-      const after = [];
+      const auxiliaryNotes = new Map<any, { before: string; indexes: number[] }>();
+      for (const [index, state] of items.entries()) {
+        if (!('collection' in state) || !state.item?.isNote()) continue;
+        const note = state.item;
+        let entry = auxiliaryNotes.get(note);
+        if (!entry) {
+          await note.loadDataType('note');
+          await note.reload(['note'], true);
+          check();
+          entry = { before: this.noteAfter(note).afterGuard, indexes: [] };
+          auxiliaryNotes.set(note, entry);
+        }
+        entry.indexes.push(index);
+      }
+      const noteRows = new Map<any, number>();
+      const after: AppliedChange[] = [];
       for (const [index, { command, row }] of work.entries()) {
         check();
-        const { item: current, body } = items[index]!;
+        const state = items[index]!;
+        if (row.details && 'collection' in state) {
+          after.push(
+            await this.libraryChanges.apply(
+              { ...row, details: row.details },
+              state,
+              check,
+              saveStarted,
+              (object, types, created) => track(object, types, created ? this.zotero.Collections : undefined),
+            ),
+          );
+          continue;
+        }
+        if (!('body' in state)) throw new BridgeError('NATIVE_FAILED');
+        const { item: current, body } = state;
         let item = current;
         const create = row.capability === 'note.create' && !row.reverses;
         if (create) {
@@ -196,11 +263,17 @@ export class NativeNoteAdapter implements OperationAdapter {
           item.key = row.target.key;
           await item.loadPrimaryData();
           check();
+          track(item, [], this.zotero.Items);
+          track(current, ['childItems']);
           item.parentID = current.id;
+        } else {
+          track(item, ['primaryData', 'note']);
         }
         // Every selected precondition was checked before the first item was changed.
-        if (row.capability === 'note.create' && row.reverses) item.deleted = true;
-        else if (command.source) item.setNote(command.source.before!);
+        if (row.capability === 'note.create' && row.reverses) {
+          if (state.parent) track(state.parent, ['childItems']);
+          item.deleted = true;
+        } else if (command.source) item.setNote(command.source.before!);
         else {
           const addition = paragraphs(noteChange(command.input).text);
           item.setNote(create ? addition : append(body!, addition));
@@ -209,12 +282,45 @@ export class NativeNoteAdapter implements OperationAdapter {
         await item.save();
         await item.reload(['primaryData', 'note'], true);
         check();
-        const html: string = item.getNote();
-        after.push({ afterHash: this.hash(html), afterEtag: noteEtag(item, html, this.hash) });
+        after.push(this.noteAfter(item));
+        noteRows.set(item, index);
+      }
+      // Auxiliary changes can update the note's timestamp even when they leave its HTML intact.
+      for (const [note, { before, indexes }] of auxiliaryNotes) {
+        await note.reload(['primaryData', 'note'], true);
+        check();
+        const fingerprint = this.noteAfter(note);
+        const noteIndex = noteRows.get(note);
+        if (noteIndex !== undefined) after[noteIndex] = fingerprint;
+        for (const index of indexes) after[index]!.noteTransition = { before, after: fingerprint.afterGuard };
       }
       await seal(after);
       check();
-    });
+    };
+    try {
+      await this.zotero.DB.executeTransaction(async () => {
+        try {
+          await mutate();
+        } finally {
+          // A native rollback callback can clear an object's ID before executeTransaction rejects.
+          for (const [object, entry] of created) entry.id = object.id;
+        }
+      });
+    } catch (error) {
+      if (rolledBack) {
+        await Promise.allSettled(
+          [...created.values()].map(async ({ manager, id }) => {
+            if (id) manager.unload(id);
+          }),
+        );
+        await Promise.allSettled(
+          [...touched].map(async ([object, types]) => {
+            await object.reload([...types], true);
+          }),
+        );
+      }
+      throw error;
+    }
   }
 
   async reconcile(
@@ -225,6 +331,10 @@ export class NativeNoteAdapter implements OperationAdapter {
       const observations = [];
       for (const row of rows) {
         check();
+        if (row.details) {
+          observations.push(await this.libraryChanges.reconcile({ ...row, details: row.details }, check));
+          continue;
+        }
         const item = await this.lookup(row.target);
         check();
         if (!item) {
@@ -240,11 +350,11 @@ export class NativeNoteAdapter implements OperationAdapter {
         const expectTrash = row.capability === 'note.create' && !!row.reverses;
         if (
           Boolean(item.deleted) === expectTrash &&
-          row.afterEtag === etag &&
+          row.afterGuard === etag &&
           row.afterHash === this.hash(html)
         )
           observations.push('committed');
-        else if (!item.deleted && row.baseEtag === etag) observations.push('failed');
+        else if (!item.deleted && row.baseGuard === etag) observations.push('failed');
         else observations.push('unknown');
       }
       if (observations.every((value) => value === 'committed')) return 'committed';

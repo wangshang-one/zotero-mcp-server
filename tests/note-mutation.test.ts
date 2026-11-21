@@ -5,8 +5,11 @@ import {
   allowsAutomatic,
   capabilityCatalog,
   isWriteCapability,
+  libraryChangeIds,
   NOTE_TEXT_BYTES,
   noteChange,
+  validateWrite,
+  writeCapability,
   type Capability,
 } from '../shared/capability-catalog.sys.mjs';
 import {
@@ -87,10 +90,10 @@ function fixture(native?: OperationAdapter, catalog?: readonly Capability[]) {
       const target =
         command.capability === 'note.create' && !command.source
           ? { libraryID: command.subject.libraryID, key: 'N' + String(++key).padStart(7, '0') }
-          : command.subject;
+          : { libraryID: command.subject.libraryID, key: command.subject.key! };
       return {
         target,
-        baseEtag: command.source?.afterEtag ?? null,
+        baseGuard: command.source?.afterGuard ?? null,
         before: null,
         afterHash: hash('after'),
         preview: { parentTitle: 'Generated title', beforeHTML: null, afterHTML: null, text: create.text },
@@ -102,7 +105,7 @@ function fixture(native?: OperationAdapter, catalog?: readonly Capability[]) {
       check();
       saveStarted();
       attempts++;
-      await seal(work.map(() => ({ afterEtag: hash('etag'), afterHash: hash('after') })));
+      await seal(work.map(() => ({ afterGuard: hash('etag'), afterHash: hash('after') })));
     },
     async reconcile() {
       return 'unknown';
@@ -178,19 +181,34 @@ function nativeFixture(allowTier2 = true) {
   const second = read.add(702, 'note', 1, parent.id);
   read.z.Libraries.get(1).editable = true;
   parent.isEditable = () => true;
+  parent.hasChanged = () => false;
+  parent.reload = async () => {};
   parent.getDisplayTitle = () => 'A generated parent';
   type Saved = { item: any; body: string; deleted: boolean; dateModified: string };
   const durable = new Map<string, Saved>();
   let staged: Map<string, Saved> | undefined;
+  const stagedObjects = new Map<number, () => void>();
+  const restoreObjects = new Map<number, () => void>();
+  const unloadedCollections: number[] = [];
+  const rollback: (() => void)[] = [];
   let afterNativeSave = async () => {};
   let transactions = 0,
     saves = 0,
+    transactionSaves = 0,
     serial = 0;
   let mode: 'normal' | 'setter-fails' | 'second-save-fails' | 'post-commit-error' = 'normal';
+  const recordSave = () => {
+    saves++;
+    transactionSaves++;
+    if (mode === 'second-save-fails' && transactionSaves === 2) throw new Error('private native failure');
+  };
   const attach = (note: any, body: string) => {
     note.getNote = () => body;
     note.isEditable = () => true;
     note.hasChanged = () => false;
+    note.setOutsideBody = (html: string) => {
+      body = html;
+    };
     note.reload = async () => {
       const row = staged?.get(note.key) ?? durable.get(note.key);
       if (row) {
@@ -206,8 +224,7 @@ function nativeFixture(allowTier2 = true) {
     };
     note.save = async () => {
       assert.ok(staged);
-      saves++;
-      if (mode === 'second-save-fails' && staged.size === 1) throw new Error('private native failure');
+      recordSave();
       const wrapped = durable.has(note.key) ? body : '<div data-schema-version="9">' + body + '</div>';
       staged.set(note.key, {
         item: note,
@@ -224,23 +241,157 @@ function nativeFixture(allowTier2 = true) {
   }
   let newKey = 0;
   read.z.Utilities = { generateObjectKey: () => 'NOTE' + String(++newKey).padStart(4, '0') };
+  const saveObject = async (id: number, commit: () => void) => {
+    assert.ok(staged);
+    recordSave();
+    stagedObjects.set(id, commit);
+    await afterNativeSave();
+    return id;
+  };
+  const enableItem = (item: any) => {
+    let tags: [string, number][] = item.tags.map((tag: string) => [tag, 0]);
+    let members: number[] = [...item.collectionIDs];
+    let version: string = item.dateModified;
+    const nativeReload = item.reload;
+    item.reload = async (types: string[] = ['primaryData', 'tags', 'collections', 'note']) => {
+      if (item.isNote() && (types.includes('note') || types.includes('primaryData'))) {
+        await nativeReload?.();
+      }
+      if (!item.isNote() && types.includes('primaryData')) item.dateModified = version;
+      if (types.includes('tags')) item.manualTags = new Map(tags);
+      if (types.includes('collections')) item.collectionIDs = [...members];
+    };
+    item.hasChanged ??= () => false;
+    item.isEditable ??= () => true;
+    item.getDisplayTitle ??= () => item.title;
+    item.getTags = () => [...item.manualTags].map(([tag, type]) => ({ tag, type }));
+    item.addTag = (tag: string, type: number) => item.manualTags.set(tag, type);
+    item.removeTag = (tag: string) => item.manualTags.delete(tag);
+    item.addToCollection = (id: number) => item.collectionIDs.push(id);
+    item.removeFromCollection = (id: number) =>
+      (item.collectionIDs = item.collectionIDs.filter((member: number) => member !== id));
+    const commit = () => {
+      tags = [...item.manualTags];
+      members = [...item.collectionIDs];
+      version = item.dateModified;
+    };
+    if (item.isNote()) {
+      const nativeSave = item.save;
+      item.save = async () => {
+        await nativeSave();
+        const state = {
+          tags: [...item.manualTags] as [string, number][],
+          members: [...item.collectionIDs],
+          version: staged!.get(item.key)!.dateModified,
+        };
+        stagedObjects.set(item.id, () => ({ tags, members, version } = state));
+        return item.id;
+      };
+    } else {
+      item.save = () => {
+        item.dateModified = String(++serial);
+        const state = {
+          tags: [...item.manualTags] as [string, number][],
+          members: [...item.collectionIDs],
+          version: item.dateModified,
+        };
+        return saveObject(item.id, () => ({ tags, members, version } = state));
+      };
+    }
+    item.commitOutside = commit;
+    item.manualTags = new Map(tags);
+    return item;
+  };
+  class TestCollection {
+    id = 0;
+    libraryID = 1;
+    key = '';
+    parentKey: string | false = false;
+    name = '';
+    deleted = false;
+    get parentID() {
+      return [...read.collections.values()].find(
+        (entry) => entry.libraryID === this.libraryID && entry.key === this.parentKey,
+      )?.id;
+    }
+    isEditable = () => true;
+    hasChanged = () => false;
+    async loadPrimaryData() {}
+    async loadDataType() {}
+    async reload() {
+      restoreObjects.get(-this.id)?.();
+    }
+    getChildItems(_ids: boolean, includeDeleted: boolean) {
+      return [...read.items.values()].filter(
+        (item) => item.collectionIDs.includes(this.id) && (includeDeleted || !item.deleted),
+      );
+    }
+    getChildCollections(_ids: boolean, includeDeleted: boolean) {
+      return [...read.collections.values()].filter(
+        (entry) => entry.parentID === this.id && (includeDeleted || !entry.deleted),
+      );
+    }
+    commitOutside() {
+      const { name, parentKey, deleted } = this;
+      read.collections.set(this.id, this);
+      restoreObjects.set(-this.id, () => Object.assign(this, { name, parentKey, deleted }));
+    }
+    async save() {
+      this.id ||= 1000 + newKey;
+      const id = await saveObject(-this.id, () => this.commitOutside());
+      // Saving may register a new object before the enclosing transaction commits.
+      read.collections.set(this.id, this);
+      return id;
+    }
+  }
+  read.z.Collection = TestCollection;
+  read.z.Collections.unload = (id: number) => {
+    unloadedCollections.push(id);
+    read.collections.delete(id);
+  };
+  read.z.Items.unload = (id: number) => read.items.delete(id);
+  const makeCollection = (id: number, libraryID: number, name: string, parentKey?: string) => {
+    const collection = Object.assign(new TestCollection(), {
+      id,
+      libraryID,
+      name,
+      key: 'COLL' + String(id).padStart(4, '0'),
+      parentKey: parentKey || false,
+    });
+    collection.commitOutside();
+    return collection;
+  };
+  const collection = makeCollection(1, 1, 'Generated collection');
+  const nested = makeCollection(2, 1, 'Nested', collection.key);
+  const groupCollection = makeCollection(3, 2, 'Group collection');
   read.z.Item = class {
     id = 703 + newKey;
     key = '';
     libraryID = 0;
     deleted = false;
     parentID: number | null = null;
+    tags = [];
+    collectionIDs = [];
+    title = 'Generated note';
+    isRegularItem = () => false;
     isNote = () => true;
     async loadPrimaryData() {
       attach(this, '');
+      enableItem(this);
     }
     async loadDataType() {}
   };
   read.z.DB = {
+    addCurrentCallback(type: string, callback: () => void) {
+      assert.equal(type, 'rollback');
+      rollback.push(callback);
+    },
     async executeTransaction(task: () => Promise<unknown>) {
       assert.equal(staged, undefined);
       staged = new Map();
+      transactionSaves = 0;
       transactions++;
+      let committed = false;
       try {
         const result = await task();
         for (const [key, row] of staged) {
@@ -248,11 +399,17 @@ function nativeFixture(allowTier2 = true) {
           read.items.set(row.item.id, row.item);
           read.notify();
         }
+        for (const commit of stagedObjects.values()) commit();
+        committed = true;
         if (mode === 'post-commit-error') throw new Error('private post-commit failure');
         return result;
+      } catch (error) {
+        if (!committed) for (const callback of rollback) callback();
+        throw error;
       } finally {
         staged = undefined;
-        for (const row of durable.values()) await row.item.reload();
+        stagedObjects.clear();
+        rollback.length = 0;
       }
     },
   };
@@ -260,7 +417,7 @@ function nativeFixture(allowTier2 = true) {
   read.enable(binding.scope, f.client);
   const identity = (note: any) => ({ libraryID: note.libraryID, key: note.key });
   const update = (note: any, body: string) => {
-    attach(note, body);
+    note.setOutsideBody(body);
     note.dateModified = String(++serial);
     durable.set(note.key, { item: note, body, dateModified: note.dateModified, deleted: note.deleted });
     read.notify();
@@ -286,6 +443,12 @@ function nativeFixture(allowTier2 = true) {
     update,
     identity,
     create: { ...create, parent: identity(parent) },
+    enableItem,
+    collection,
+    nested,
+    groupCollection,
+    makeCollection,
+    unloadedCollections,
     saves: () => saves,
     afterNativeSave: (fn: typeof afterNativeSave) => {
       afterNativeSave = fn;
@@ -310,7 +473,7 @@ test('capabilities declare a tier, object set, input schema and reversible strat
   }
   assert.deepEqual(
     capabilityCatalog.filter(isWriteCapability).map((entry) => entry.id),
-    ['note.create', 'note.append'],
+    ['note.create', 'note.append', ...libraryChangeIds],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
   const futureMetadata = {
@@ -379,6 +542,558 @@ test('prepare validates every native target and rejects duplicate targets and st
   await assert.rejects(f.prepare([f.create, { ...append, baseEtag: hash('stale') }]), /STATE_CHANGED/);
   assert.deepEqual(f.log().batches, []);
   assert.equal(f.saves(), 0);
+});
+
+const z3aScenarios = {
+  'item.tag.add': {
+    input: (f: ReturnType<typeof nativeFixture>, target: any) => ({
+      item: f.identity(target),
+      tag: ' metrics ',
+    }),
+    setup: (_f: ReturnType<typeof nativeFixture>, _target: any) => {},
+    state: (_f: ReturnType<typeof nativeFixture>, target: any) => target.manualTags.get('metrics') ?? null,
+    outside: (_f: ReturnType<typeof nativeFixture>, target: any) => {
+      target.manualTags.set('metrics', 1);
+      target.commitOutside();
+    },
+    before: null,
+    after: 0,
+    noOp: 'TAG_ALREADY_PRESENT',
+  },
+  'item.tag.remove': {
+    input: (f, target) => ({ item: f.identity(target), tag: 'metrics' }),
+    setup: (_f, target) => {
+      target.manualTags.set('metrics', 0);
+      target.commitOutside();
+    },
+    state: (_f, target) => target.manualTags.get('metrics') ?? null,
+    outside: (_f, target) => {
+      target.manualTags.set('metrics', 1);
+      target.commitOutside();
+    },
+    before: 0,
+    after: null,
+    noOp: 'TAG_ABSENT',
+  },
+  'collection.item.add': {
+    input: (f, target) => ({ item: f.identity(target), collection: f.identity(f.nested) }),
+    setup: () => {},
+    state: (f, target) => target.collectionIDs.includes(f.nested.id),
+    outside: (f, target) => {
+      target.collectionIDs = [];
+      target.commitOutside();
+    },
+    before: false,
+    after: true,
+    noOp: 'COLLECTION_ITEM_ALREADY_PRESENT',
+  },
+  'collection.item.remove': {
+    input: (f, target) => ({ item: f.identity(target), collection: f.identity(f.nested) }),
+    setup: (f, target) => {
+      target.collectionIDs = [f.nested.id];
+      target.commitOutside();
+    },
+    state: (f, target) => target.collectionIDs.includes(f.nested.id),
+    outside: (f, target) => {
+      target.collectionIDs = [f.nested.id];
+      target.commitOutside();
+    },
+    before: true,
+    after: false,
+    noOp: 'COLLECTION_ITEM_ABSENT',
+  },
+  'collection.create': {
+    input: (f) => ({ library: 1, parent: f.identity(f.nested), name: ' Metrics ' }),
+    setup: () => {},
+    state: (f) => [...f.read.collections.values()].find((entry) => entry.key === 'NOTE0001')?.deleted ?? null,
+    outside: (f) => {
+      const created = [...f.read.collections.values()].find((entry) => entry.key === 'NOTE0001');
+      const child = f.makeCollection(10, 1, 'Outside child', created.key);
+      child.deleted = true;
+      child.commitOutside();
+    },
+    before: true,
+    after: false,
+    noOp: null,
+  },
+  'collection.rename': {
+    input: (f) => ({ collection: f.identity(f.nested), name: ' Metrics ' }),
+    setup: () => {},
+    state: (f) => f.nested.name,
+    outside: (f) => {
+      f.nested.name = 'Outside name';
+      f.nested.commitOutside();
+    },
+    before: 'Nested',
+    after: 'Metrics',
+    noOp: 'COLLECTION_NAME_UNCHANGED',
+  },
+} satisfies Record<
+  (typeof libraryChangeIds)[number],
+  {
+    input: (f: ReturnType<typeof nativeFixture>, target: any) => object;
+    setup: (f: ReturnType<typeof nativeFixture>, target: any) => void;
+    state: (f: ReturnType<typeof nativeFixture>, target: any) => unknown;
+    outside: (f: ReturnType<typeof nativeFixture>, target: any) => void;
+    before: unknown;
+    after: unknown;
+    noOp: string | null;
+  }
+>;
+
+for (const [capability, scenario] of Object.entries(z3aScenarios)) {
+  test(`${capability} confirms once, reports its result, and supports guarded undo`, async (t) => {
+    for (const conflict of [false, true]) {
+      const f = nativeFixture(false);
+      t.after(() => f.engine.close());
+      await f.ready();
+      const target = f.enableItem(f.read.add(720));
+      scenario.setup(f, target);
+      const change = { capability, ...scenario.input(f, target) };
+      const batch = await f.prepare([change]);
+      assert.equal(batch.state, 'pending');
+      assert.equal(batch.items[0]!.tier, 1);
+      const review = f.engine.pending()[0]!.items[0]!;
+      assert.equal(review.labels?.itemTitle, 'item' in change ? target.title : undefined);
+      if (capability.startsWith('collection.'))
+        assert.match(review.labels!.collectionPath!, /Generated collection › Nested/);
+      assert.equal((await f.confirm(batch)).state, 'committed');
+      assert.equal(scenario.state(f, target), scenario.after);
+      const result = await f.engine.status(f.client, batch.batchId);
+      assert.equal(result.items[0]!.capability, capability);
+      assert.equal(result.items[0]!.undoState, 'available');
+      assert.ok(result.items[0]!.details);
+      assert.deepEqual((await f.engine.list(f.client, 1)).batches[0]!.capabilities, [capability]);
+      if (scenario.noOp) await assert.rejects(f.prepare([change]), { code: scenario.noOp });
+      if (conflict) scenario.outside(f, target);
+      const undo = await f.undo({ batchId: batch.batchId });
+      assert.equal(undo.items[0]!.reverses, result.items[0]!.itemId);
+      assert.equal((await f.confirm(undo)).state, conflict ? 'conflict' : 'committed');
+      if (!conflict) assert.equal(scenario.state(f, target), scenario.before);
+      assert.equal(
+        (await f.engine.status(f.client, batch.batchId)).items[0]!.undoState,
+        conflict ? 'available' : 'undone',
+      );
+      assert.equal(f.saves(), conflict ? 1 : 2);
+      const restarted = new LibraryOperations(f.ports);
+      t.after(() => restarted.close());
+      await restarted.initialize();
+      assert.equal((await restarted.status(f.client, batch.batchId)).items[0]!.capability, capability);
+    }
+  });
+
+  test(`${capability} can run automatically with its own switch in a personal library`, async (t) => {
+    const f = nativeFixture(false);
+    t.after(() => f.engine.close());
+    await f.ready();
+    const target = f.enableItem(f.read.add(720));
+    scenario.setup(f, target);
+    await f.engine.setClientAutomatic(f.client, capability, true);
+    const change = { capability, ...scenario.input(f, target) };
+    const batch = await f.prepare([change]);
+    const result = await f.engine.status(f.client, batch.batchId);
+    assert.equal(result.approval, 'automatic');
+    assert.equal(result.state, 'committed');
+    assert.equal(scenario.state(f, target), scenario.after);
+  });
+}
+
+test('tag and membership pairs are independent and share a transaction with notes', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const a = f.enableItem(f.read.add(720));
+  const b = f.enableItem(f.read.add(721));
+  const tag = { capability: 'item.tag.add', item: f.identity(a), tag: 'metrics' };
+  const membership = {
+    capability: 'collection.item.add',
+    collection: f.identity(f.nested),
+    item: f.identity(a),
+  };
+  await assert.rejects(f.prepare([tag, { ...tag, tag: ' metrics ' }]), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.prepare([membership, membership]), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.prepare([{ ...tag, capability: 'item.tag.remove', tag: 'not present' }]), {
+    code: 'TAG_ABSENT',
+  });
+  a.manualTags.set('imported', 1);
+  a.commitOutside();
+  await assert.rejects(f.prepare([{ ...tag, capability: 'item.tag.remove', tag: 'imported' }]), {
+    code: 'TAG_NOT_MANUAL',
+  });
+  for (const id of ['note.create', 'item.tag.add', 'collection.item.add'])
+    await f.engine.setClientAutomatic(f.client, id, true);
+  const batch = await f.prepare([
+    f.create,
+    tag,
+    { ...tag, tag: 'metrics/reviewed' },
+    membership,
+    { ...membership, item: f.identity(b) },
+  ]);
+  const result = await f.engine.status(f.client, batch.batchId);
+  assert.equal(result.approval, 'automatic');
+  assert.equal(result.state, 'committed');
+  assert.equal(f.transactions(), 1);
+  assert.equal(f.saves(), 5);
+  assert.equal(a.manualTags.get('metrics'), 0);
+  assert.equal(a.manualTags.get('metrics/reviewed'), 0);
+  assert.deepEqual(a.collectionIDs, [f.nested.id]);
+  assert.deepEqual(b.collectionIDs, [f.nested.id]);
+});
+
+test('group tag and collection targets require Tier 2; cross-library references are forbidden', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const group = f.enableItem(f.read.add(720, 'journalArticle', 2));
+  const personal = f.enableItem(f.read.add(721));
+  f.read.z.Libraries.get(2).editable = true;
+  const tag = { capability: 'item.tag.add', item: f.identity(group), tag: 'metrics' };
+  const rename = {
+    capability: 'collection.rename',
+    collection: f.identity(f.groupCollection),
+    name: 'New name',
+  };
+  const createCollection = { capability: 'collection.create', library: 2, name: 'New collection' };
+  const membership = {
+    capability: 'collection.item.add',
+    item: f.identity(group),
+    collection: f.identity(f.groupCollection),
+  };
+  for (const change of [
+    tag,
+    rename,
+    createCollection,
+    membership,
+    { ...membership, item: f.identity(personal) },
+  ])
+    await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
+  const both = libraryBinding({ ...binding.scope, libraries: [1, 2] }, [
+    binding.identities[0]!,
+    { libraryID: 2, type: 'group', groupID: 200 },
+  ]);
+  f.setAccess(both);
+  await f.engine.setClientWrite(f.client, true, both);
+  await assert.rejects(f.prepare([tag]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  await assert.rejects(f.prepare([{ ...membership, item: f.identity(personal) }]), { code: 'FORBIDDEN' });
+  await assert.rejects(f.prepare([{ ...createCollection, parent: f.identity(f.nested) }]), {
+    code: 'FORBIDDEN',
+  });
+  for (const { capability } of [tag, rename, createCollection, membership])
+    await f.engine.setClientAutomatic(f.client, capability, true);
+  const batch = await f.prepare([tag, rename, createCollection, membership]);
+  assert.equal(batch.approval, null);
+  assert.ok(batch.items.every(({ tier }) => tier === 2));
+  assert.equal((await f.confirm(batch)).state, 'committed');
+});
+
+test('a changed membership reports its own conflict and a native save failure rolls back a mixed batch', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const item = f.enableItem(f.read.add(720));
+  const tag = { capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' };
+  const membership = {
+    capability: 'collection.item.add',
+    collection: f.identity(f.nested),
+    item: f.identity(item),
+  };
+  const batch = await f.prepare([tag, membership]);
+  item.addToCollection(f.nested.id);
+  item.commitOutside();
+  const conflict = await f.confirm(batch);
+  assert.deepEqual(
+    conflict.items.map(({ state, failureCode }) => [state, failureCode]),
+    [
+      ['failed', 'CANCELLED'],
+      ['conflict', 'STATE_CHANGED'],
+    ],
+  );
+  assert.equal(f.saves(), 0);
+  f.mode('second-save-fails');
+  const retry = await f.prepare([tag, { ...membership, capability: 'collection.item.remove' }]);
+  assert.equal((await f.confirm(retry)).state, 'unknown');
+  assert.equal((await f.engine.status(f.client, retry.batchId)).state, 'failed');
+  assert.equal(item.manualTags.has('metrics'), false);
+  assert.deepEqual(item.collectionIDs, [f.nested.id]);
+  f.mode('post-commit-error');
+  const committed = await f.prepare([tag, { ...membership, capability: 'collection.item.remove' }]);
+  assert.equal((await f.confirm(committed)).state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, committed.batchId)).state, 'committed');
+  assert.equal(item.manualTags.get('metrics'), 0);
+  assert.deepEqual(item.collectionIDs, []);
+});
+
+test('created collection undo conflicts after a rename, move or membership change', async (t) => {
+  for (const outside of ['rename', 'move', 'item']) {
+    const f = nativeFixture(false);
+    t.after(() => f.engine.close());
+    await f.ready();
+    const batch = await f.prepare([{ capability: 'collection.create', library: 1, name: 'Metrics' }]);
+    assert.equal((await f.confirm(batch)).state, 'committed');
+    const created = [...f.read.collections.values()].find(
+      (entry) => entry.key === batch.items[0]!.target.key,
+    );
+    if (outside === 'rename') created.name = 'Outside name';
+    if (outside === 'move') created.parentKey = f.collection.key;
+    if (outside === 'item') {
+      const item = f.enableItem(f.read.add(720));
+      item.addToCollection(created.id);
+      item.commitOutside();
+    }
+    created.commitOutside();
+    const undo = await f.undo({ batchId: batch.batchId });
+    assert.equal((await f.confirm(undo)).items[0]!.failureCode, 'STATE_CHANGED');
+    assert.equal(created.deleted, false);
+  }
+});
+
+test('notes and attachments can carry manual tags, and child items cannot be filed independently', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const note = f.enableItem(f.first);
+  const attachment = f.enableItem(f.read.add(720, 'attachment', 1, f.parent.id));
+  const annotation = f.enableItem(f.read.add(721, 'annotation', 1, attachment.id));
+  const tag = (item: any) => ({ capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' });
+  const batch = await f.prepare([f.append(note), tag(note), tag(attachment)]);
+  await assert.rejects(f.prepare([tag(annotation)]), { code: 'INVALID_INPUT' });
+  await assert.rejects(
+    f.prepare([
+      { capability: 'collection.item.add', collection: f.identity(f.nested), item: f.identity(attachment) },
+    ]),
+    { code: 'INVALID_INPUT' },
+  );
+  f.mode('post-commit-error');
+  assert.equal((await f.confirm(batch)).state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'committed');
+  assert.equal(note.manualTags.get('metrics'), 0);
+  assert.equal(attachment.manualTags.get('metrics'), 0);
+});
+
+test('a collection create refuses an occupied key and reconciliation can identify a committed trash inverse', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.read.z.Utilities.generateObjectKey = () => f.nested.key;
+  const change = { capability: 'collection.create', library: 1, name: 'Metrics' };
+  await assert.rejects(f.prepare([change]), { code: 'STATE_CHANGED' });
+  assert.equal(f.saves(), 0);
+  f.read.z.Utilities.generateObjectKey = () => 'COLL0004';
+  const batch = await f.prepare([change]);
+  f.mode('post-commit-error');
+  assert.equal((await f.confirm(batch)).state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'committed');
+  const undo = await f.undo({ batchId: batch.batchId });
+  f.mode('post-commit-error');
+  assert.equal((await f.confirm(undo)).state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, undo.batchId)).state, 'committed');
+  assert.equal((await f.engine.status(f.client, batch.batchId)).items[0]!.undoState, 'undone');
+});
+
+test('an own-note tag continues provenance for automatic append and create undo across restart', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const creation = await f.prepare([f.create]);
+  assert.equal((await f.confirm(creation)).state, 'committed');
+  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const before = f.append(note).baseEtag;
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  assert.equal((await f.confirm(tag)).state, 'committed');
+  const after = f.append(note).baseEtag;
+  assert.notEqual(before, after);
+  assert.deepEqual(f.log().batches.find(({ id }) => id === tag.batchId)!.items[0]!.noteTransition, {
+    before,
+    after,
+  });
+
+  const engine = new LibraryOperations(f.ports);
+  t.after(() => engine.close());
+  await engine.initialize();
+  await engine.setClientAutomatic(f.client, 'note.append', true);
+  const append = await engine.prepare(f.client, [f.append(note)], signal());
+  assert.equal(append.items[0]!.tier, 1);
+  assert.equal((await engine.status(f.client, append.batchId)).approval, 'automatic');
+  assert.equal((await engine.status(f.client, append.batchId)).state, 'committed');
+  const undo = await engine.undo(f.client, { batchId: creation.batchId }, signal());
+  assert.equal((await engine.confirm(undo.batchId, f.client, ids(undo))).state, 'committed');
+  assert.equal(note.deleted, true);
+});
+
+test('a saved outside edit between creation and tagging breaks provenance and blocks the create inverse', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const creation = await f.prepare([f.create]);
+  await f.confirm(creation);
+  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  f.update(note, '<p>Outside edit</p>');
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  assert.equal((await f.confirm(tag)).state, 'committed');
+  await assert.rejects(f.prepare([f.append(note)]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  const append = await f.prepare([f.append(note)]);
+  assert.equal(append.items[0]!.tier, 2);
+  const undo = await f.undo({ batchId: creation.batchId });
+  assert.equal((await f.confirm(undo)).state, 'conflict');
+  assert.equal(note.deleted, false);
+});
+
+test('an append inverse follows its own tag changes and restores the prior body', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const creation = await f.prepare([f.create]);
+  await f.confirm(creation);
+  const note = f.durable.get(creation.items[0]!.target.key)!.item;
+  const original = note.getNote();
+  const appended = await f.prepare([f.append(note)]);
+  await f.confirm(appended);
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  await f.confirm(tag);
+  const undo = await f.undo({ batchId: appended.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), original);
+  assert.equal(note.manualTags.get('metrics'), 0);
+});
+
+test('standalone note membership advances the append undo guard without reverting membership', async (t) => {
+  const f = nativeFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  f.first.parentID = null;
+  const note = f.enableItem(f.first);
+  const beforeHTML = note.getNote();
+  const append = await f.prepare([f.append(note)]);
+  assert.equal((await f.confirm(append)).state, 'committed');
+  const beforeEtag = f.append(note).baseEtag;
+  const membership = await f.prepare([
+    {
+      capability: 'collection.item.add',
+      collection: f.identity(f.nested),
+      item: f.identity(note),
+    },
+  ]);
+  assert.equal((await f.confirm(membership)).state, 'committed');
+  const afterEtag = f.append(note).baseEtag;
+  assert.notEqual(beforeEtag, afterEtag);
+  assert.deepEqual(f.log().batches.find(({ id }) => id === membership.batchId)!.items[0]!.noteTransition, {
+    before: beforeEtag,
+    after: afterEtag,
+  });
+  const undo = await f.undo({ batchId: append.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), beforeHTML);
+  assert.deepEqual(note.collectionIDs, [f.nested.id]);
+});
+
+test('tag removal matches stored spelling; additions reject NFC twins and allow case variants', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const item = f.enableItem(f.read.add(720));
+  const add = (tag: string) => ({ capability: 'item.tag.add', item: f.identity(item), tag });
+  const decomposed = 'Cafe\u0301';
+  const composed = 'Caf\u00e9';
+  // New names must be NFC; a decomposed tag can only come from outside (e.g. an older Zotero edit).
+  await assert.rejects(f.prepare([add(decomposed)]), { code: 'INVALID_INPUT' });
+  item.addTag(decomposed, 0);
+  item.commitOutside();
+  const first = await f.prepare([add(' caf\u00e9 ')]);
+  assert.equal((await f.confirm(first)).state, 'committed');
+  assert.equal(item.manualTags.has(decomposed), true);
+  assert.equal(item.manualTags.has('caf\u00e9'), true);
+  await assert.rejects(f.prepare([add(composed)]), { code: 'TAG_ALREADY_PRESENT' });
+  const remove = (tag: string) => ({ ...add(tag), capability: 'item.tag.remove' });
+  await assert.rejects(f.prepare([remove(composed)]), { code: 'TAG_ABSENT' });
+  const removal = await f.prepare([remove(decomposed)]);
+  assert.equal((await f.confirm(removal)).state, 'committed');
+  const pending = await f.prepare([add(composed)]);
+  item.addTag(decomposed, 0);
+  item.commitOutside();
+  item.removeTag(decomposed); // The cache omits the newly saved twin.
+  assert.equal((await f.confirm(pending)).state, 'conflict');
+});
+
+test('missing or inactive collection targets and a trashed create parent fail at prepare', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const item = f.enableItem(f.read.add(720));
+  const createChild = {
+    capability: 'collection.create',
+    library: 1,
+    parent: f.identity(f.nested),
+    name: 'Child',
+  };
+  const rename = { capability: 'collection.rename', collection: f.identity(f.nested), name: 'Changed' };
+  const add = { capability: 'collection.item.add', collection: f.identity(f.nested), item: f.identity(item) };
+  await assert.rejects(f.prepare([{ ...rename, collection: { libraryID: 1, key: 'MISSING1' } }]), {
+    code: 'STATE_CHANGED',
+  });
+  f.parent.deleted = true;
+  await assert.rejects(f.prepare([f.create]), { code: 'STATE_CHANGED' });
+  for (const trashed of [f.nested, f.collection]) {
+    trashed.deleted = true;
+    trashed.commitOutside();
+    for (const change of [createChild, rename, add])
+      await assert.rejects(f.prepare([change]), { code: 'STATE_CHANGED' });
+    trashed.deleted = false;
+    trashed.commitOutside();
+  }
+});
+
+test('collection rename stores up to 4 KiB UTF-8 of the old name and requires review above the cap', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientAutomatic(f.client, 'collection.rename', true);
+  const rename = { capability: 'collection.rename', collection: f.identity(f.nested), name: 'Changed' };
+  const boundary = '\u00e9'.repeat(2048);
+  f.nested.name = boundary;
+  f.nested.commitOutside();
+  const accepted = await f.prepare([rename]);
+  const result = await f.engine.status(f.client, accepted.batchId);
+  assert.equal(result.approval, 'automatic');
+  assert.equal(result.items[0]!.undoState, 'available');
+  const undo = await f.undo({ batchId: accepted.batchId });
+  await f.confirm(undo);
+  assert.equal(f.nested.name, boundary);
+  f.nested.name = boundary + 'a';
+  f.nested.commitOutside();
+  const pending = await f.prepare([rename]);
+  const review = f.engine.pending()[0]!.items[0]!;
+  assert.equal(review.undoable, false);
+  assert.equal(review.labels?.previousName, boundary + 'a');
+  assert.equal((await f.confirm(pending)).items[0]!.undoState, 'unavailable');
+  assert.equal(JSON.stringify(f.log()).includes(boundary + 'a'), false);
+});
+
+test('a native rollback refreshes touched caches and unregisters a collection created mid-batch', async (t) => {
+  const f = nativeFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const item = f.enableItem(f.read.add(720));
+  const batch = await f.prepare([
+    { capability: 'collection.create', library: 1, parent: f.identity(f.nested), name: 'Child' },
+    { capability: 'collection.item.add', collection: f.identity(f.nested), item: f.identity(item) },
+    { capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' },
+  ]);
+  let writes = 0;
+  f.afterNativeSave(async () => {
+    if (++writes === 3) throw new Error('generated failure after writes');
+  });
+  assert.equal((await f.confirm(batch)).state, 'unknown');
+  assert.deepEqual(f.unloadedCollections, [1001]);
+  assert.equal(f.read.collections.has(1001), false);
+  assert.deepEqual(item.collectionIDs, []);
+  assert.equal(item.manualTags.has('metrics'), false);
+  assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'failed');
 });
 
 test('grants and tier settings default off, pause is per client, and settings survive restart', async (t) => {
@@ -810,7 +1525,7 @@ test('terminal log save failure leaves a sealed marker that reconciles across re
   );
   await assert.rejects(f.confirm(next), /STATE_STORE_UNAVAILABLE/);
   assert.equal(f.log().batches[0]!.state, 'unknown');
-  assert.ok(f.log().batches[0]!.items.every((row) => row.afterEtag));
+  assert.ok(f.log().batches[0]!.items.every((row) => row.afterGuard));
   await f.engine.close();
   f.failStore(() => false);
   const restarted = new LibraryOperations(f.ports);
@@ -832,6 +1547,7 @@ test('earlier, oversized and reserved operation log records are refused and pres
   tooLarge.clients[0]!.batches[0]!.items[0]!.before = 'x'.repeat(CLIENT_LOG_BYTES + 1);
   for (const [value, code] of [
     [{ ...initial, schemaVersion: 0 }, /RE_PAIR_REQUIRED/],
+    [{ ...initial, schemaVersion: 1 }, /RE_PAIR_REQUIRED/],
     [{ ...initial, format: 'zotero-mcp-note-ledger' }, /RE_PAIR_REQUIRED/],
     [reserved, /STATE_STORE_UNAVAILABLE/],
     [tooLarge, /STATE_STORE_UNAVAILABLE/],
@@ -1363,4 +2079,28 @@ test('status, list, history, pending and settings reads save nothing', async (t)
   f.engine.pending();
   f.engine.settings(f.client);
   assert.equal(saves, 0);
+});
+
+test('new tag and collection names must be NFC while removal keeps exact matching', () => {
+  const decomposed = 'cafe\u0301';
+  const tagAdd = writeCapability(capabilityCatalog, 'item.tag.add');
+  const tagRemove = writeCapability(capabilityCatalog, 'item.tag.remove');
+  const rename = writeCapability(capabilityCatalog, 'collection.rename');
+  assert.throws(
+    () => validateWrite({ capability: 'item.tag.add', item, tag: decomposed }, tagAdd),
+    /INVALID_INPUT/,
+  );
+  assert.throws(
+    () => validateWrite({ capability: 'collection.rename', collection: item, name: decomposed }, rename),
+    /INVALID_INPUT/,
+  );
+  const tagOf = (value: unknown) => (value as { tag: string }).tag;
+  assert.equal(
+    tagOf(validateWrite({ capability: 'item.tag.remove', item, tag: decomposed }, tagRemove)),
+    decomposed,
+  );
+  assert.equal(
+    tagOf(validateWrite({ capability: 'item.tag.add', item, tag: decomposed.normalize('NFC') }, tagAdd)),
+    'café',
+  );
 });

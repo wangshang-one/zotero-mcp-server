@@ -2,6 +2,7 @@ import { BridgeError } from './gateway-error.sys.mjs';
 import {
   allowsAutomatic,
   etag,
+  operationName,
   utf8Bytes,
   writeCapability,
   type Capability,
@@ -26,6 +27,7 @@ export const TERMINAL_BATCHES = 50;
 export const CLIENT_LIMIT = 128;
 export const CLIENT_LOG_BYTES = 2 * 1024 * 1024;
 export const BEFORE_BYTES = 1024 * 1024;
+export const PREVIOUS_NAME_BYTES = 4 * 1024;
 export const OPERATION_LOG_BYTES = CLIENT_LIMIT * (CLIENT_LOG_BYTES + 1) + 4096;
 export const OPERATIONS_CAPABILITY = 'library.operations.v1';
 export const operationFields = {
@@ -50,6 +52,20 @@ export const undoStates = ['unavailable', 'available', 'undone', 'evicted'] as c
 export type UndoState = (typeof undoStates)[number];
 export const failures = ['STATE_CHANGED', 'FORBIDDEN', 'CANCELLED', 'NATIVE_FAILED'] as const;
 export type Failure = (typeof failures)[number];
+export type WriteDetails =
+  | { tag: string }
+  | { collection: LibraryItem }
+  | { name: string; parent: LibraryItem | null }
+  | { name: string; previousName: string | null };
+export type NoteTransition = { before: string; after: string };
+export function targetsItem(details: WriteDetails | null) {
+  return details !== null && ('tag' in details || 'collection' in details);
+}
+export function copyDetails(details: WriteDetails): WriteDetails {
+  if ('collection' in details) return { collection: { ...details.collection } };
+  if ('parent' in details) return { name: details.name, parent: details.parent && { ...details.parent } };
+  return { ...details };
+}
 export type OperationItem = {
   id: string;
   capability: string;
@@ -57,10 +73,12 @@ export type OperationItem = {
   subject: LibraryItem;
   target: LibraryItem;
   identity: LibraryIdentity;
-  baseEtag: string | null;
+  details: WriteDetails | null;
+  baseGuard: string | null;
   before: string | null;
   afterHash: string;
-  afterEtag: string | null;
+  afterGuard: string | null;
+  noteTransition: NoteTransition | null;
   reverses: string | null;
   state: OperationState;
   undoState: UndoState;
@@ -92,8 +110,9 @@ export type ClientLog = {
   rate: { at: number; count: number }[];
 };
 const FORMAT = 'zotero-mcp-operation-log';
+const SCHEMA = 2;
 export type OperationLog = {
-  schemaVersion: 1;
+  schemaVersion: typeof SCHEMA;
   format: typeof FORMAT;
   instanceId: string;
   clients: ClientLog[];
@@ -103,7 +122,7 @@ export interface OperationStore {
   save(value: OperationLog): Promise<void>;
 }
 export const emptyLog = (instanceId: string): OperationLog => ({
-  schemaVersion: 1,
+  schemaVersion: SCHEMA,
   format: FORMAT,
   instanceId,
   clients: [],
@@ -132,10 +151,41 @@ export const capabilityIds = (items: readonly OperationItem[]) => [
   ...new Set(items.map((item) => item.capability)),
 ];
 export const itemKey = (item: LibraryItem) => item.libraryID + ':' + item.key;
+export function mutationKey({ details, target }: Pick<OperationItem, 'details' | 'target'>) {
+  const key = itemKey(target);
+  if (!details) return 'item:' + key;
+  if ('tag' in details) return 'tag:' + key + ':' + details.tag;
+  if ('collection' in details) return 'membership:' + itemKey(details.collection) + ':' + key;
+  return 'collection:' + key;
+}
+export function independentTargets(items: readonly OperationItem[]) {
+  if (new Set(items.map(mutationKey)).size !== items.length) return false;
+  const addedTags = items.flatMap(({ capability, target, details, reverses }) =>
+    details && 'tag' in details && (capability === 'item.tag.add') !== !!reverses
+      ? [itemKey(target) + ':' + details.tag.normalize()]
+      : [],
+  );
+  if (new Set(addedTags).size !== addedTags.length) return false;
+  const trashedCollections = new Set(
+    items
+      .filter((row) => row.capability === 'collection.create' && row.reverses)
+      .map((row) => itemKey(row.target)),
+  );
+  const trashedNotes = new Set(
+    items.filter((row) => row.capability === 'note.create' && row.reverses).map((row) => itemKey(row.target)),
+  );
+  return !items.some(
+    ({ details, target }) =>
+      details &&
+      (('tag' in details && trashedNotes.has(itemKey(target))) ||
+        ('collection' in details &&
+          (trashedNotes.has(itemKey(target)) || trashedCollections.has(itemKey(details.collection))))),
+  );
+}
 const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 export const beforeBytes = (value: string) => bytes(value);
 export function reservedBytes(log: ClientLog) {
-  // Reserve room to seal an after-etag, settle a failure and flip grant flags.
+  // Reserve room to seal an after-guard, settle a failure and flip grant flags.
   const grant = log.grant;
   const switches = grant ? Number(grant.enabled) + Number(grant.tier2Allowed) : 0;
   let growth = switches;
@@ -143,7 +193,10 @@ export function reservedBytes(log: ClientLog) {
     if (!isOpen(batch.state)) continue;
     growth += 40; // Includes setting the approval mode before execution.
     for (const item of batch.items) {
-      if (isOpen(item.state)) growth += item.afterEtag === null ? 92 : 30;
+      if (isOpen(item.state)) {
+        growth += item.afterGuard === null ? 92 : 30;
+        if (item.afterGuard === null && targetsItem(item.details)) growth += 148;
+      }
     }
   }
   return bytes(log) + growth;
@@ -151,12 +204,51 @@ export function reservedBytes(log: ClientLog) {
 function invalid(): never {
   throw new BridgeError('STATE_STORE_UNAVAILABLE');
 }
+function validateDetails(value: unknown, capability: string, libraryID: number): WriteDetails | null {
+  const name = (value: unknown) => {
+    const trimmed = operationName(value);
+    if (trimmed !== value) invalid();
+    return trimmed;
+  };
+  const collection = (value: unknown) => {
+    const identity = libraryItem(value);
+    if (identity.libraryID !== libraryID) invalid();
+    return identity;
+  };
+  switch (capability) {
+    case 'item.tag.add':
+    case 'item.tag.remove':
+      return { tag: name(exact(value, 'tag').tag) };
+    case 'collection.item.add':
+    case 'collection.item.remove':
+      return { collection: collection(exact(value, 'collection').collection) };
+    case 'collection.create': {
+      const raw = exact(value, 'name,parent');
+      return { name: name(raw.name), parent: raw.parent === null ? null : collection(raw.parent) };
+    }
+    case 'collection.rename': {
+      const raw = exact(value, 'name,previousName');
+      if (
+        raw.previousName !== null &&
+        (typeof raw.previousName !== 'string' || utf8Bytes(raw.previousName) > PREVIOUS_NAME_BYTES)
+      )
+        invalid();
+      return { name: name(raw.name), previousName: raw.previousName };
+    }
+    default:
+      if (value !== null) invalid();
+      return null;
+  }
+}
 function validateItem(value: unknown, catalog: readonly Capability[]): OperationItem {
   const row = exact(
     value,
-    'id,capability,tier,subject,target,identity,baseEtag,before,afterHash,afterEtag,reverses,state,undoState,failureCode',
+    'id,capability,tier,subject,target,identity,details,baseGuard,before,afterHash,afterGuard,noteTransition,reverses,state,undoState,failureCode',
   );
   const capability = writeCapability(catalog, row.capability);
+  const target = libraryItem(row.target);
+  const details = validateDetails(row.details, capability.id, target.libraryID);
+  const missingName = details && 'previousName' in details && details.previousName === null;
   const inverse = row.reverses !== null;
   const storesBefore = !inverse && capability.undo !== 'none' && capability.undo.storesBefore;
   const mayRetainBefore =
@@ -169,6 +261,7 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     (row.before !== null && (typeof row.before !== 'string' || beforeBytes(row.before) > BEFORE_BYTES)) ||
     (row.before !== null && !mayRetainBefore) ||
     (storesBefore && row.undoState === 'available' && row.before === null) ||
+    (missingName && (inverse || row.undoState !== 'unavailable')) ||
     (row.undoState === 'evicted' && !storesBefore) ||
     !undoStates.includes(row.undoState as UndoState) ||
     ((row.state !== 'committed' || inverse || capability.undo === 'none') &&
@@ -177,16 +270,16 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
       !inverse &&
       capability.undo !== 'none' &&
       !storesBefore &&
+      !missingName &&
       row.undoState === 'unavailable') ||
-    ((row.state === 'pending' || row.state === 'conflict') && row.afterEtag !== null) ||
-    (row.state === 'committed' && row.afterEtag === null) ||
+    ((row.state === 'pending' || row.state === 'conflict') && row.afterGuard !== null) ||
+    (row.state === 'committed' && row.afterGuard === null) ||
     (row.failureCode !== null && !failures.includes(row.failureCode as Failure)) ||
     (row.state === 'conflict' && row.failureCode !== 'STATE_CHANGED') ||
     (row.state !== 'conflict' && row.state !== 'failed' && row.failureCode !== null)
   )
     invalid();
   const subject = libraryItem(row.subject),
-    target = libraryItem(row.target),
     identity = libraryIdentity(row.identity);
   if (
     subject.libraryID !== target.libraryID ||
@@ -194,9 +287,23 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     (identity.type === 'group' && row.tier !== 2)
   )
     invalid();
-  const baseEtag = row.baseEtag === null ? null : etag(row.baseEtag);
-  if ((inverse || capability.id === 'note.append') && baseEtag === null) invalid();
-  if (!inverse && capability.id === 'note.create' && baseEtag !== null) invalid();
+  let noteTransition = null;
+  if (row.noteTransition !== null) {
+    if (!targetsItem(details) || row.afterGuard === null) invalid();
+    const raw = exact(row.noteTransition, 'before,after');
+    noteTransition = { before: etag(raw.before), after: etag(raw.after) };
+  }
+  const baseGuard = row.baseGuard === null ? null : etag(row.baseGuard);
+  const creates = capability.id === 'note.create' || capability.id === 'collection.create';
+  if ((inverse || capability.id === 'note.append' || (details && !creates)) && baseGuard === null) invalid();
+  if (!inverse && creates && baseGuard !== null) invalid();
+  if (details && row.afterGuard !== null && row.afterGuard !== row.afterHash) invalid();
+  if (details) {
+    const expected = !inverse && 'parent' in details && details.parent ? details.parent : target;
+    if (itemKey(subject) !== itemKey(expected)) invalid();
+    if ('parent' in details && details.parent?.key === target.key) invalid();
+    if ('previousName' in details && details.previousName === details.name) invalid();
+  }
   return {
     id: row.id,
     capability: capability.id,
@@ -204,10 +311,12 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     subject,
     target,
     identity,
-    baseEtag,
+    details,
+    baseGuard,
     before: row.before,
     afterHash: etag(row.afterHash),
-    afterEtag: row.afterEtag === null ? null : etag(row.afterEtag),
+    afterGuard: row.afterGuard === null ? null : etag(row.afterGuard),
+    noteTransition,
     reverses: row.reverses as string | null,
     state: row.state,
     undoState: row.undoState as UndoState,
@@ -248,7 +357,7 @@ function validateBatch(value: unknown, client: string, catalog: readonly Capabil
       ? row.finishedAt !== null
       : !timestamp(row.finishedAt) || row.finishedAt < row.createdAt) ||
     JSON.stringify(row.capabilities) !== JSON.stringify(capabilities) ||
-    new Set(items.map((item) => itemKey(item.target))).size !== items.length ||
+    !independentTargets(items) ||
     items.some((item) => (item.reverses === null) !== (items[0]!.reverses === null)) ||
     items.some(
       (item) =>
@@ -280,13 +389,13 @@ export function validateLog(
     value &&
     typeof value === 'object' &&
     'schemaVersion' in value &&
-    (value.schemaVersion !== 1 || !('format' in value) || value.format !== FORMAT)
+    (value.schemaVersion !== SCHEMA || !('format' in value) || value.format !== FORMAT)
   )
     throw new BridgeError('RE_PAIR_REQUIRED');
   try {
     const raw = exact(value, 'schemaVersion,format,instanceId,clients');
     if (
-      raw.schemaVersion !== 1 ||
+      raw.schemaVersion !== SCHEMA ||
       raw.format !== FORMAT ||
       raw.instanceId !== instanceId ||
       !Array.isArray(raw.clients) ||

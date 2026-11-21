@@ -117,28 +117,56 @@ test('operation tools validate the discriminated batch and send only their fixed
   const batchId = randomUUID(),
     itemId = randomUUID();
   const item = { capability: 'note.create', parent: target, text: 'draft' };
+  const collection = { libraryID: 1, key: 'COLL0001' };
+  const changes = [
+    item,
+    { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
+    { capability: 'item.tag.add', item: target, tag: ' metrics ' },
+    { capability: 'item.tag.remove', item: target, tag: 'topic/name' },
+    { capability: 'collection.item.add', collection, item: target },
+    { capability: 'collection.item.remove', collection, item: target },
+    { capability: 'collection.create', library: 1, name: 'Root collection' },
+    { capability: 'collection.create', library: 1, parent: collection, name: 'Subcollection' },
+    { capability: 'collection.rename', collection, name: 'Renamed' },
+  ];
+  const outputs = [
+    { capability: 'note.create', target },
+    { capability: 'note.append', target },
+    { capability: 'item.tag.add', target, details: { tag: 'metrics' } },
+    { capability: 'item.tag.remove', target, details: { tag: 'topic/name' } },
+    { capability: 'collection.item.add', target, details: { collection } },
+    { capability: 'collection.item.remove', target, details: { collection } },
+    {
+      capability: 'collection.create',
+      target: collection,
+      details: { name: 'Root collection', parent: null },
+    },
+    {
+      capability: 'collection.create',
+      target: collection,
+      details: { name: 'Subcollection', parent: collection },
+    },
+    { capability: 'collection.rename', target: collection, details: { name: 'Renamed' } },
+  ];
   const batch = {
     schema: 'library.operation.batch.v1',
     approval: null,
     batchId,
     state: 'pending',
-    capabilities: ['note.create'],
+    capabilities: [...new Set(outputs.map((row) => row.capability))],
     createdAt: 1,
     expiresAt: 1_800_001,
     finishedAt: null,
     retryAllowed: false,
-    items: [
-      {
-        itemId,
-        capability: 'note.create',
-        tier: 1,
-        target,
-        state: 'pending',
-        undoState: 'unavailable',
-        failureCode: null,
-        reverses: null,
-      },
-    ],
+    items: outputs.map((row, index) => ({
+      itemId: index === 0 ? itemId : randomUUID(),
+      tier: 1,
+      state: 'pending',
+      undoState: 'unavailable',
+      failureCode: null,
+      reverses: null,
+      ...row,
+    })),
   };
   const list = { schema: 'library.operation.list.v1', batches: [] };
   const seen: unknown[] = [];
@@ -153,16 +181,7 @@ test('operation tools validate the discriminated batch and send only their fixed
   await client.connect(remote);
   try {
     for (const [name, args, expected] of [
-      [
-        'library_prepare',
-        {
-          items: [
-            item,
-            { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
-          ],
-        },
-        batch,
-      ],
+      ['library_prepare', { items: changes }, batch],
       ['library_result', { batchId }, batch],
       ['library_undo', { itemIds: [itemId] }, batch],
       ['library_operations', {}, list],
@@ -171,15 +190,7 @@ test('operation tools validate the discriminated batch and send only their fixed
       assert.deepEqual(response.structuredContent, expected, name);
     }
     assert.deepEqual(seen, [
-      [
-        'operation.prepare',
-        {
-          items: [
-            item,
-            { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
-          ],
-        },
-      ],
+      ['operation.prepare', { items: changes }],
       ['operation.result', { batchId }],
       ['operation.undo', { selection: { itemIds: [itemId] } }],
       ['operation.list', { limit: 20 }],
@@ -189,6 +200,36 @@ test('operation tools validate the discriminated batch and send only their fixed
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
       ['library_prepare', { items: [{ ...item, token: 'not-an-argument' }] }],
       ['library_prepare', { items: [{ ...item, baseEtag: 'a'.repeat(64) }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: ' ' }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.remove', item: target, tag: 'x'.repeat(256) }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: '\tmetrics' }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: 'metrics\u202E' }] }],
+      ['library_prepare', { items: [{ capability: 'collection.create', library: 1, name: 'A\u200DB' }] }],
+      [
+        'library_prepare',
+        { items: [{ capability: 'item.tag.remove', item: target, tag: 'metrics', type: 0 }] },
+      ],
+      ['library_prepare', { items: [{ capability: 'collection.item.add', item: target }] }],
+      [
+        'library_prepare',
+        {
+          items: [{ capability: 'collection.item.remove', collection, item: { ...target, path: 'private' } }],
+        },
+      ],
+      ['library_prepare', { items: [{ capability: 'collection.create', library: 0, name: 'Root' }] }],
+      ['library_prepare', { items: [{ capability: 'collection.create', library: target, name: 'Root' }] }],
+      [
+        'library_prepare',
+        { items: [{ capability: 'collection.create', library: 1, parent: null, name: 'Root' }] },
+      ],
+      [
+        'library_prepare',
+        { items: [{ capability: 'collection.rename', collection: 'COLL0001', name: 'Renamed' }] },
+      ],
+      [
+        'library_prepare',
+        { items: [{ capability: 'collection.rename', collection, parent: collection, name: 'Renamed' }] },
+      ],
       ['library_undo', { batchId, itemIds: [itemId] }],
       ['library_undo', { itemIds: [itemId, itemId] }],
     ] as const)

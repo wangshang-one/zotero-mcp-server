@@ -3,7 +3,15 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
 import { parsers } from 'prettier/plugins/html';
-import { mountPreferences, type SettingsBackend, type SettingsWindow } from '../shared/settings-ui.sys.mjs';
+import {
+  mountPreferences,
+  operationField,
+  renderOperationChange,
+  type SettingsBackend,
+  type SettingsWindow,
+} from '../shared/settings-ui.sys.mjs';
+import { libraryChangeIds } from '../shared/capability-catalog.sys.mjs';
+import { describeChange } from '../shared/note-mutation.sys.mjs';
 
 async function settingsFixture(chromeFailure = false) {
   const mappings = new Map<string, unknown>();
@@ -284,6 +292,8 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
   assert.match(markup, /id="zmp-note-items"/);
   const preview = await import(previewModule.href);
   const text = '<script>literal text</script>\nAdditional line';
+  const unsafeTitle = '<paper & \u202Etitle>';
+  const unsafeTag = '<tag & value>';
   for (const action of ['cancel', 'accept', 'extra1']) {
     let focused: unknown,
       closed = 0,
@@ -302,6 +312,9 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
       change = () => {};
       append(...child: Element[]) {
         this.children.push(...child);
+      }
+      replaceChildren(...child: Element[]) {
+        this.children = child;
       }
       focus() {
         focused = this;
@@ -328,17 +341,18 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
     });
     const snapshot = {
       name: 'Test client',
-      items: [1, 2, 2].map((tier, index) => ({
+      items: [1, 2, 2, 2].map((tier, index) => ({
         id: String(index),
         tier,
-        capability: tier === 1 ? 'note.append' : 'fixture.edit',
+        capability: tier === 1 ? 'note.append' : index === 3 ? 'item.tag.add' : 'fixture.edit',
         target: { libraryID: 1, key: 'NOTE234' + index },
-        parentTitle: 'The parent',
+        parentTitle: unsafeTitle,
         beforeHTML: tier === 1 ? htmlPreview : null,
         afterHTML: null,
-        text,
+        text: index === 3 ? null : text,
         reverses: null,
         undoable: index !== 2,
+        ...(index === 3 ? { details: { tag: unsafeTag }, labels: { itemTitle: unsafeTitle } } : {}),
       })),
     };
     runInContext(
@@ -379,28 +393,44 @@ test('the batch dialog renders text and defaults each tier 2 checkbox off indepe
             handlers.set(name, fn);
           },
         },
-        ChromeUtils: { importESModule: () => preview },
+        ChromeUtils: {
+          importESModule: () => ({ ...preview, describeChange, operationField, renderOperationChange }),
+        },
       }),
     );
     const sections = getElementById('zmp-note-items').children;
     const boxes = sections.map((section) => section.children[0]!.children[0]!.children[0]!);
     assert.deepEqual(
       boxes.map((box) => box.checked),
-      [true, false, false],
+      [true, false, false, false],
     );
     assert.deepEqual(
       sections.map((section) => section.dataset.itemId),
-      ['0', '1', '2'],
+      ['0', '1', '2', '3'],
     );
     assert.equal(sections[0]!.children[4]!.textContent, expectedPreview);
     assert.equal(sections[0]!.children[6]!.textContent, text);
     assert.equal(sections[0]!.children[6]!.classList.has('zmp-note-highlight'), true);
     assert.equal(sections[0]!.children[6]!.children.length, 0);
     assert.equal(getElementById('zmp-note-client').textContent, 'Test client');
-    assert.equal(localizations.get(sections[0]!.children[1]!)?.key, 'zmp-note-parent-title');
+    const parent = sections[0]!.children[1]!.children[0]!;
+    assert.deepEqual(localizations.get(parent.children[0]), {
+      key: 'zmp-note-parent-title',
+      values: undefined,
+    });
+    assert.equal(parent.children[2]!.textContent, unsafeTitle);
     assert.equal(localizations.get(pause)?.key, 'zmp-note-pause-client');
     assert.equal(localizations.get(sections[2]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
     assert.notEqual(localizations.get(sections[1]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
+    const change = sections[3]!.children[0]!.children[0]!.children[1]!;
+    assert.deepEqual(localizations.get(change.children[0]), {
+      key: 'zmp-change-tag-add',
+      values: undefined,
+    });
+    assert.equal(change.children[2]!.children[2]!.textContent, unsafeTitle);
+    assert.equal(change.children[4]!.children[2]!.textContent, unsafeTag);
+    assert.equal(localizations.get(change.children[2]!.children[2]), undefined);
+    assert.equal(localizations.get(change.children[4]!.children[2]), undefined);
     assert.equal(focused, cancel);
     assert.equal(dialog.defaultButton, 'cancel');
     boxes[0]!.checked = false;
@@ -427,6 +457,7 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     disabled = false;
     hidden = false;
     open = false;
+    textContent = '';
     setAttribute(name: string, value: string) {
       this.attrs.set(name, value);
     }
@@ -444,8 +475,9 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     remove() {
       if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
     }
-    replaceChildren() {
+    replaceChildren(...nodes: Element[]) {
       this.children = [];
+      this.append(...nodes);
     }
     querySelector() {
       return new Element();
@@ -470,7 +502,12 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     document: {
       getElementById: get,
       createElementNS: () => new Element(),
-      l10n: { setAttributes: (element: Element, key: string) => element.attrs.set('l10n', key) },
+      l10n: {
+        setAttributes: (element: Element, key: string, args?: object) => {
+          element.attrs.set('l10n', key);
+          if (args) element.attrs.set('l10n-args', JSON.stringify(args));
+        },
+      },
     },
   } as unknown as SettingsWindow;
   const clientId = 'client',
@@ -488,6 +525,8 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     tier2Allowed: false,
   };
   const calls: unknown[] = [];
+  let descriptionCalls = 0;
+  const unsafeName = '<old & \u202Ename>';
   const backend = {
     view: () => ({ enabled: true, running: true, clients: [client], sources: client.sources }),
     setClientWrite: async () => {},
@@ -513,9 +552,27 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
             state: 'committed',
             undoState: 'available',
           },
+          {
+            itemId: 'rename',
+            capability: 'collection.rename',
+            target: { libraryID: 1, key: 'COLL0001' },
+            state: 'committed',
+            undoState: 'available',
+            reverses: null,
+            details: { name: 'New' },
+          },
         ],
       },
     ],
+    async operationDescriptions() {
+      descriptionCalls++;
+      return new Map([
+        [
+          'rename',
+          { details: { name: 'New', previousName: unsafeName }, labels: { collectionPath: 'Parent › New' } },
+        ],
+      ]);
+    },
     async undoOperation(clientId: string, selection: unknown) {
       calls.push([clientId, selection]);
     },
@@ -528,6 +585,7 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     for (const label of [
       'zmp-operation-auto-note-create',
       'zmp-operation-auto-note-append',
+      ...libraryChangeIds.map((id) => 'zmp-operation-auto-' + id.replaceAll('.', '-')),
       'zmp-operation-tier2-allow',
     ]) {
       const box = find(clients, label)!;
@@ -540,12 +598,22 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     find(clients, 'zmp-operation-history-button')!.handlers.get('command')!();
     const history = get('zmp-operation-history-list');
     assert.ok(find(history, 'zmp-operation-approval-automatic'));
+    assert.equal(descriptionCalls, 0);
     const expand = () => {
       const details = history.children[0]!;
       details.open = true;
       details.handlers.get('toggle')!();
     };
     expand();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const rename = find(history, 'zmp-change-collection-rename')!;
+    assert.equal(rename.attrs.has('l10n-args'), false);
+    const oldName = find(history, 'zmp-change-from')!.parent!.children[1]!;
+    assert.equal(oldName.textContent, unsafeName);
+    assert.equal(oldName.attrs.has('l10n'), false);
+    render();
+    expand();
+    assert.equal(descriptionCalls, 1);
     const undoBatch = find(history, 'zmp-operation-undo-batch')!;
     assert.equal(undoBatch.disabled, false);
     undoBatch.handlers.get('command')!();
@@ -558,11 +626,13 @@ test('native client settings carry separate automatic switches, tier 2 and undo 
     operations.handlers.get('command')!();
     assert.ok(find(history, 'zmp-operation-approval-user'));
     expand();
+    assert.equal(descriptionCalls, 2);
     find(history, 'zmp-operation-undo-item')!.handlers.get('command')!();
     await new Promise<void>((resolve) => setImmediate(resolve));
     assert.deepEqual(calls, [
       [clientId, 'note.create', true],
       [clientId, 'note.append', true],
+      ...libraryChangeIds.map((id) => [clientId, id, true]),
       [clientId, 'tier2Allowed', true],
       [clientId, { batchId }],
       [clientId, { itemIds: [itemId] }],
