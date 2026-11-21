@@ -1,8 +1,0 @@
-{
-  "compilerOptions": {
-    "target": "ES2022", "module": "none", "moduleDetection": "legacy",
-    "strict": true, "types": [], "lib": ["ES2022", "DOM"],
-    "outFile": "../dist/socket-plugin/bootstrap.js"
-  },
-  "files": ["socket-bootstrap.ts"]
-}

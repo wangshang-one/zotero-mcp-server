@@ -1,11 +1,10 @@
 /** Explicit phase4 composition; no import-time service or source activation. */
-import { Gateway } from './gateway-core.sys.mjs';
+import { Gateway, type GatewayRuntime } from './gateway-core.sys.mjs';
 import { LibraryPairingAuthority, type ReadSource, type ReadBinding } from './library-read-pairing.sys.mjs';
 import { PairingRouter } from './pairing-router.sys.mjs';
 import { ServiceControl, type ServiceConfigStore } from './service-control.sys.mjs';
 import { libraryScope, libraryBinding, exact, type LibraryIdentity, type LibraryDirectoryEntry, type LibraryReadAPI, type LibraryScope } from './library-read-contract.sys.mjs';
-import { TrackerReadConnector, type TrackerReadInstance } from './tracker-read-connector.sys.mjs';
-import type { NativeAddonManager, NativeTrackerObservers } from './tracker-native-inventory.sys.mjs';
+import { TrackerReadConnector, type TrackerReadInstance, type NativeAddonManager, type NativeTrackerObservers } from './tracker-read-connector.sys.mjs';
 import type { PairingRuntime, BoundPairingStore } from './pairing-core.sys.mjs';
 import type { SettingsBackend } from './settings-ui.sys.mjs';
 export type LibraryScopeConfig = {schemaVersion:1;instanceId:string;scope:LibraryScope;identities:readonly LibraryIdentity[]};
@@ -17,7 +16,7 @@ export function validateLibraryScopeConfig(value: unknown, instanceId: string): 
   return {schemaVersion:1,instanceId,scope:libraryScope(binding.scope),identities:binding.identities};
 }
 export function createLibraryReadHost(ports: {
-  instanceId:string;runtime:SyntheticBridge.Runtime;pairingRuntime:PairingRuntime;
+  instanceId:string;runtime:GatewayRuntime;pairingRuntime:PairingRuntime;
   pairingStore:BoundPairingStore<ReadSource,ReadBinding,5>;serviceStore:ServiceConfigStore;scopeStore:LibraryScopeStore;
   source:LibraryReadAPI;userLibraryID:number;
   directory():LibraryDirectoryEntry[];
@@ -34,7 +33,7 @@ export function createLibraryReadHost(ports: {
   let tail:Promise<void> = Promise.resolve(), closing:Promise<void>|undefined, scopeBusy=false;
   const updatePolicy = () => gateway.libraryRead.setPolicy(!faulted && authority.settings().sources.includes('zotero-library'),scope,identities);
   const visibleScope=()=>gateway.libraryRead.getBinding()?.scope??{libraries:[],notes:scope.notes,text:scope.text};
-  const router = new PairingRouter(authority,gateway,() => {lastAccess=ports.runtime.now();},undefined,
+  const router = new PairingRouter(authority,() => {lastAccess=ports.runtime.now();},
     (client,query,signal) => gateway.trackerRead.query(client,query,signal),
     (client,query,signal) => gateway.libraryRead.query(client,query,signal));
   const setScope = (input:LibraryScope):Promise<void> => {

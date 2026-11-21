@@ -14,7 +14,7 @@ dependencies, development dependencies, host applications, and design references
 Design and test inspiration includes 54yyyu/zotero-mcp at commit
 eb016b1b746d183d19ba746249262cd0395f926c. This project does not vendor that
 repository's Python server or AGPL plugin implementation. See the provenance
-table in THIRD_PARTY_NOTICES.md and the scoped review in REFERENCE_REVIEW.md.
+table and the scoped upstream review in THIRD_PARTY_NOTICES.md.
 
 Zotero, Citation Tracker, Node.js, Windows, and Visual Studio Code are separate
 host/runtime/integration products. Attribution does not imply endorsement.

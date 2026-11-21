@@ -1,15 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { syntheticPairing } from '../src/pairing.js';
-import { pairingFixture, MemoryPairingStore, deferred } from './pairing-fixture.js';
-import type { PairingSnapshot } from '../shared/pairing-core.sys.mjs';
-import { fixture } from '../src/synthetic.js';
+import { pairingFixture, MemoryPairingStore, deferred, libraryPairing, bindingGateway, type PairingSnapshot } from './pairing-fixture.js';
 
 test('pairing needs a trusted window, confirmation and full session proof', async () => {
   const f = await pairingFixture();
   await assert.rejects(f.authority.request('IDE'), /PAIRING_CLOSED/);
-  await f.authority.openWindow(['synthetic.alpha']); const session = await f.authority.request('IDE');
+  await f.authority.openWindow(['zotero-library']); const session = await f.authority.request('IDE');
   await assert.rejects(f.authority.claim(session.sessionId, session.sessionSecret), /NOT_APPROVED/);
   await assert.rejects(f.authority.request('same name'), /PAIRING_BUSY/);
   await f.authority.approve(session.sessionId);
@@ -33,11 +30,11 @@ test('concurrent claims deliver a token once and persistence never contains raw 
   assert.equal(dump.includes('verificationCode'), false); assert.equal(dump.includes('"code"'), false);
   assert.throws(() => f.authority.authorize(success.value.token), /NOT_ACTIVE/);
   await f.authority.activate(success.value.token); await f.authority.activate(success.value.token);
-  assert.deepEqual(f.authority.authorize(success.value.token).sources, ['synthetic.alpha']);
+  assert.deepEqual(f.authority.authorize(success.value.token).sources, ['zotero-library']);
 });
 
 test('approved and pending expiry are independent of the original window', async () => {
-  const f = await pairingFixture(); await f.authority.openWindow(['synthetic.alpha']);
+  const f = await pairingFixture(); await f.authority.openWindow(['zotero-library']);
   f.setTime(119_000); const session = await f.authority.request('IDE'); await f.authority.approve(session.sessionId);
   f.setTime(121_000); await assert.rejects(f.authority.request('later'), /PAIRING_CLOSED/);
   const claim = await f.authority.claim(session.sessionId, session.sessionSecret);
@@ -49,7 +46,7 @@ test('approved and pending expiry are independent of the original window', async
 });
 
 test('window attempts and status polling are bounded', async () => {
-  const f = await pairingFixture(); await f.authority.openWindow(['synthetic.alpha']);
+  const f = await pairingFixture(); await f.authority.openWindow(['zotero-library']);
   for (let index = 0; index < 5; index++) {
     const session = await f.authority.request('IDE');
     assert.equal(f.authority.sessionStatus(session.sessionId, session.sessionSecret).state, 'waiting');
@@ -61,13 +58,13 @@ test('window attempts and status polling are bounded', async () => {
 
 test('policy changes invalidate transient grants and never expand active clients', async () => {
   const f = await pairingFixture(), old = await f.approved();
-  await f.authority.setPolicy(['synthetic.alpha','synthetic.beta']);
+  await f.authority.setPolicy(['zotero-library','citation-tracker']);
   await assert.rejects(f.authority.claim(old.sessionId, old.sessionSecret), /PAIRING_INVALID/);
   const { claim } = await f.claim(); await f.authority.activate(claim.token);
-  await f.authority.setPolicy(['synthetic.alpha','synthetic.beta']);
+  await f.authority.setPolicy(['zotero-library','citation-tracker']);
   const principal = f.authority.authorize(claim.token);
-  assert.deepEqual(principal.sources, ['synthetic.alpha']);
-  await assert.rejects(f.gateway.query(principal.clientId, 'synthetic.beta'), /FORBIDDEN/);
+  assert.deepEqual(principal.sources, ['zotero-library']);
+  await assert.rejects(f.readTracker(principal.clientId), /FORBIDDEN/);
   await f.authority.closeWindow(); assert.equal(f.authority.ownStatus(claim.token).state, 'active');
 });
 
@@ -76,7 +73,7 @@ test('pending records become invalid on restart while active clients survive', a
   const restarted = f.createAuthority(); await restarted.initialize();
   assert.equal(restarted.ownStatus(pending.claim.token).state, 'invalid');
   await assert.rejects(restarted.activate(pending.claim.token), /PAIRING_INVALID/);
-  await restarted.openWindow(['synthetic.alpha']); const session = await restarted.request('IDE'); await restarted.approve(session.sessionId);
+  await restarted.openWindow(['zotero-library']); const session = await restarted.request('IDE'); await restarted.approve(session.sessionId);
   const claim = await restarted.claim(session.sessionId, session.sessionSecret); await restarted.activate(claim.token); await restarted.close();
   const active = f.createAuthority(); await active.initialize();
   assert.equal(active.authorize(claim.token).clientId, claim.clientId);
@@ -104,17 +101,16 @@ test('closing during an outstanding claim blocks its late result', async () => {
 
 test('revocation cancels gateway reads immediately even if saving revocation fails', async () => {
   const f = await pairingFixture(), { claim } = await f.claim(); await f.authority.activate(claim.token);
-  f.disposeAlpha(); const entered = deferred();
-  f.gateway.register({ ...fixture('synthetic.alpha'), read(_offset, _limit, signal) {
-    entered.resolve(); return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('cancelled')), { once: true }));
-  } });
+  const entered = deferred(), release = deferred();
+  f.library.block(async () => { entered.resolve(); await release.promise; });
   const principal = f.authority.authorize(claim.token);
-  const result = f.gateway.query(principal.clientId, 'synthetic.alpha'); await entered.promise;
+  const result = f.readItem(principal.clientId); await entered.promise;
   f.store.fault = () => 'before'; const revoked = f.authority.revoke(claim.clientId);
   assert.throws(() => f.authority.authorize(claim.token), /NOT_ACTIVE/);
   await assert.rejects(result, /FORBIDDEN/); await assert.rejects(revoked, /STATE_STORE_UNAVAILABLE/);
   assert.throws(() => f.authority.authorize(claim.token), /SERVICE_UNAVAILABLE/);
   await assert.rejects(f.authority.resume(), /STATE_STORE_UNAVAILABLE/);
+  release.resolve(); f.library.block();
 });
 
 test('pausing keeps active authorization but cancels unactivated pairing', async () => {
@@ -127,9 +123,9 @@ test('pausing keeps active authorization but cancels unactivated pairing', async
 });
 
 test('corrupt, foreign-instance and future state files never become an empty valid store', async () => {
-  for (const value of [{ schemaVersion: 99 }, { schemaVersion: 1, instanceId: randomUUID(), policyRevision: 1, sources: ['synthetic.alpha'], clients: [] }]) {
+  for (const value of [{ schemaVersion: 99 }, { schemaVersion: 4, instanceId: randomUUID(), policyRevision: 1, sources: ['citation-tracker'], clients: [] }]) {
     const store = new MemoryPairingStore(); store.value = value;
-    const authority = syntheticPairing(randomUUID(), store);
+    const authority = libraryPairing(randomUUID(), store, bindingGateway(() => undefined).gateway);
     await assert.rejects(authority.initialize(), /INVALID_STATE_STORE/);
     assert.deepEqual(store.value, value); assert.throws(() => authority.authorize('a'.repeat(64)), /SERVICE_UNAVAILABLE/);
   }
@@ -141,20 +137,20 @@ test('trusted settings remain inspectable while paused without exposing secrets 
   assert.equal(text.includes(claim.token), false); assert.equal(text.includes(session.sessionSecret), false);
   assert.equal(text.includes('tokenHash'), false); assert.equal(text.includes('proofHash'), false);
   view.sources.length = 0; view.clients[0]!.sources.length = 0;
-  assert.deepEqual(f.authority.settings().sources, ['synthetic.alpha']);
+  assert.deepEqual(f.authority.settings().sources, ['zotero-library']);
   await f.authority.pause(); assert.equal(f.authority.settings().running, false); assert.equal(f.authority.settings().clients[0]?.state, 'active');
   await f.authority.revoke(claim.clientId); assert.equal(f.authority.settings().clients[0]?.state, 'revoked');
   await f.authority.resume(); assert.throws(() => f.authority.authorize(claim.token), /NOT_ACTIVE/);
 });
 
 test('a trusted dialog rejection or approval cannot apply to a replacement session', async () => {
-  const f = await pairingFixture(); await f.authority.openWindow(['synthetic.alpha']);
+  const f = await pairingFixture(); await f.authority.openWindow(['zotero-library']);
   const first = await f.authority.request('first'), shown = f.authority.pendingConfirmation()!;
   await f.authority.reject(shown.sessionId); assert.equal(f.authority.pendingConfirmation(), undefined);
   const second = await f.authority.request('second');
   assert.throws(() => f.authority.reject(first.sessionId), /PAIRING_INVALID/);
   await assert.rejects(f.authority.approve(first.sessionId), /PAIRING_INVALID/);
   assert.equal(f.authority.pendingConfirmation()?.sessionId, second.sessionId);
-  await f.authority.setPolicy(['synthetic.alpha','synthetic.beta']);
+  await f.authority.setPolicy(['zotero-library','citation-tracker']);
   await assert.rejects(f.authority.approve(second.sessionId), /PAIRING_INVALID/);
 });

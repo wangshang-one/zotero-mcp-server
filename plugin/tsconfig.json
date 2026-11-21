@@ -1,8 +1,16 @@
 {
   "compilerOptions": {
-    "target": "ES2022", "module": "none", "moduleDetection": "legacy",
-    "strict": true, "types": [], "lib": ["ES2022", "DOM"],
-    "outFile": "../dist/plugin/bootstrap.js"
+    "target": "ES2023",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": false,
+    "noImplicitAny": false,
+    "skipLibCheck": true,
+    "types": [],
+    "lib": ["ES2023", "DOM"]
   },
-  "files": ["bootstrap.ts"]
+  "files": ["globals.d.ts", "live-bootstrap.js", "live-settings.sys.mjs"]
 }

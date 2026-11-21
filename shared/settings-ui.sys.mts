@@ -1,9 +1,7 @@
-import type { Source } from './pairing-core.sys.mjs';
 import type { LibraryIdentity,LibraryDirectoryEntry,LibraryScope } from './library-read-contract.sys.mjs';
 import type { NotePreview } from './note-mutation.sys.mjs';
 
-export type SettingsSource = Source | 'citation-tracker' | 'zotero-library';
-export type SettingsMode = 'legacy' | 'tracker-generated-v3' | 'tracker-read-v4' | 'library-read-v5';
+export type SettingsSource = 'citation-tracker' | 'zotero-library';
 export type SettingsAvailability = 'ready' | 'interface-ready' | 'unavailable' | 'corrupt' | 'recovery-required' | 'error';
 export type Confirmation = { sessionId: string; name: string; verificationCode: string; sources: SettingsSource[]; expiresAt: number;
   libraryScope?: LibraryScope & {names:string[]};libraryWrite?:boolean };
@@ -16,7 +14,6 @@ export interface SettingsBackend {
   view(): SettingsView; pause(): Promise<void>; resume(): Promise<void>; setSources(sources: SettingsSource[]): Promise<void>;
   openPairing(): Promise<unknown>; closePairing(): Promise<void>; confirmation(): Confirmation | undefined;
   approve(id: string): Promise<void>; reject(id: string): Promise<void>; revoke(id: string): Promise<void>;
-  maintainHistory?(selected: string[], planId?: string): Promise<{ planId: string; applied: boolean }>;
   libraryScope?(): {scope:LibraryScope;directory:LibraryDirectoryEntry[]};
   setLibraryScope?(scope:LibraryScope):Promise<void>;
   libraryWriteEnabled?():boolean;setLibraryWriteEnabled?(value:boolean):Promise<void>;
@@ -29,21 +26,13 @@ type NativeElement = HTMLElement & { disabled: boolean; checked: boolean; value:
 export type SettingsWindow = Window & { openDialog(url: string, name: string, features: string, args: object): Window; sizeToContent(): void };
 const xul = 'http://www.mozilla.org/keymaster/gatekeeper/there.is.only.xul';
 const html = 'http://www.w3.org/1999/xhtml';
-export function settingsSourceKey(source: SettingsSource, mode: SettingsMode = 'legacy'): string {
-  if (source === 'synthetic.alpha') return mode === 'tracker-generated-v3' ? 'zmp-source-alpha' : 'zmp-source-tracker';
-  if (source === 'synthetic.beta') return 'zmp-source-library';
-  if (source === 'citation-tracker') return mode === 'tracker-read-v4' || mode === 'library-read-v5' ? 'zmp-source-tracker-read' : 'zmp-source-records';
+export function settingsSourceKey(source: SettingsSource): string {
+  if (source === 'citation-tracker') return 'zmp-source-tracker-read';
   if (source === 'zotero-library') return 'zmp-source-library-read';
   throw new Error('INVALID_SETTINGS_SOURCE');
 }
-export function settingsSourceControls(mode: SettingsMode) {
-  if (mode === 'legacy') return [['tracker','synthetic.alpha'],['library','synthetic.beta']] as const;
-  if (mode === 'tracker-generated-v3') return [['tracker','citation-tracker'],['library','synthetic.alpha']] as const;
-  if (mode === 'tracker-read-v4') return [['tracker','citation-tracker']] as const;
-  if (mode === 'library-read-v5') return [['tracker','citation-tracker'],['library','zotero-library']] as const;
-  throw new Error('INVALID_SETTINGS_MODE');
-}
-const sourceName = (source: SettingsSource) => source === 'citation-tracker' ? 'Citation Tracker' : source === 'zotero-library' ? 'Zotero Library' : source === 'synthetic.alpha' ? 'Alpha' : 'Beta';
+const controls = [['tracker','citation-tracker'],['library','zotero-library']] as const;
+const sourceName = (source: SettingsSource) => source === 'citation-tracker' ? 'Citation Tracker' : 'Zotero Library';
 
 /** Consent, session state and physical availability are independent. Never read
  * business data to infer readiness, or treat absent diagnostics as ready. */
@@ -57,39 +46,27 @@ export function settingsSourceStatus(view: SettingsView, source: SettingsSource)
 }
 
 /** Native preferences controls call only a trusted in-process backend. */
-export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, dialogURL: string, onDispose: () => void = () => {}, mode: SettingsMode = 'legacy') {
+export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, dialogURL: string, onDispose: () => void = () => {}) {
   const doc = win.document as LocalizedDocument, root = doc.getElementById('zmp-settings')!;
   const get = (id: string) => doc.getElementById('zmp-' + id)! as NativeElement;
   const localize = (element: Element, id: string, args?: object) => doc.l10n.setAttributes(element, id, args);
-  const controls = settingsSourceControls(mode);
-  const readMode=mode==='tracker-read-v4'||mode==='library-read-v5';
-  if (mode === 'tracker-generated-v3') {
-    localize(root.querySelector('label[control="zmp-tracker"]')!, 'zmp-generated-tracker-label');
-    localize(root.querySelector('label[control="zmp-library"]')!, 'zmp-alpha-label');
-    localize(get('sources-note'), 'zmp-generated-sources-note');
-  }
-  if (mode === 'tracker-read-v4' || mode === 'library-read-v5') {
-    localize(root.querySelector('[data-l10n-id="zmp-synthetic-note"]')!, 'zmp-tracker-read-note');
-    localize(root.querySelector('label[control="zmp-tracker"]')!, 'zmp-tracker-read-label');
-    if (mode === 'tracker-read-v4') {get('library').parentElement!.hidden = true; get('library-status').hidden = true;}
-    localize(get('sources-note'), 'zmp-tracker-read-sources-note');
-    localize(get('service-enabled'), 'zmp-tracker-read-service-enabled');
-    localize(get('reading'), 'zmp-tracker-read-reading');
-  }
-  if (mode === 'library-read-v5') {
-    localize(root.querySelector('[data-l10n-id="zmp-tracker-read-note"]')!, 'zmp-library-read-note');
-    localize(root.querySelector('label[control="zmp-library"]')!, 'zmp-library-read-label');
-    localize(get('sources-note'),'zmp-library-read-sources-note');
-  }
-  if(backend.noteOperations){localize(root.querySelector('[data-l10n-id="zmp-library-read-note"]')!,'zmp-local-access-note');localize(root.querySelector('[data-l10n-id="zmp-service-note"]')!,'zmp-local-service-note');localize(get('library').querySelector('[value="write"]')!,'zmp-note-write-level');}
-  if (!backend.maintainHistory) localize(get('history-note'), readMode ? 'zmp-tracker-read-history-unavailable' : 'zmp-history-unavailable');
+  // The static markup carries generic labels; specialize them for the Library and Tracker read sources.
+  localize(root.querySelector('[data-l10n-id="zmp-synthetic-note"]')!, backend.noteOperations ? 'zmp-local-access-note' : 'zmp-library-read-note');
+  localize(root.querySelector('label[control="zmp-tracker"]')!, 'zmp-tracker-read-label');
+  localize(get('service-enabled'), 'zmp-tracker-read-service-enabled');
+  localize(get('reading'), 'zmp-tracker-read-reading');
+  localize(root.querySelector('label[control="zmp-library"]')!, 'zmp-library-read-label');
+  localize(get('sources-note'),'zmp-library-read-sources-note');
+  if(backend.noteOperations){localize(root.querySelector('[data-l10n-id="zmp-service-note"]')!,'zmp-local-service-note');localize(get('library').querySelector('[value="write"]')!,'zmp-note-write-level');}
+  // Client history maintenance has no product backend; its review buttons stay disabled.
+  localize(get('history-note'), 'zmp-tracker-read-history-unavailable');
   let busy = false, disposed = false, viewFailed = false;
   const dialogs = new Set<Window>(), listeners: (() => void)[] = [];
   const rows = new Map<string, { row: Element; state: Element; sources: Element; revoke: NativeElement }>();
   let scopeKey='',noteKey=''; const scopeRows=new Map<number,NativeElement>();
   const historyRows = new Map<string, { row: Element; button: NativeElement }>();
   const allControls = () => Array.from(root.querySelectorAll('button,checkbox,menulist')) as NativeElement[];
-  function message(code: 'saved' | 'error' | 'expired' | 'store-error') { localize(get('feedback'), readMode && code === 'store-error' ? 'zmp-tracker-read-store-error' : 'zmp-' + code); }
+  function message(code: 'saved' | 'error' | 'expired' | 'store-error') { localize(get('feedback'), code === 'store-error' ? 'zmp-tracker-read-store-error' : 'zmp-' + code); }
   function render() {
     if (disposed) return;
     let view: SettingsView;
@@ -110,7 +87,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
     if (viewFailed) { get('feedback').removeAttribute('data-l10n-id'); get('feedback').textContent = ''; viewFailed = false; }
     get('service-enabled').checked = view.enabled; get('service-enabled').disabled = busy || view.faulted || view.serviceFaulted;
     get('reading').checked = view.running; get('reading').disabled = busy || !view.enabled || view.faulted || view.serviceFaulted;
-    localize(get('interface'), view.listening ? (readMode ? 'zmp-tracker-read-listening' : 'zmp-listening') : 'zmp-not-listening');
+    localize(get('interface'), view.listening ? 'zmp-tracker-read-listening' : 'zmp-not-listening');
     localize(get('access'), view.lastAccess ? 'zmp-last-access' : 'zmp-no-access', view.lastAccess ? { time: new Date(view.lastAccess).toLocaleTimeString() } : undefined);
     for (const [id, source] of controls) {
       get(id).value = view.sources.includes(source) ? source==='zotero-library'&&backend.libraryWriteEnabled?.()?'write':'read' : 'off'; get(id).disabled = busy || !view.running || view.faulted;
@@ -126,7 +103,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
           const dialog=win.openDialog(dialogURL.replace('confirmation.xhtml','note-confirmation.xhtml'),'zotero-mcp-note-confirmation','chrome,centerscreen,resizable,dialog=no',{snapshot:{...row,name},accept:()=>backend.confirmNote!(row.id,row.client,true),cancel:()=>backend.confirmNote!(row.id,row.client,false)});dialogs.add(dialog);dialog.addEventListener('unload',()=>{dialogs.delete(dialog);},{once:true});});get('note-list').append(button);
       }}
     }
-    if (mode === 'library-read-v5' && backend.libraryScope && backend.setLibraryScope) {
+    if (backend.libraryScope && backend.setLibraryScope) {
       const container=get('library-scope');container.hidden=false;
       try {
         const current=backend.libraryScope(), signature=JSON.stringify(current.directory);
@@ -161,7 +138,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
         row.append(details,revoke); get('clients').append(row); entry = { row, state, sources, revoke }; rows.set(client.clientId, entry);
       }
       localize(entry.state, client.libraryWrite ? 'zmp-client-write-approved' : client.state === 'active' ? 'zmp-client-active' : 'zmp-client-pending', { id: client.clientId.slice(0,8) });
-      localize(entry.sources, client.sources.length ? (readMode ? 'zmp-tracker-read-client-scopes' : 'zmp-client-scopes') : 'zmp-client-no-scopes', { sources: client.sources.map(sourceName).join(', ') });
+      localize(entry.sources, client.sources.length ? 'zmp-tracker-read-client-scopes' : 'zmp-client-no-scopes', { sources: client.sources.map(sourceName).join(', ') });
       if (client.libraryScope) {
         const scope=client.libraryScope,directory=backend.libraryScope?.().directory??[];
         localize(entry.sources,'zmp-library-client-scope',{sources:client.sources.map(sourceName).join(', '),libraries:scope.libraries.map(id=>{const pin=client.libraryIdentities?.find(pin=>pin.libraryID===id);return directory.find(library=>library.libraryID===id&&JSON.stringify(library.identity)===JSON.stringify(pin))?.name??'#'+(pin?.groupID??id);}).join(', ')||'—',notes:scope.notes?1:0,text:scope.text?1:0});
@@ -169,7 +146,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
       entry.revoke.disabled = busy || view.faulted;
     }
     if (view.faulted) message('store-error');
-    if (view.serviceFaulted) localize(get('feedback'), readMode ? 'zmp-tracker-read-service-error' : 'zmp-service-error');
+    if (view.serviceFaulted) localize(get('feedback'), 'zmp-tracker-read-service-error');
     const history = view.clients.filter(client => client.state === 'invalid' || client.state === 'revoked');
     get('history-empty').hidden = history.length > 0;
     for (const [id, entry] of historyRows) if (!history.some(client => client.clientId === id)) { entry.row.remove(); historyRows.delete(id); }
@@ -181,18 +158,9 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
         const name = doc.createElementNS(html, 'span'); name.textContent = `${client.name} · ${client.clientId}`; name.id = 'zmp-history-name-' + client.clientId; details.append(name); row.append(details);
         const button = doc.createElementNS(xul, 'button') as NativeElement; localize(button, 'zmp-history-review');
         button.setAttribute('aria-describedby', name.id);
-        button.addEventListener('command', () => { void action(async () => {
-          if (dialogs.size) { [...dialogs][0]?.focus(); return; }
-          if (!backend.maintainHistory) return;
-          const maintain = backend.maintainHistory.bind(backend);
-          const plan = await maintain([client.clientId]);
-          if (disposed) return;
-          openConfirmation({ kind: 'history', snapshot: { name: `${client.name} · ${client.clientId}` },
-            accept: () => maintain([client.clientId], plan.planId), cancel: async () => {} });
-        }); });
         row.append(button); get('history').append(row); entry = { row, button }; historyRows.set(client.clientId, entry);
       }
-      entry.button.disabled = !backend.maintainHistory || busy || view.running || view.faulted;
+      entry.button.disabled = true;
     }
   }
   async function action(task: () => Promise<unknown>) {
@@ -216,7 +184,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
   }
   function openConfirmation(args: object) {
     const focused = doc.activeElement as NativeElement | null;
-    const dialog = win.openDialog(dialogURL, 'zotero-mcp-synthetic-confirmation', 'chrome,centerscreen,resizable,dialog=no', { ...args, mode });
+    const dialog = win.openDialog(dialogURL, 'zotero-mcp-synthetic-confirmation', 'chrome,centerscreen,resizable,dialog=no', args);
     dialogs.add(dialog);
     const closed = () => {
       dialogs.delete(dialog); render();
@@ -263,7 +231,7 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
     await backend.setSources(selected);
   };
   bind('tracker', sourcesChanged); bind('library', sourcesChanged);
-  if (mode==='library-read-v5') {
+  {
     const contentChanged=() => backend.setLibraryScope!({libraries:[...scopeRows].filter(([,node]) => node.checked).map(([id]) => id),notes:get('library-notes').checked,text:get('library-text').checked});
     bind('library-notes',contentChanged);bind('library-text',contentChanged);
   }
@@ -278,89 +246,38 @@ export function mountPreferences(win: SettingsWindow, backend: SettingsBackend, 
   root.addEventListener('unload', dispose, { once: true }); render(); return dispose;
 }
 
-/** Recovery-only pane. Its backend cannot start a service or grant access. */
-export function mountRecoveryPreferences(win: SettingsWindow, backend: {
-  view(): { instanceId: string; busy: boolean; completed: boolean; faulted: boolean };
-  maintain(planId?: string): Promise<{ planId: string; removedClients: number }>;
-}, dialogURL: string, onDispose: () => void = () => {}, kind: 'legacy' | 'upgrade' = 'legacy') {
-  const doc = win.document as LocalizedDocument, root = doc.getElementById('zmp-recovery')!, button = doc.getElementById('zmp-recovery-review')! as NativeElement;
-  let disposed = false, busy = false; const dialogs = new Set<Window>();
-  if (kind === 'upgrade') {
-    doc.l10n.setAttributes(doc.getElementById('zmp-recovery-title')!, 'zmp-upgrade-heading');
-    doc.l10n.setAttributes(doc.getElementById('zmp-recovery-explanation')!, 'zmp-upgrade-explanation');
-    doc.l10n.setAttributes(button, 'zmp-upgrade-review');
-  }
-  const render = () => {
-    if (disposed) return;
-    const view = backend.view(); doc.getElementById('zmp-recovery-instance')!.textContent = view.instanceId;
-    button.disabled = busy || view.busy || view.completed || view.faulted;
-    if (view.completed || view.faulted) doc.l10n.setAttributes(doc.getElementById('zmp-recovery-feedback')!, view.completed ? 'zmp-legacy-completed' : 'zmp-legacy-failed');
-  };
-  const review = async () => {
-    if (disposed || busy || button.disabled) return;
-    if (dialogs.size) { [...dialogs][0]?.focus(); return; }
-    busy = true; render();
-    try {
-      const plan = await backend.maintain() as { planId: string; removedClients: number; sourceHash?: string; targetHash?: string; archiveFile?: string }; if (disposed) return;
-      if (kind === 'upgrade' && (!/^[a-f0-9]{64}$/.test(plan.sourceHash ?? '') || !/^[a-f0-9]{64}$/.test(plan.targetHash ?? '') ||
-          !/^tracker-socket-pairing\.archive-[a-f0-9]{64}\.json$/.test(plan.archiveFile ?? ''))) throw new Error('INVALID_RECOVERY_PLAN');
-      const dialog = win.openDialog(dialogURL, 'zotero-mcp-synthetic-confirmation', 'chrome,centerscreen,resizable,dialog=no', {
-        kind, snapshot: { name: backend.view().instanceId, removedClients: plan.removedClients,
-          ...(kind === 'upgrade' ? { sourceHash: plan.sourceHash, targetHash: plan.targetHash, archiveFile: plan.archiveFile } : {}) },
-        accept: () => backend.maintain(plan.planId), cancel: async () => {}
-      });
-      dialogs.add(dialog); dialog.addEventListener('unload', () => { dialogs.delete(dialog); render(); }, { once: true });
-    } catch { doc.l10n.setAttributes(doc.getElementById('zmp-recovery-feedback')!, 'zmp-legacy-failed'); }
-    finally { busy = false; render(); }
-  };
-  const handler = () => { void review(); }; button.addEventListener('command', handler);
-  const timer = win.setInterval(render, 500);
-  const dispose = () => {
-    if (disposed) return; disposed = true; win.clearInterval(timer); button.removeEventListener('command', handler);
-    dialogs.forEach(dialog => dialog.close()); dialogs.clear(); root.removeEventListener('unload', dispose); onDispose();
-  };
-  root.addEventListener('unload', dispose, { once: true }); render(); return dispose;
-}
-
 /** Real XUL dialog, defaulting to Cancel. Display data is always plain text. */
-export async function mountConfirmation(win: SettingsWindow & { arguments: { kind: 'pair' | 'revoke' | 'history' | 'legacy' | 'upgrade'; mode?: SettingsMode; snapshot: Confirmation & { removedClients?: number; sourceHash?: string; targetHash?: string; archiveFile?: string }; accept(): Promise<unknown>; cancel(): Promise<void> }[] }) {
+export async function mountConfirmation(win: SettingsWindow & { arguments: { kind: 'pair' | 'revoke'; snapshot: Confirmation; accept(): Promise<unknown>; cancel(): Promise<void> }[] }) {
   const doc = win.document as LocalizedDocument, args = win.arguments[0]!;
   const dialog = doc.getElementById('zmp-confirmation')! as unknown as Element & { getButton(name: string): NativeElement; defaultButton: string };
-  const legacy = args.kind === 'legacy' || args.kind === 'upgrade', upgrade = args.kind === 'upgrade';
-  doc.l10n.setAttributes(doc.documentElement, upgrade ? 'zmp-upgrade-title' : legacy ? 'zmp-legacy-title' : args.kind === 'pair' ? 'zmp-confirm-title' : args.kind === 'history' ? 'zmp-history-confirm-title' : 'zmp-revoke-title');
-  doc.l10n.setAttributes(doc.getElementById('zmp-confirm-note')!, upgrade ? 'zmp-upgrade-confirm-note' : legacy ? 'zmp-legacy-confirm-note' : args.kind === 'pair' ? 'zmp-confirm-note' : args.kind === 'history' ? 'zmp-history-confirm-note' : 'zmp-revoke-note');
-  if (legacy) {
-    doc.l10n.setAttributes(doc.getElementById('zmp-confirm-identity-label')!, 'zmp-instance');
-    const summary = doc.getElementById('zmp-confirm-summary')! as HTMLElement; summary.hidden = false;
-    doc.l10n.setAttributes(summary, upgrade ? 'zmp-upgrade-summary' : 'zmp-legacy-summary', { count: args.snapshot.removedClients,
-      ...(upgrade ? { sourceHash: args.snapshot.sourceHash, targetHash: args.snapshot.targetHash, archive: args.snapshot.archiveFile } : {}) });
-  }
+  const pairing = args.kind === 'pair';
+  doc.l10n.setAttributes(doc.documentElement, pairing ? 'zmp-confirm-title' : 'zmp-revoke-title');
+  doc.l10n.setAttributes(doc.getElementById('zmp-confirm-note')!, pairing ? 'zmp-confirm-note' : 'zmp-revoke-note');
   doc.getElementById('zmp-confirm-name')!.textContent = args.snapshot.name;
-  const pairing = args.kind === 'pair'; (doc.getElementById('zmp-confirm-pairing')! as HTMLElement).hidden = !pairing;
+  (doc.getElementById('zmp-confirm-pairing')! as HTMLElement).hidden = !pairing;
   if (pairing) {
     doc.getElementById('zmp-confirm-code')!.textContent = args.snapshot.verificationCode;
-    for (const source of args.snapshot.sources) { const item = doc.createElementNS(html, 'li'); doc.l10n.setAttributes(item, settingsSourceKey(source, args.mode)); doc.getElementById('zmp-confirm-sources')!.append(item); }
+    for (const source of args.snapshot.sources) { const item = doc.createElementNS(html, 'li'); doc.l10n.setAttributes(item, settingsSourceKey(source)); doc.getElementById('zmp-confirm-sources')!.append(item); }
     if (args.snapshot.libraryScope) {
       const scope=args.snapshot.libraryScope, item=doc.createElementNS(html,'li');
       doc.l10n.setAttributes(item,'zmp-library-confirm-scope',{libraries:scope.names.join(', ')||'—',notes:scope.notes ? 1 : 0,text:scope.text ? 1 : 0});doc.getElementById('zmp-confirm-sources')!.append(item);
     }
     if(args.snapshot.libraryWrite){doc.l10n.setAttributes(doc.querySelector('[data-l10n-id="zmp-frozen-sources"]')!,'zmp-note-frozen-scope');const item=doc.createElementNS(html,'li');doc.l10n.setAttributes(item,'zmp-note-write-approval');doc.getElementById('zmp-confirm-sources')!.append(item);}
   }
-  doc.l10n.setAttributes(dialog.getButton('accept'), legacy ? 'zmp-legacy-apply' : pairing ? 'zmp-approve' : args.kind === 'history' ? 'zmp-history-apply' : 'zmp-revoke');
+  doc.l10n.setAttributes(dialog.getButton('accept'), pairing ? 'zmp-approve' : 'zmp-revoke');
   doc.l10n.setAttributes(dialog.getButton('cancel'), 'zmp-cancel'); dialog.defaultButton = 'cancel'; dialog.getButton('cancel').focus();
-  let busy = false, accepted = false, recoveryFailed = false;
+  let busy = false, accepted = false;
   doc.addEventListener('dialogaccept', async event => {
     event.preventDefault(); if (busy || accepted) return; busy = true; dialog.getButton('accept').disabled = true;
     try { await args.accept(); accepted = true; win.close(); }
     catch (error) {
-      recoveryFailed = legacy;
       const message = doc.getElementById('zmp-confirm-error')!;
-      doc.l10n.setAttributes(message, legacy ? 'zmp-legacy-failed' : (error as { code?: string })?.code === 'PAIRING_INVALID' ? 'zmp-expired' : 'zmp-error');
+      doc.l10n.setAttributes(message, (error as { code?: string })?.code === 'PAIRING_INVALID' ? 'zmp-expired' : 'zmp-error');
       await doc.l10n.translateElements([message]);
       // Native dialog layout must include a newly visible localized error.
       if (!win.closed) win.sizeToContent();
     }
-    finally { busy = false; if (!win.closed) dialog.getButton('accept').disabled = recoveryFailed || (pairing && Date.now() >= args.snapshot.expiresAt); }
+    finally { busy = false; if (!win.closed) dialog.getButton('accept').disabled = pairing && Date.now() >= args.snapshot.expiresAt; }
   });
   doc.addEventListener('dialogcancel', event => { if (busy) event.preventDefault(); });
   win.addEventListener('unload', () => { win.clearInterval(timer); if (!accepted) void Promise.resolve().then(() => args.cancel()).catch(() => {}); }, { once: true });

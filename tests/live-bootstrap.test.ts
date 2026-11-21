@@ -37,7 +37,7 @@ async function fixture(options: { directoryGate?: Promise<void>; settingsGate?: 
     } },
     'native-read-socket.sys.mjs': { createNativeReadSocket() { return { listening: false, start() { counters.starts++; }, stop() { counters.stops++; } }; } },
     'native-port-probe.sys.mjs': { requireAvailableNativePort: async () => {} },
-    'tracker-read-host.sys.mjs': { createTrackerReadSettingsLink() { return { dispose() {} }; } },
+    'settings-link.sys.mjs': { createSettingsLink() { return { dispose() {} }; } },
     'AddonManager.sys.mjs': { AddonManager: {} },
     'NetUtil.sys.mjs': { NetUtil: {} },
     'live-settings.sys.mjs': { async registerLiveSettings() {

@@ -17,8 +17,9 @@ export function liveArguments(args:string[]) {
   const name=flags['--name']??'Local MCP client';if(!name.trim()||name.length>64)throw new PairingClientError('CLI_USAGE');
   return {command,id:flags['--profile']!,root:flags['--state-root']!,name,initial:command==='pair'?liveConnectionSchema.parse({schemaVersion:1,protocol:'library-read-v5',instanceId:flags['--instance'],host:'127.0.0.1',port:Number(flags['--port'])}):undefined};
 }
-export async function runLive(args:string[]) {
-  const options=liveArguments(args),workspace=await liveWorkspace(options.root,options.id);
+/** `openWorkspace` is a test seam; the product always uses liveWorkspace. */
+export async function runLive(args:string[],openWorkspace=liveWorkspace) {
+  const options=liveArguments(args),workspace=await openWorkspace(options.root,options.id);
   try {
     let connection=await workspace.connections.load();const profile=await workspace.profiles.load();
     if(!connection){if(!options.initial||profile)throw new PairingClientError('CONNECTION_MISSING');const probe=new LibraryReadSocketClient(options.initial.port,{instanceId:options.initial.instanceId,bridgeVersion:4});await probe.verify(options.initial.instanceId);await workspace.connections.save(options.initial);connection=options.initial;}

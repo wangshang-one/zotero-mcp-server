@@ -1,7 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { pairingFixture } from './pairing-fixture.js';
-import type { PairingSnapshot } from '../shared/pairing-core.sys.mjs';
+import { pairingFixture, type PairingSnapshot } from './pairing-fixture.js';
 import { hostFixture } from './library-fixture.js';
 
 test('the live schema5 host refuses an unconfirmed activation and blocks Library reads', async () => {
@@ -34,7 +33,7 @@ test('a silently dropped activation save never grants gateway access', async () 
   await assert.rejects(f.authority.activate(claim.token), /STATE_STORE_UNAVAILABLE/);
   assert.equal((f.store.value as PairingSnapshot).clients[0]?.state, 'pending');
   assert.throws(() => f.authority.authorize(claim.token), /SERVICE_UNAVAILABLE/);
-  await assert.rejects(f.gateway.query(claim.clientId, 'synthetic.alpha'), /FORBIDDEN/);
+  await assert.rejects(f.read(claim.clientId), /FORBIDDEN/);
 });
 
 test('an unconfirmed policy reduction revokes access and stays faulted', async () => {
@@ -42,7 +41,7 @@ test('an unconfirmed policy reduction revokes access and stays faulted', async (
   await f.authority.activate(claim.token);
   f.store.save = async () => {};
   const change = f.authority.setPolicy([]);
-  await assert.rejects(f.gateway.query(claim.clientId, 'synthetic.alpha'), /FORBIDDEN/);
+  await assert.rejects(f.read(claim.clientId), /FORBIDDEN/);
   await assert.rejects(change, /STATE_STORE_UNAVAILABLE/);
   assert.throws(() => f.authority.authorize(claim.token), /SERVICE_UNAVAILABLE/);
   await assert.rejects(f.authority.resume(), /STATE_STORE_UNAVAILABLE/);
@@ -53,7 +52,7 @@ test('a failed readback after a committed activation cannot report success', asy
   f.store.load = async () => { throw new Error('private disk detail'); };
   await assert.rejects(f.authority.activate(claim.token), /STATE_STORE_UNAVAILABLE/);
   assert.equal((f.store.value as PairingSnapshot).clients[0]?.state, 'active');
-  await assert.rejects(f.gateway.query(claim.clientId, 'synthetic.alpha'), /FORBIDDEN/);
+  await assert.rejects(f.read(claim.clientId), /FORBIDDEN/);
   await assert.rejects(f.authority.resume(), /STATE_STORE_UNAVAILABLE/);
 });
 
@@ -64,7 +63,7 @@ test('missing, invalid and valid-but-divergent readbacks all fail closed', async
     f.store.load = async () => {
       if (mode === 'missing') return undefined;
       const value = await original() as PairingSnapshot;
-      if (mode === 'invalid') value.schemaVersion = 99 as 2;
+      if (mode === 'invalid') value.schemaVersion = 99 as 5;
       else value.clients[0]!.name = 'changed';
       return value;
     };

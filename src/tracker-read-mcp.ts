@@ -1,11 +1,20 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import type { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
-import { trackerErrorCodes } from '../shared/tracker-records-gateway.sys.mjs';
-import { validateTrackerReadQuery, validateTrackerReadRecord, type TrackerReadQuery } from '../shared/tracker-read-contract.sys.mjs';
-import { trackerRecordSchema, trackerRevisionSchema } from './tracker-mcp.js';
+import { trackerErrorCodes, validateTrackerReadQuery, validateTrackerReadRecord, type TrackerReadQuery } from '../shared/tracker-read-contract.sys.mjs';
 const item = z.object({ libraryID: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER), key: z.string().regex(/^[A-Z0-9]{8}$/) }).strict();
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER), work = z.string().regex(/^W[1-9]\d{0,19}$/);
+// Record and revision schemas keep their established definitions (and thus their advertised JSON Schema).
+const recordCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const instant = z.string().datetime({ precision: 3 });
+const recordItem = z.object({ libraryID: recordCount.min(1), key: z.string().regex(/^[A-Z0-9]{8}$/) }).strict();
+const history = z.discriminatedUnion('state', [z.object({ state: z.literal('uninitialized') }).strict(),
+  z.object({ state: z.literal('ready'), knownCitations: recordCount, unreadCitations: recordCount, reportedTotal: recordCount.nullable(), initializedAt: instant, lastCheckedAt: instant }).strict()]);
+const trackerRevisionSchema = z.object({ runtimeEpoch: z.string().regex(/^[a-f0-9]{32}$/), stateRevision: recordCount, monitoringRevision: recordCount, cacheRevision: recordCount }).strict();
+const trackerRecordSchema = z.object({ id: z.string().max(64), item: recordItem, seedWorkId: z.string().regex(/^W[1-9]\d{0,19}$/).nullable(),
+  monitoring: z.enum(['none','direct','collection','both','unknown']), history,
+  metadata: z.object({ availability: z.enum(['current','missing','corrupt','unavailable','stale','mismatch','not-requested']),
+    title: z.string().max(512).nullable(), doi: z.string().max(256).nullable() }).strict() }).strict();
 const data = z.union([
   z.object({ kind: z.literal('records'), records: z.array(trackerRecordSchema).max(50), hasMore: z.boolean() }).strict(),
   z.object({ kind: z.literal('detail'), state: z.literal('present'), record: trackerRecordSchema }).strict(),
@@ -45,13 +54,8 @@ export function decodeTrackerReadResult(value: unknown, input: TrackerReadQuery)
 export type TrackerReadMCPReader = { read(query: TrackerReadQuery, signal: AbortSignal): Promise<unknown> };
 const errors = new Set([...trackerErrorCodes,'UNAUTHENTICATED','NOT_ACTIVE','SERVICE_UNAVAILABLE','STATE_STORE_UNAVAILABLE',
   'INCOMPATIBLE_PROTOCOL','INSTANCE_MISMATCH','UNSUPPORTED_CAPABILITY','INVALID_RESPONSE','REMOTE_ERROR','BRIDGE_UNAVAILABLE','CONNECTION_CLOSED']);
-/** Separate contract-4 entry, supplied by a trusted host closure. No implicit
- * connection/profile, grants, source registration, or generated-mode upgrade. */
-export function createTrackerReadServer(reader: TrackerReadMCPReader) {
-  const server = new McpServer({ name: 'zotero-mcp-tracker-read', version: '0.0.0' });
-  registerTrackerReadTools(server,reader);
-  return server;
-}
+/** Contract-4 tools, supplied by a trusted host closure. No implicit
+ * connection/profile, grants or source registration. */
 export function registerTrackerReadTools(server: McpServer, reader: TrackerReadMCPReader) {
   const page = { limit: z.number().int().min(1).max(50).default(50), cursor: z.string().min(1).max(100).optional() };
   const annotations = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };

@@ -1,23 +1,14 @@
-import { bridgeIdentity, type BridgeIdentity } from './bridge-protocol.sys.mjs';
-import { validateProviderBinding, sameBinding } from './provider-contract.sys.mjs';
-import type { HostHistoryPlan } from './host-maintenance.sys.mjs';
+import type { BridgeIdentity } from './bridge-protocol.sys.mjs';
 import { PairingError } from './pairing-error.sys.mjs';
 export { PairingError } from './pairing-error.sys.mjs';
-/** Shared pairing authority; each entry fixes its own schema and binding rules.
- * Trusted controls are never MCP tools. */
-export type Source = 'synthetic.alpha' | 'synthetic.beta';
+/** Versioned pairing authority; the source composition fixes its schema and
+ * binding rules. Trusted controls are never MCP tools. */
 export type ClientState = 'pending' | 'active' | 'invalid' | 'revoked';
 export type BoundClient<S extends string, B> = { id: string; name: string; tokenHash: string; state: ClientState;
   sources: S[]; bindings: B[]; policyRevision: number; expiresAt: number | null };
 export type BoundSnapshot<S extends string, B, V extends 2 | 3 | 4 | 5> = { schemaVersion: V; instanceId: string; policyRevision: number;
   sources: S[]; clients: BoundClient<S, B>[] };
-export type ClientRecord = BoundClient<Source, SyntheticBridge.ProviderBinding>;
-export type PairingSnapshot = BoundSnapshot<Source, SyntheticBridge.ProviderBinding, 2>;
-export type LegacyPairingSnapshot = { schemaVersion: 1; instanceId: string; policyRevision: number;
-  sources: Source[]; clients: Omit<ClientRecord, 'bindings'>[] };
-export interface BoundPairingStore<S extends string, B, V extends 2 | 3 | 4 | 5> { load(): Promise<unknown>; save(snapshot: BoundSnapshot<S, B, V>): Promise<void>;
-  maintainHistory?(current: BoundSnapshot<S, B, V>, selected: readonly string[], expectedPlanId?: string): Promise<{ next: BoundSnapshot<S, B, V>; plan: HostHistoryPlan }> }
-export type PairingStore = BoundPairingStore<Source, SyntheticBridge.ProviderBinding, 2>;
+export interface BoundPairingStore<S extends string, B, V extends 2 | 3 | 4 | 5> { load(): Promise<unknown>; save(snapshot: BoundSnapshot<S, B, V>): Promise<void> }
 export type PairingRuntime = { now(): number; id(): string; secret(): string; code(): string;
   hash(value: string): string; equal(first: string, second: string): boolean };
 export type Claim = { instanceId: string; clientId: string; token: string; expiresAt: number };
@@ -37,56 +28,39 @@ const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const secret = /^[a-f0-9]{64}$/;
 function object(value: unknown): value is Record<string, unknown> { return Boolean(value && typeof value === 'object' && !Array.isArray(value)); }
 function keys(value: Record<string, unknown>, expected: string) { return Object.keys(value).sort().join(',') === expected.split(',').sort().join(','); }
-function sources(value: unknown, allowEmpty = false): value is Source[] {
-  return Array.isArray(value) && (allowEmpty || value.length > 0) && value.length <= 2 && new Set(value).size === value.length &&
-    value.every(source => source === 'synthetic.alpha' || source === 'synthetic.beta');
-}
 function copy<T>(value: T): T { return JSON.parse(JSON.stringify(value)) as T; }
 function snapshotContents(value: unknown): string {
   return JSON.stringify(value, (_key, entry: unknown) => object(entry)
     ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)) : entry);
 }
-function validateSnapshot(value: unknown, instanceId: string, legacy: boolean,
-  rules: Pick<PairingRules<string, { readonly providerId: string }, 2 | 3 | 4 | 5>, 'schemaVersion' | 'sources' | 'binding'> = legacyRules): unknown {
+function validateSnapshot(value: unknown, instanceId: string,
+  rules: Pick<PairingRules<string, { readonly providerId: string }, 2 | 3 | 4 | 5>, 'schemaVersion' | 'sources' | 'binding'>): unknown {
   const invalid = () => { throw new PairingError('INVALID_STATE_STORE'); };
-  if (!object(value) || !keys(value, 'schemaVersion,instanceId,policyRevision,sources,clients') || value.schemaVersion !== (legacy ? 1 : rules.schemaVersion) ||
+  if (!object(value) || !keys(value, 'schemaVersion,instanceId,policyRevision,sources,clients') || value.schemaVersion !== rules.schemaVersion ||
       value.instanceId !== instanceId || !uuid.test(instanceId) || !Number.isSafeInteger(value.policyRevision) ||
       (value.policyRevision as number) < 1 || !rules.sources(value.sources, true) || !Array.isArray(value.clients) || value.clients.length > 64) return invalid();
   const ids = new Set<string>(), hashes = new Set<string>();
   for (const client of value.clients) {
-    if (!object(client) || !keys(client, legacy ? 'id,name,tokenHash,state,sources,policyRevision,expiresAt' : 'id,name,tokenHash,state,sources,bindings,policyRevision,expiresAt') ||
+    if (!object(client) || !keys(client, 'id,name,tokenHash,state,sources,bindings,policyRevision,expiresAt') ||
         typeof client.id !== 'string' || !uuid.test(client.id) || ids.has(client.id) || typeof client.name !== 'string' ||
         client.name.length < 1 || client.name.length > 64 || typeof client.tokenHash !== 'string' || !secret.test(client.tokenHash) || hashes.has(client.tokenHash) ||
         !['pending','active','invalid','revoked'].includes(client.state as string) || !rules.sources(client.sources) ||
         !Number.isSafeInteger(client.policyRevision) || (client.policyRevision as number) < 1 || (client.policyRevision as number) > (value.policyRevision as number) ||
         (client.expiresAt !== null && (!Number.isSafeInteger(client.expiresAt) || (client.expiresAt as number) < 0)) ||
         (client.state === 'pending' && client.expiresAt === null)) return invalid();
-    if (!legacy) {
-      if (!Array.isArray(client.bindings) || client.bindings.length !== client.sources.length) return invalid();
-      try {
-        const bindings = client.bindings.map(binding => rules.binding(binding));
-        if (new Set(bindings.map(binding => binding.providerId)).size !== bindings.length ||
-            client.sources.some(source => !bindings.some(binding => binding.providerId === source))) return invalid();
-      } catch { return invalid(); }
-    }
+    if (!Array.isArray(client.bindings) || client.bindings.length !== client.sources.length) return invalid();
+    try {
+      const bindings = client.bindings.map(binding => rules.binding(binding));
+      if (new Set(bindings.map(binding => binding.providerId)).size !== bindings.length ||
+          client.sources.some(source => !bindings.some(binding => binding.providerId === source))) return invalid();
+    } catch { return invalid(); }
     ids.add(client.id); hashes.add(client.tokenHash);
   }
   return copy(value);
 }
-const legacyRules: PairingRules<Source, SyntheticBridge.ProviderBinding, 2> = Object.freeze({
-  schemaVersion: 2, defaultSources: Object.freeze(['synthetic.alpha'] as Source[]), sources,
-  binding: validateProviderBinding, sameBinding, identity: bridgeIdentity
-});
 export function validateBoundPairingSnapshot<S extends string, B extends { readonly providerId: string }, V extends 2 | 3 | 4 | 5>(
   value: unknown, instanceId: string, rules: PairingRules<S, B, V>): BoundSnapshot<S, B, V> {
-  return validateSnapshot(value, instanceId, false, rules) as BoundSnapshot<S, B, V>;
-}
-export function validatePairingSnapshot(value: unknown, instanceId: string): PairingSnapshot {
-  return validateSnapshot(value, instanceId, false) as PairingSnapshot;
-}
-/** Explicit offline maintenance only. Runtime initialize still accepts exclusively schema 2. */
-export function validateLegacyPairingSnapshot(value: unknown, instanceId: string): LegacyPairingSnapshot {
-  return validateSnapshot(value, instanceId, true) as LegacyPairingSnapshot;
+  return validateSnapshot(value, instanceId, rules) as BoundSnapshot<S, B, V>;
 }
 
 export class VersionedPairingAuthority<S extends string, B extends { readonly providerId: string }, V extends 2 | 3 | 4 | 5> {
@@ -177,7 +151,7 @@ export class VersionedPairingAuthority<S extends string, B extends { readonly pr
     await this.flushInvalidations();
     throw new PairingError('PAIRING_INVALID');
   }
-  /** Trusted Zotero UI or synthetic harness only. */
+  /** Trusted Zotero UI only. */
   openWindow(allowed: S[]): Promise<{ expiresAt: number }> {
     const epoch = ++this.controlEpoch;
     return this.queue(async () => {
@@ -359,31 +333,6 @@ export class VersionedPairingAuthority<S extends string, B extends { readonly pr
     for (const client of this.state.clients) this.publish(client);
     return this.queue(() => this.flushInvalidations());
   }
-  /** Trusted local maintenance only; never exposed by PairingRouter. */
-  maintainHistory(selected: readonly string[], expectedPlanId?: string): Promise<HostHistoryPlan> {
-    return this.queue(async () => {
-      if (!this.initialized || this.closed || !this.paused || this.storeFaulted || !this.store.maintainHistory) throw new PairingError('MAINTENANCE_NOT_READY');
-      if (!Array.isArray(selected) || selected.length < 1 || new Set(selected).size !== selected.length ||
-          selected.some(id => !this.state.clients.some(client => client.id === id && (client.state === 'invalid' || client.state === 'revoked'))) ||
-          (expectedPlanId !== undefined && !/^[a-f0-9]{64}$/.test(expectedPlanId))) throw new PairingError('INVALID_MAINTENANCE');
-      try {
-        const { next, plan } = await this.store.maintainHistory(copy(this.state), [...selected], expectedPlanId);
-        if (expectedPlanId !== undefined) {
-          const checked = validateBoundPairingSnapshot(next, this.instanceId, this.rules);
-          const expected = { ...this.state, clients: this.state.clients.filter(client => !selected.includes(client.id)) };
-          if (!plan.applied || plan.planId !== expectedPlanId || JSON.stringify(checked) !== JSON.stringify(expected)) throw new PairingError('INVALID_STATE_STORE');
-          this.state = checked;
-          for (const id of selected) { this.invalidated.delete(id); this.blocked.delete(id); }
-        } else if (plan.applied) throw new PairingError('INVALID_STATE_STORE');
-        return copy(plan);
-      } catch (error) {
-        // A read can discover a divergent file; apply may also have committed
-        // before a lost reply. Reload instead of resuming a cached snapshot.
-        this.storeFaulted = true; this.failClosed();
-        throw error;
-      }
-    });
-  }
   resume(): Promise<void> {
     const epoch = ++this.controlEpoch;
     return this.queue(async () => {
@@ -401,11 +350,3 @@ export class VersionedPairingAuthority<S extends string, B extends { readonly pr
   }
 }
 
-/** Existing Socket host: schema 2 remains strict and never gains Tracker authority. */
-export class PairingAuthority extends VersionedPairingAuthority<Source, SyntheticBridge.ProviderBinding, 2> {
-  constructor(instanceId: string, runtime: PairingRuntime, store: PairingStore,
-    permissionsChanged: (clientId: string, sources: Source[], bindings: readonly SyntheticBridge.ProviderBinding[]) => void,
-    resolveBinding: (source: Source) => SyntheticBridge.ProviderBinding | undefined) {
-    super(instanceId, runtime, store, permissionsChanged, resolveBinding, legacyRules);
-  }
-}

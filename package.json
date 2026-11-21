@@ -4,16 +4,15 @@
   "private": true,
   "license": "AGPL-3.0-or-later",
   "type": "module",
-  "description": "Local Zotero MCP bridge with explicit read-provider entry points",
+  "description": "Local Zotero MCP bridge: Library and Citation Tracker reads and confirmed note changes",
   "engines": {
     "node": ">=24.19 <25"
   },
   "scripts": {
     "build:credentials": "node scripts/local-build.mjs credentials",
-    "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json --noEmit && tsc -p plugin/socket-tsconfig.json --noEmit",
-    "build": "tsc && tsc -p plugin/tsconfig.json && tsc -p plugin/socket-tsconfig.json",
+    "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json",
+    "build": "tsc",
     "test": "npm run build && node --test dist/tests/*.test.js",
-    "start:synthetic": "node dist/src/main.js --synthetic",
     "export:local": "node scripts/local-build.mjs export"
   },
   "dependencies": {

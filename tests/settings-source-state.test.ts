@@ -23,7 +23,7 @@ test('source health diagnostics stay distinct and never consult a business-data 
   for (const state of ['ready','unavailable','corrupt','recovery-required','error'] as const) {
     view.availability!['citation-tracker'] = state;
     assert.equal(settingsSourceStatus(view, 'citation-tracker'), 'zmp-source-status-' + state);
-    assert.equal(settingsSourceStatus(view, 'synthetic.alpha'), 'zmp-source-status-off');
+    assert.equal(settingsSourceStatus(view, 'zotero-library'), 'zmp-source-status-off');
     assert.equal(view.clients[0]!.state, 'active');
   }
 });

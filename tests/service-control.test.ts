@@ -130,20 +130,20 @@ test('stopping service invalidates pending approvals, cancels active reads and p
   const service = new ServiceControl(f.instanceId, store, { pause: () => f.authority.pause(), resume: () => f.authority.resume(), startListening() {}, stopListening() {} });
   await service.initialize(); await service.setEnabled(true);
   const original = structuredClone(f.store.value) as { clients: unknown[] };
-  const waiting = await f.authority.openWindow(['synthetic.alpha']).then(() => f.authority.request('not yet approved'));
-  // A provider that ignores cancellation must still lose its late result.
-  f.disposeAlpha(); const entered = deferred(), complete = deferred();
-  const { fixture: provider } = await import('../src/synthetic.js');
-  f.gateway.register({ ...provider('synthetic.alpha'), async read() { entered.resolve(); await complete.promise; return [{ id: 'late', title: 'late' }]; } });
-  const reading = f.gateway.query(profile.clientId, 'synthetic.alpha'); const rejected = assert.rejects(reading, /FORBIDDEN|CANCELLED/);
+  const waiting = await f.authority.openWindow(['zotero-library']).then(() => f.authority.request('not yet approved'));
+  // A source that ignores cancellation must still lose its late result.
+  const entered = deferred(), complete = deferred();
+  f.library.block(async () => { entered.resolve(); await complete.promise; });
+  const reading = f.readItem(profile.clientId); const rejected = assert.rejects(reading, /FORBIDDEN|CANCELLED/);
   await entered.promise; await service.setEnabled(false);
   await assert.rejects(f.authority.approve(waiting.sessionId), /SERVICE_UNAVAILABLE|PAIRING_INVALID/);
-  complete.resolve(); await rejected;
+  complete.resolve(); await rejected; f.library.block();
   assert.deepEqual((f.store.value as { clients: unknown[] }).clients, original.clients);
   assert.equal(f.credentials.values.size, 1);
   await service.setEnabled(true);
   assert.equal(f.authority.authorize(token).clientId, profile.clientId);
-  await assert.rejects(f.gateway.query(profile.clientId, 'synthetic.beta'), /FORBIDDEN/);
+  assert.equal((await f.read(profile.clientId)).data.state, 'page');
+  await assert.rejects(f.readTracker(profile.clientId), /FORBIDDEN/);
   await service.close(); await f.authority.close(); f.gateway.close();
 });
 
@@ -151,7 +151,7 @@ test('restoring authority in paused mode publishes no active access before check
   const f = await pairingFixture(), { claim } = await f.claim(); await f.authority.activate(claim.token); await f.authority.close();
   const restarted = f.createAuthority(); await restarted.initialize(true);
   assert.throws(() => restarted.authorize(claim.token), /SERVICE_UNAVAILABLE/);
-  await assert.rejects(f.gateway.query(claim.clientId, 'synthetic.alpha'), /FORBIDDEN/);
+  await assert.rejects(f.read(claim.clientId), /FORBIDDEN/);
   await restarted.resume(); assert.equal(restarted.authorize(claim.token).clientId, claim.clientId);
   await restarted.close(); f.gateway.close();
 });

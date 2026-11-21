@@ -16,7 +16,7 @@ test('client persists a verified credential and pending profile before activatin
       assert.throws(() => f.authority.authorize(token), /NOT_ACTIVE/);
       activated = true; return f.authority.activate(token);
     }
-  }, f.credentials, f.profiles);
+  }, f.credentials, f.profiles, 'library-read-v5');
   const profile = await client.complete(session); assert.equal(activated, true); assert.equal(profile.state, 'active');
   const token = (await f.credentials.get(profile.credentialRef))!;
   assert.equal(f.authority.authorize(token).clientId, profile.clientId);
@@ -29,7 +29,7 @@ test('lost claim delivery cancels pending authorization without asking for the t
     claim: async (...args) => { claims++; await f.authority.claim(...args); throw new Error('lost delivery'); },
     cancel: (...args) => f.authority.cancel(...args), activate: token => f.authority.activate(token), ownStatus: token => f.authority.ownStatus(token)
   };
-  await assert.rejects(new PairingClient(f.instanceId, transport, f.credentials, f.profiles).complete(session), /PAIRING_RESTART_REQUIRED/);
+  await assert.rejects(new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5').complete(session), /PAIRING_RESTART_REQUIRED/);
   assert.equal(claims, 1); assert.equal(f.credentials.values.size, 0); assert.equal(f.profiles.value, undefined);
   assert.equal((f.store.value as { clients: { state: string }[] }).clients[0]?.state, 'invalid');
 });
@@ -71,7 +71,7 @@ test('lost activation reply recovers active status without reissuing or deleting
     ownStatus: token => f.authority.ownStatus(token),
     activate: async token => { activations++; await f.authority.activate(token); throw new Error('reply lost'); }
   };
-  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
+  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
   await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/);
   assert.equal((f.profiles.value as ClientProfile).state, 'pending'); assert.equal(f.credentials.values.size, 1);
   const active = await client.recover(); assert.equal(active.state, 'active'); assert.equal(activations, 1);
@@ -84,7 +84,7 @@ test('activation not received can be retried with the saved pending credential',
     ownStatus: token => f.authority.ownStatus(token),
     activate: token => { if (offline) return Promise.reject(new Error('offline')); return f.authority.activate(token); }
   };
-  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
+  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
   await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/); offline = false;
   assert.equal((await client.recover()).state, 'active');
 });
@@ -107,7 +107,7 @@ test('uncertain activation persistence is resolved by reload, without discarding
     await assert.rejects(f.client.recover(), /ACTIVATION_UNCERTAIN/); assert.equal(f.credentials.values.size, 1);
     f.store.fault = undefined; await f.authority.close();
     const authority = f.createAuthority(); await authority.initialize();
-    const recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles);
+    const recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles, 'library-read-v5');
     if (fault === 'before') { await assert.rejects(recovering.recover(), /PAIRING_RESTART_REQUIRED/); assert.equal(f.credentials.values.size, 0); }
     else { assert.equal((await recovering.recover()).state, 'active'); assert.equal(f.credentials.values.size, 1); }
   }
@@ -120,7 +120,7 @@ test('recovery during transport failure or identity mismatch preserves local evi
       claim: (...args) => f.authority.claim(...args), cancel: (...args) => f.authority.cancel(...args), activate: token => f.authority.activate(token),
       ownStatus: token => { if (fault === 'offline') throw new Error('offline'); return { ...f.authority.ownStatus(token), instanceId: randomUUID() }; }
     };
-    await assert.rejects(new PairingClient(f.instanceId, transport, f.credentials, f.profiles).recover(), /ACTIVATION_UNCERTAIN/);
+    await assert.rejects(new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5').recover(), /ACTIVATION_UNCERTAIN/);
     assert.deepEqual(f.profiles.value, profile); assert.equal(f.credentials.values.size, 1);
   }
 });
@@ -132,14 +132,14 @@ test('revoked, expired or restart-invalid pending clients discard only their sav
       claim: (...args) => f.authority.claim(...args), cancel: (...args) => f.authority.cancel(...args), ownStatus: token => f.authority.ownStatus(token),
       activate: async () => { throw new Error('offline before activation'); }
     };
-    const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
+    const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
     await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/);
     if (fault === 'revoked') await f.authority.revoke(session.clientId);
     if (fault === 'expired') f.setTime(120_000);
     let recovering = client;
     if (fault === 'restart') {
       await f.authority.close(); const authority = f.createAuthority(); await authority.initialize();
-      recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles);
+      recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles, 'library-read-v5');
     }
     await assert.rejects(recovering.recover(), /PAIRING_RESTART_REQUIRED/);
     assert.equal(f.credentials.values.size, 0); assert.equal((f.profiles.value as ClientProfile).state, 'invalid');
@@ -179,7 +179,7 @@ test('explicit reset requires invalid status and absent credential, then allows 
 test('replacing a revoked credential needs new approval, preserves other clients and never reactivates the old token', async () => {
   const f = await pairingFixture(), first = await f.approved(), oldProfile = await f.client.complete(first);
   const oldToken = (await f.credentials.get(oldProfile.credentialRef))!;
-  const otherProfiles = new MemoryProfileStore(), other = new PairingClient(f.instanceId, f.authority, f.credentials, otherProfiles);
+  const otherProfiles = new MemoryProfileStore(), other = new PairingClient(f.instanceId, f.authority, f.credentials, otherProfiles, 'library-read-v5');
   const otherSession = await f.approved(), otherProfile = await other.complete(otherSession);
   const otherToken = (await f.credentials.get(otherProfile.credentialRef))!;
   await f.authority.revoke(oldProfile.clientId);
@@ -187,7 +187,7 @@ test('replacing a revoked credential needs new approval, preserves other clients
   assert.throws(() => f.authority.authorize(oldToken), /NOT_ACTIVE/);
   await assert.rejects(f.client.recover(), /PAIRING_RESTART_REQUIRED/);
   await f.client.resetInvalid();
-  await f.authority.openWindow(['synthetic.alpha']); const waiting = await f.authority.request('replacement');
+  await f.authority.openWindow(['zotero-library']); const waiting = await f.authority.request('replacement');
   await assert.rejects(f.authority.claim(waiting.sessionId, waiting.sessionSecret), /NOT_APPROVED/);
   await f.authority.approve(waiting.sessionId);
   // Failed storage of the replacement must not restore the revoked connection.
@@ -201,9 +201,9 @@ test('replacing a revoked credential needs new approval, preserves other clients
   const approved = await f.approved(), replacement = await f.client.complete(approved);
   const freshToken = (await f.credentials.get(replacement.credentialRef))!;
   assert.notEqual(freshToken, oldToken); assert.notEqual(replacement.clientId, oldProfile.clientId);
-  assert.deepEqual(f.authority.authorize(freshToken).sources, ['synthetic.alpha']);
-  await assert.rejects(f.gateway.query(replacement.clientId, 'synthetic.beta'), /FORBIDDEN/);
+  assert.deepEqual(f.authority.authorize(freshToken).sources, ['zotero-library']);
+  await assert.rejects(f.readTracker(replacement.clientId), /FORBIDDEN/);
   assert.throws(() => f.authority.authorize(oldToken), /NOT_ACTIVE/);
   assert.equal(f.authority.authorize(otherToken).clientId, otherProfile.clientId);
-  await f.authority.close(); f.gateway.close();
+  await f.authority.close(); f.library.close();
 });

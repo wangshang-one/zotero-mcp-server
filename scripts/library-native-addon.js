@@ -83,7 +83,7 @@ async function run(rootURI){
   const attachmentPath=await empty.getFilePathAsync();await IOUtils.remove(attachmentPath);const absent=await read({kind:'text',item:identity(empty),mode:'indexed'});check('missing-local-file-no-download',absent.data.state==='unavailable'&&absent.data.reason==='missing-file');
   check('business-item-metadata-unchanged',before===JSON.stringify(regular.map(item=>[item.key,item.dateModified,item.version])));
   host.gateway.libraryRead.revoke('native-generated');
-  const {registerTrackerSettings}=ChromeUtils.importESModule('resource://mcp-library-native/tracker-native-settings.sys.mjs');disposeSettings=await registerTrackerSettings(config,rootURI,host.backend);
+  const {registerLibrarySettings}=ChromeUtils.importESModule('resource://mcp-library-native/library-native-settings.sys.mjs');disposeSettings=await registerLibrarySettings(config,rootURI,host.backend);
   await IOUtils.writeUTF8(PathUtils.join(profile,'library-ready.json'),JSON.stringify({ready:true,runID:config.runID,libraryID,groupID:group.libraryID,unselectedID:unselected.libraryID,item:identity(regular[0]),attachment:identity(attachment)}));
   stage='client-controls';
   while(!stopped){const control=PathUtils.join(profile,'library-control.json');if(!await IOUtils.exists(control)){await Zotero.Promise.delay(25);continue;}const input=JSON.parse(await IOUtils.readUTF8(control));await IOUtils.remove(control);

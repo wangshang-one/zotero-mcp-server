@@ -11,7 +11,7 @@ export async function registerLiveSettings(rootURI,backend,connection){
   try{resource.setSubstitution('zotero-mcp-library-read',Services.io.newURI(rootURI));
     const startup=Cc['@mozilla.org/addons/addon-manager-startup;1'].getService(Ci.amIAddonManagerStartup);chrome=startup.registerChrome(Services.io.newURI(rootURI+'manifest.json'),[['content','zotero-mcp-library-read',rootURI]]);
     const {mountPreferences}=ChromeUtils.importESModule('resource://zotero-mcp-library-read/settings-ui.sys.mjs');
-    settings={attach(window){if(disposed)throw new Error('PROVIDER_UNAVAILABLE');const remove=mountPreferences(window,backend,'chrome://zotero-mcp-library-read/content/ui/confirmation.xhtml',()=>disposers.delete(remove),'library-read-v5');disposers.add(remove);
+    settings={attach(window){if(disposed)throw new Error('PROVIDER_UNAVAILABLE');const remove=mountPreferences(window,backend,'chrome://zotero-mcp-library-read/content/ui/confirmation.xhtml',()=>disposers.delete(remove));disposers.add(remove);
       const doc=window.document,paragraph=doc.createElementNS('http://www.w3.org/1999/xhtml','p');paragraph.textContent='127.0.0.1:'+connection.port+' · '+connection.instanceId;paragraph.style.userSelect='text';doc.getElementById('zmp-settings').prepend(paragraph);}};
     Zotero.__mcpTrackerSettings=settings;
     pane=await Zotero.PreferencePanes.register({pluginID:'zotero-mcp-server@wangshang-one',id:'zotero-mcp-read-preferences',label:'Zotero MCP Server',src:rootURI+'ui/preferences.xhtml',image:'chrome://zotero/skin/20/universal/cog.svg'});return dispose;

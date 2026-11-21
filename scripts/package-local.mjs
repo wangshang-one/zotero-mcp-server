@@ -15,13 +15,16 @@ async function graph(entries,destination){const pending=[...entries],visited=new
   const parsed=ts.createSourceFile(path,bytes.toString('utf8'),ts.ScriptTarget.ESNext,true,ts.ScriptKind.JS);
   const visit=node=>{if(ts.isImportDeclaration(node)||ts.isExportDeclaration(node)){const spec=node.moduleSpecifier;if(spec){if(!ts.isStringLiteral(spec))throw new Error('INVALID_IMPORT');const value=spec.text;if(value.startsWith('.'))pending.push(posix.normalize(posix.join(posix.dirname(path),value)));else if(destination!=='bridge'||(!isBuiltin(value)&&!['@modelcontextprotocol/server','@modelcontextprotocol/core','zod'].some(name=>value===name||value.startsWith(name+'/'))))throw new Error('INVALID_IMPORT');}}
     if(ts.isCallExpression(node)&&(node.expression.kind===ts.SyntaxKind.ImportKeyword||ts.isIdentifier(node.expression)&&node.expression.text==='require'))throw new Error('INVALID_IMPORT');ts.forEachChild(node,visit);};visit(parsed);}}
+// Product closure: the Node entry plus these Zotero-side modules; workspace-boundaries.test reads this list.
+const nativeEntries=['library-read-native','note-native','note-read-host','native-read-socket','native-port-probe','settings-link','settings-ui'];
 await graph(['dist/src/live-cli.js'],'bridge');
-await graph(['library-read-native','note-native','note-read-host','native-read-socket','native-port-probe','tracker-read-host','settings-ui'].map(name=>'dist/shared/'+name+'.sys.mjs'),'native');
+await graph(nativeEntries.map(name=>'dist/shared/'+name+'.sys.mjs'),'native');
 // Flatten only the native graph, where all emitted imports are same-directory.
 for(const [name,bytes] of [...files])if(name.startsWith('native/')){files.delete(name);add('addon/'+name.slice('native/dist/shared/'.length),bytes);}
 add('addon/bootstrap.js',await plain(join(root,'plugin/live-bootstrap.js')));add('addon/live-settings.sys.mjs',await plain(join(root,'plugin/live-settings.sys.mjs')));add('addon/manifest.json',await plain(join(root,'plugin/live-manifest.json')));
-for(const entry of await readdir(join(root,'plugin/ui'))){if(!['preferences.xhtml','confirmation.xhtml','confirmation.js','settings.css','note-confirmation.xhtml','note-confirmation.js'].includes(entry))continue;const bytes=await plain(join(root,'plugin/ui',entry));add('addon/ui/'+entry,Buffer.from(bytes.toString('utf8').replaceAll('zotero-mcp-synthetic-f4e9ddf1','zotero-mcp-library-read').replaceAll('__mcpSyntheticSettings','__mcpTrackerSettings').replaceAll('zotero-mcp-synthetic.ftl','zotero-mcp-local.ftl')));}
-for(const locale of ['en-US','zh-CN'])add('addon/locale/'+locale+'/zotero-mcp-local.ftl',await plain(join(root,'plugin/locale',locale,'zotero-mcp-synthetic.ftl')));
+// Every required UI asset is read by name, so a missing one fails the export.
+for(const entry of ['preferences.xhtml','confirmation.xhtml','confirmation.js','settings.css','note-confirmation.xhtml','note-confirmation.js'])add('addon/ui/'+entry,await plain(join(root,'plugin/ui',entry)));
+for(const locale of ['en-US','zh-CN'])add('addon/locale/'+locale+'/zotero-mcp-local.ftl',await plain(join(root,'plugin/locale',locale,'zotero-mcp-local.ftl')));
 const lockBytes=await plain(join(root,'package-lock.json')),lock=JSON.parse(lockBytes),dependencies=[];
 const expected={'@modelcontextprotocol/server':'2.4.0','@modelcontextprotocol/core':'2.4.0',zod:'4.2.0'};
 const actual=Object.entries(lock.packages).filter(([name,pkg])=>name&&!pkg.dev).map(([name])=>name).sort();
@@ -36,11 +39,11 @@ for(const prefix of ['', 'bridge/', 'addon/']) {
   for(const name of ['LICENSE','NOTICE','THIRD_PARTY_NOTICES.md'])add(prefix+name,await plain(join(root,name)));
   await tree(join(root,'licenses'),prefix+'licenses');
 }
-for(const folder of ['src','shared','plugin','scripts','native','tests','doc'])await tree(join(root,folder),'audit/source/'+folder,true);
+for(const folder of ['src','shared','plugin','scripts','native','tests','docs'])await tree(join(root,folder),'audit/source/'+folder,true);
 await tree(join(root,'licenses'),'audit/source/licenses');
 for(const name of ['package.json','package-lock.json','tsconfig.json','.node-version','LICENSE','NOTICE',...(await readdir(root)).filter(name=>/^[A-Z][A-Z0-9_]*\.md$/.test(name))])add('audit/source/'+name,await plain(join(root,name)));
 add('audit/dependencies.json',Buffer.from(JSON.stringify({sourceLockSha256:digest(lockBytes),dependencies,projectLicense:'AGPL-3.0-or-later',source:'audit/source',note:'Complete project source/build inputs and original third-party terms are included. Host applications are not bundled. This unsigned local development package is not a public release.'},null,2)+'\n'));
-add('LOCAL-INSTALL.md',await plain(join(root,'LOCAL_INSTALL.md')));
+add('LOCAL-INSTALL.md',await plain(join(root,'docs','install.md')));
 const destination=join(root,'.artifacts','local-delivery-'+randomUUID().replaceAll('-',''));await mkdir(destination,{recursive:true});let total=0;
 for(const [name,bytes]of files){total+=bytes.length;if(total>64*1024*1024)throw new Error('PACKAGE_TOO_LARGE');const path=join(destination,name);await mkdir(dirname(path),{recursive:true});await writeFile(path,bytes,{flag:'wx'});}
 const report={schemaVersion:1,localOnly:true,unsigned:true,publicReleaseReady:false,sourceLockSha256:digest(lockBytes),files:[...files].sort(([a],[b])=>a.localeCompare(b)).map(([path,bytes])=>({path,bytes:bytes.length,sha256:digest(bytes)})),totalBytes:total};

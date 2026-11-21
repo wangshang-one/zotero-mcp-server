@@ -28,12 +28,10 @@ if (!existsSync(compiler)) throw new Error('Windows .NET Framework 4.x C# compil
 if (mode === 'export') {
   const tsc = join(root, 'node_modules/typescript/bin/tsc');
   if (!existsSync(tsc)) throw new Error('Build dependencies are missing; run npm ci --ignore-scripts first.');
-  for (const project of ['tsconfig.json', 'plugin/tsconfig.json', 'plugin/socket-tsconfig.json']) {
-    run(process.execPath, [tsc, '-p', project, '--noEmit']);
-  }
-  for (const project of ['tsconfig.json', 'plugin/tsconfig.json', 'plugin/socket-tsconfig.json']) {
-    run(process.execPath, [tsc, '-p', project]);
-  }
+  // Type-check the TypeScript sources and the shipped plugin JavaScript, then emit dist.
+  run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit']);
+  run(process.execPath, [tsc, '-p', 'plugin/tsconfig.json']);
+  run(process.execPath, [tsc, '-p', 'tsconfig.json']);
 }
 ps('build-credential-helper.ps1');
 if (mode === 'export') ps('package-local.ps1', ['-NodeExe', process.execPath, ...(options.length ? ['-IncludeZip'] : [])]);

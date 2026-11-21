@@ -6,7 +6,7 @@ import {libraryFixture,hostFixture,memoryStore,pairingRuntime} from './library-f
 import {libraryBinding,libraryScope,validateLibraryQuery,projectLibraryResult} from '../shared/library-read-contract.sys.mjs';
 import {createLibraryReadServer} from '../src/library-read-mcp.js';
 import {LibraryPairingAuthority,validateLibraryPairingSnapshot} from '../shared/library-read-pairing.sys.mjs';
-import {libraryBridgeIdentity,checkLibraryBridgeIdentity,trackerReadBridgeIdentity,checkTrackerReadBridgeIdentity} from '../shared/bridge-protocol.sys.mjs';
+import {libraryBridgeIdentity,checkLibraryBridgeIdentity} from '../shared/bridge-protocol.sys.mjs';
 import {createLibraryReadHost} from '../shared/library-read-host.sys.mjs';
 import {trackerReadBinding,type TrackerReadAPI} from '../shared/tracker-read-contract.sys.mjs';
 const signal=()=>new AbortController().signal;
@@ -83,7 +83,7 @@ test('schema5 default service/source off, persistent scope, no old approvals, no
   const prior={...(f.pairingStore.value as any),schemaVersion:4};assert.throws(()=>validateLibraryPairingSnapshot(prior,f.instanceId));
   const old=new LibraryPairingAuthority(f.instanceId,pairingRuntime,memoryStore(prior),f.host.gateway);await assert.rejects(old.initialize());await old.close();
 }finally{await f.host.close();}assert.equal(f.listening(),false);});
-test('Library bridge refuses other protocols and checks capabilities/instance strictly',()=>{const id='11111111-1111-4111-8111-111111111111';assert.ok('identity'in checkLibraryBridgeIdentity(libraryBridgeIdentity(id),id));assert.deepEqual(checkLibraryBridgeIdentity(trackerReadBridgeIdentity(id),id),{error:'INCOMPATIBLE_PROTOCOL'});assert.deepEqual(checkTrackerReadBridgeIdentity(libraryBridgeIdentity(id),id),{error:'INCOMPATIBLE_PROTOCOL'});assert.deepEqual(checkLibraryBridgeIdentity({...libraryBridgeIdentity(id),capabilities:[]},id),{error:'UNSUPPORTED_CAPABILITY'});});
+test('Library bridge refuses other protocols and checks capabilities/instance strictly',()=>{const id='11111111-1111-4111-8111-111111111111';assert.ok('identity'in checkLibraryBridgeIdentity(libraryBridgeIdentity(id),id));for(const patch of [{synthetic:true,bridgeVersion:1,providerContractVersion:2},{synthetic:true,bridgeVersion:2,providerContractVersion:3},{bridgeVersion:3,providerContractVersion:4},{bridgeVersion:4,providerContractVersion:4},{synthetic:true}])assert.deepEqual(checkLibraryBridgeIdentity({...libraryBridgeIdentity(id),...patch},id),{error:'INCOMPATIBLE_PROTOCOL'});assert.deepEqual(checkLibraryBridgeIdentity(libraryBridgeIdentity(id),'22222222-2222-4222-8222-222222222222'),{error:'INSTANCE_MISMATCH'});assert.deepEqual(checkLibraryBridgeIdentity({...libraryBridgeIdentity(id),capabilities:[]},id),{error:'UNSUPPORTED_CAPABILITY'});});
 test('real SDK exposes six strictly read-only Library tools without Tracker and rejects model-side authorization',async()=>{const f=libraryFixture();f.enable();const server=createLibraryReadServer({read:(query,signal)=>f.gateway.libraryRead.query('one',query,signal)});const client=new Client({name:'generated-library',version:'0.0.0'});const [a,b]=InMemoryTransport.createLinkedPair();try{
   await server.connect(a);await client.connect(b);const tools=await client.listTools();assert.equal(tools.tools.length,6);assert.ok(tools.tools.every(tool=>tool.name.startsWith('library_')&&tool.annotations?.readOnlyHint));
   const result=await client.callTool({name:'library_items',arguments:{libraryID:1,limit:2}});assert.equal(result.isError,undefined);assert.ok(result.structuredContent);
@@ -114,7 +114,7 @@ test('scope persistence failures restrict immediately and require reload, and un
     assert.equal((await g.gateway.libraryRead.query('one',{kind:'detail',item:{key:item().key,libraryID:1}},signal())).data.state,'present');
   }finally{g.close();}
 });
-test('Library failure/disable does not grant or disable independent Tracker data, and old synthetic grants cannot enable Library',async()=>{
+test('Library failure/disable does not grant or disable independent Tracker data, and a Tracker grant cannot enable Library',async()=>{
   const f=libraryFixture(),stamp={runtimeEpoch:'a'.repeat(32),stateRevision:1,monitoringRevision:1,cacheRevision:1};let trackerCalls=0;
   const api:TrackerReadAPI={contract:'tracker.read.api.v1',capabilities:trackerReadBinding.capabilities,runtimeEpoch:stamp.runtimeEpoch,disposed:false,stamp:()=>stamp,onDispose:()=>()=>{},
     async read(){trackerCalls++;return {revision:stamp,monitoring:'current',result:{rows:[],hasMore:false}};}};
@@ -122,7 +122,8 @@ test('Library failure/disable does not grant or disable independent Tracker data
     await assert.rejects(f.gateway.trackerRead.query('one',{kind:'records',limit:2},signal()),code('FORBIDDEN'));assert.equal(trackerCalls,0);
     f.gateway.trackerRead.grant('one',trackerReadBinding);f.gateway.libraryRead.setPolicy(false,f.scope);
     assert.equal((await f.gateway.trackerRead.query('one',{kind:'records',limit:2},signal())).data.kind,'records');
-    f.gateway.grant('one',['synthetic.alpha']);await assert.rejects(f.gateway.libraryRead.query('one',{kind:'libraries',limit:2},signal()),code('FORBIDDEN'));
+    f.gateway.revokeClient('one');f.gateway.trackerRead.grant('one',trackerReadBinding);f.gateway.libraryRead.setPolicy(true,f.scope);
+    await assert.rejects(f.gateway.libraryRead.query('one',{kind:'libraries',limit:2},signal()),code('FORBIDDEN'));assert.equal((await f.gateway.trackerRead.query('one',{kind:'records',limit:2},signal())).data.kind,'records');
   }finally{f.close();}
 });
 test('timeout/cancel preserve the shared physical read slot until an uncooperative native task settles',async()=>{

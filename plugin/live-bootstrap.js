@@ -74,7 +74,7 @@ function createRun(rootURI,previous){
     const {createNoteReadHost}=ChromeUtils.importESModule('resource://zotero-mcp-local/note-read-host.sys.mjs');
     const {createNativeReadSocket}=ChromeUtils.importESModule('resource://zotero-mcp-local/native-read-socket.sys.mjs');
     const {requireAvailableNativePort}=ChromeUtils.importESModule('resource://zotero-mcp-local/native-port-probe.sys.mjs');
-    const {createTrackerReadSettingsLink}=ChromeUtils.importESModule('resource://zotero-mcp-local/tracker-read-host.sys.mjs');
+    const {createSettingsLink}=ChromeUtils.importESModule('resource://zotero-mcp-local/settings-link.sys.mjs');
     const {AddonManager}=ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),{NetUtil}=ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
     source=new NativeLibraryReader(Zotero,{stat:path=>IOUtils.stat(path),read:(path,options)=>IOUtils.read(path,options),yield:()=>Zotero.Promise.delay(0)});current();
     const serviceStore=store('service',2048),available=()=>requireAvailableNativePort({connect:target=>Cc['@mozilla.org/network/socket-transport-service;1'].getService(Ci.nsISocketTransportService).createTransport([], '127.0.0.1',target,null,null),thread:Services.tm.currentThread,asyncOutput:Ci.nsIAsyncOutputStream,connectedStatus:Ci.nsISocketTransport.STATUS_CONNECTED_TO,refusedStatus:Components.results.NS_ERROR_CONNECTION_REFUSED,schedule:runtime.schedule},port);
@@ -88,7 +88,7 @@ function createRun(rootURI,previous){
     // Capture the disposer before checking cancellation: registration may settle
     // after shutdown, and its newly returned resources still belong to this run.
     disposeSettings=await registerLiveSettings(rootURI,host.backend,{instanceId:identity.instanceId,port});current();
-    link=createTrackerReadSettingsLink(()=>Zotero.Utilities.Internal.openPreferences('zotero-mcp-read-preferences'));Zotero.MCPServer={settings:link};Services.obs.notifyObservers(null,'zotero-mcp-server-settings-lifecycle','ready');
+    link=createSettingsLink(()=>Zotero.Utilities.Internal.openPreferences('zotero-mcp-read-preferences'));Zotero.MCPServer={settings:link};Services.obs.notifyObservers(null,'zotero-mcp-server-settings-lifecycle','ready');
   }
   return run;
 }

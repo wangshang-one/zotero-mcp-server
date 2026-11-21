@@ -2,8 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
-import { socketRequest, frame } from '../src/socket-probe-client.js';
-import { socketFrameRequest } from '../src/socket-transport.js';
+import { socketFrameRequest, frame } from '../src/socket-transport.js';
 import { requireAvailableNativePort } from '../shared/native-port-probe.sys.mjs';
 
 async function serve(handler: (socket: Socket) => void, action: (port: number) => Promise<void>) {
@@ -16,22 +15,22 @@ async function serve(handler: (socket: Socket) => void, action: (port: number) =
 }
 test('socket client reassembles fragmented response', async () => {
   await serve(socket => socket.once('data', () => {
-    const bytes = frame({ synthetic: true }); socket.write(bytes.subarray(0, 3));
+    const bytes = frame({ generated: true }); socket.write(bytes.subarray(0, 3));
     setTimeout(() => socket.end(bytes.subarray(3)), 10);
-  }), async port => { assert.deepEqual(await socketRequest(port, 'a'.repeat(64), 'alpha'), { synthetic: true }); });
+  }), async port => { assert.deepEqual(await socketFrameRequest(port, { operation: 'generated' }), { generated: true }); });
 });
 test('socket client rejects oversized declaration and truncated frame', async () => {
   await serve(socket => socket.once('data', () => { const bytes = Buffer.from('ZMP1\0\0\0\0'); bytes.writeUInt32BE(4097, 4); socket.end(bytes); }), async port => {
-    await assert.rejects(socketRequest(port, 'a'.repeat(64), 'alpha'), /INVALID_RESPONSE/);
+    await assert.rejects(socketFrameRequest(port, { operation: 'generated' }), /INVALID_RESPONSE/);
   });
   await serve(socket => socket.once('data', () => socket.end(Buffer.from('ZMP1'))), async port => {
-    await assert.rejects(socketRequest(port, 'a'.repeat(64), 'alpha'), /CONNECTION_CLOSED/);
+    await assert.rejects(socketFrameRequest(port, { operation: 'generated' }), /CONNECTION_CLOSED/);
   });
 });
 test('socket client cancellation closes an outstanding request', async () => {
   const abort = new AbortController();
   await serve(socket => socket.once('data', () => abort.abort()), async port => {
-    await assert.rejects(socketRequest(port, 'a'.repeat(64), 'alpha', abort.signal), /CANCELLED/);
+    await assert.rejects(socketFrameRequest(port, { operation: 'generated' }, abort.signal), /CANCELLED/);
   });
 });
 

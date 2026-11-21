@@ -1,7 +1,6 @@
 import { BridgeError } from './gateway-error.sys.mjs';
-import { trackerStamp } from './tracker-records-contract.sys.mjs';
-import { trackerErrorCodes, type TrackerGatewayHost } from './tracker-records-gateway.sys.mjs';
-import { trackerReadBinding, validateTrackerReadBinding, validateTrackerReadAPI, validateTrackerReadQuery, projectTrackerReadData,
+import type { SourceGatewayHost } from './gateway-core.sys.mjs';
+import { trackerReadBinding, validateTrackerReadBinding, validateTrackerReadAPI, validateTrackerReadQuery, projectTrackerReadData, trackerStamp, trackerErrorCodes,
   type TrackerReadAPI, type TrackerReadQuery, type TrackerSourceQuery, type TrackerReadEnvelope } from './tracker-read-contract.sys.mjs';
 type Registration = { api: TrackerReadAPI; check(): void; dispose(): void };
 type Cursor = { client: string; registration: Registration; grant: object; revision: string; query: string; offset: number; after?: string };
@@ -11,7 +10,7 @@ export class TrackerReadGateway {
   private grants = new Map<string, object>();
   private cursors = new Map<string, Cursor>();
   private closed = false;
-  constructor(private readonly host: TrackerGatewayHost) {}
+  constructor(private readonly host: SourceGatewayHost) {}
   register(api: TrackerReadAPI, trustedOwner: string, checkAssociation: () => void): () => void {
     if (this.closed) throw new BridgeError('PROVIDER_UNAVAILABLE');
     if (trustedOwner !== trackerReadBinding.owner) throw new BridgeError('OWNER_MISMATCH');

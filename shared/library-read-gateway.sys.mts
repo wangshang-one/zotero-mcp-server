@@ -1,5 +1,5 @@
 import { BridgeError } from './gateway-error.sys.mjs';
-import type { TrackerGatewayHost } from './tracker-records-gateway.sys.mjs';
+import type { SourceGatewayHost } from './gateway-core.sys.mjs';
 import { libraryBinding, libraryScope, validateLibraryBinding, validateLibraryQuery, intersectLibraryScope, projectLibraryResult,
   type LibraryBinding, type LibraryIdentity, type LibraryScope, type LibraryReadAPI, type LibraryQuery, type LibraryEnvelope } from './library-read-contract.sys.mjs';
 type Grant = { binding: LibraryBinding };
@@ -15,7 +15,7 @@ export class LibraryReadGateway {
   private policy: object = {};
   private enabled = false;
   private closed = false;
-  constructor(private readonly host: TrackerGatewayHost, private readonly instanceId: () => string) {}
+  constructor(private readonly host: SourceGatewayHost, private readonly instanceId: () => string) {}
   register(api: LibraryReadAPI): () => void {
     if (this.closed || this.api) throw new BridgeError('PROVIDER_CONFLICT');
     if (!api || typeof api.identity!=='function'||typeof api.revision !== 'function' || typeof api.read !== 'function' || typeof api.close !== 'function') throw new BridgeError('INVALID_PROVIDER');

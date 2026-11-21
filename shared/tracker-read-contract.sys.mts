@@ -1,7 +1,72 @@
-/** Tracker read contract 4. Distinct from generated records contract 3. */
+/** Tracker read contract 4: source-owned read API, bounded projection and errors. */
 import { BridgeError } from './gateway-error.sys.mjs';
-import { exact, trackerStamp } from './tracker-records-contract.sys.mjs';
-import { validateTrackerFixtureRecord, type TrackerFixtureStamp } from './tracker-read-probe.sys.mjs';
+export type TrackerStamp = { runtimeEpoch: string; stateRevision: number; monitoringRevision: number; cacheRevision: number };
+export type TrackerItem = { libraryID: number; key: string };
+export type TrackerHistory = { state: 'uninitialized' } | { state: 'ready'; knownCitations: number; unreadCitations: number;
+  reportedTotal: number | null; initializedAt: string; lastCheckedAt: string };
+type TrackerRow = { item: TrackerItem; seedWorkId: string | null;
+  monitoring: 'none' | 'direct' | 'collection' | 'both' | 'unknown'; history: TrackerHistory };
+type CacheAvailability = 'current' | 'missing' | 'corrupt' | 'unavailable' | 'stale' | 'mismatch' | 'not-requested';
+export type TrackerRecord = { id: string; item: TrackerItem; seedWorkId: string | null;
+  monitoring: TrackerRow['monitoring']; history: TrackerHistory;
+  metadata: { availability: CacheAvailability; title: string | null; doi: string | null } };
+export const trackerErrorCodes = new Set(['INVALID_INPUT','INVALID_OUTPUT','FORBIDDEN','PROVIDER_UNAVAILABLE','SOURCE_CORRUPT','SOURCE_RECOVERY_REQUIRED',
+  'PROVIDER_FAILED','STATE_CHANGED','CURSOR_EXPIRED','CANCELLED','TIMEOUT','BUSY','RESULT_TOO_LARGE','CURSOR_LIMIT']);
+export function exact(value: unknown, keys: string): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).sort().join(',') !== keys.split(',').sort().join(','))
+    throw new BridgeError('INVALID_OUTPUT');
+  return value as Record<string, unknown>;
+}
+const count = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+const work = (value: unknown): value is string => typeof value === 'string' && /^W[1-9]\d{0,19}$/.test(value);
+const instant = (value: unknown): value is string => typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString() === value;
+const invalid = (): never => { throw new BridgeError('INVALID_OUTPUT'); };
+function trackerItem(value: unknown): TrackerItem {
+  const raw = exact(value, 'libraryID,key');
+  if (!count(raw.libraryID) || raw.libraryID < 1 || typeof raw.key !== 'string' || !/^[A-Z0-9]{8}$/.test(raw.key)) return invalid();
+  return { libraryID: raw.libraryID, key: raw.key };
+}
+/** Strict revision stamp; a thenable or malformed stamp is invalid source output. */
+export function trackerStamp(value: unknown): TrackerStamp {
+  try {
+    if (value && typeof value === 'object' && typeof (value as { then?: unknown }).then === 'function') {
+      void Promise.resolve(value).catch(() => {}); throw new Error();
+    }
+    const raw = exact(value, 'runtimeEpoch,stateRevision,monitoringRevision,cacheRevision');
+    if (typeof raw.runtimeEpoch !== 'string' || !/^[a-f0-9]{32}$/.test(raw.runtimeEpoch) ||
+      !count(raw.stateRevision) || !count(raw.monitoringRevision) || !count(raw.cacheRevision)) throw new Error();
+    return { runtimeEpoch: raw.runtimeEpoch, stateRevision: raw.stateRevision, monitoringRevision: raw.monitoringRevision, cacheRevision: raw.cacheRevision };
+  } catch { throw new BridgeError('INVALID_OUTPUT'); }
+}
+function sourceRow(value: unknown): TrackerRow {
+  const raw = exact(value, 'item,seedWorkId,monitoring,history');
+  const target = trackerItem(raw.item);
+  if ((raw.seedWorkId !== null && !work(raw.seedWorkId)) || !['none','direct','collection','both','unknown'].includes(raw.monitoring as string)) return invalid();
+  const historyValue = raw.history as Record<string, unknown> | null;
+  let history: TrackerHistory;
+  if (historyValue?.state === 'uninitialized') { exact(historyValue, 'state'); history = { state: 'uninitialized' }; }
+  else {
+    const h = exact(historyValue, 'state,knownCitations,unreadCitations,reportedTotal,initializedAt,lastCheckedAt');
+    if (h.state !== 'ready' || !work(raw.seedWorkId) || !count(h.knownCitations) || !count(h.unreadCitations) || h.unreadCitations > h.knownCitations ||
+      (h.reportedTotal !== null && !count(h.reportedTotal)) || !instant(h.initializedAt) || !instant(h.lastCheckedAt) || h.lastCheckedAt < h.initializedAt) return invalid();
+    history = { state: 'ready', knownCitations: h.knownCitations, unreadCitations: h.unreadCitations, reportedTotal: h.reportedTotal,
+      initializedAt: h.initializedAt, lastCheckedAt: h.lastCheckedAt };
+  }
+  return { item: target, seedWorkId: raw.seedWorkId as string | null, monitoring: raw.monitoring as TrackerRow['monitoring'], history };
+}
+/** Strict detached record projection. An uninitialized history never carries cache metadata. */
+function validateTrackerRecord(value: unknown): TrackerRecord {
+  const raw = exact(value, 'id,item,seedWorkId,monitoring,history,metadata');
+  const source = sourceRow({ item: raw.item, seedWorkId: raw.seedWorkId, monitoring: raw.monitoring, history: raw.history });
+  if (raw.id !== `ct-item:${source.item.libraryID}:${source.item.key}`) invalid();
+  const m = exact(raw.metadata, 'availability,title,doi');
+  if (!['current','missing','corrupt','unavailable','stale','mismatch','not-requested'].includes(m.availability as string) ||
+    (m.title !== null && (typeof m.title !== 'string' || m.title.length > 512)) ||
+    (m.doi !== null && (typeof m.doi !== 'string' || m.doi.length > 256)) ||
+    (m.availability !== 'current' && (m.title !== null || m.doi !== null)) ||
+    (source.history.state === 'uninitialized') !== (m.availability === 'not-requested')) invalid();
+  return { id: raw.id as string, ...source, metadata: { availability: m.availability as CacheAvailability, title: m.title as string | null, doi: m.doi as string | null } };
+}
 export const trackerReadOwner = 'zotero-citation-tracker@wangshang-one';
 export const trackerReadCapabilities = Object.freeze(['tracker.records.read','tracker.details.read','tracker.relations.read'] as const);
 export const trackerReadBinding = Object.freeze({ providerId: 'citation-tracker' as const, owner: trackerReadOwner,
@@ -14,9 +79,9 @@ export type TrackerSourceQuery = { kind: 'records'; offset: number; limit: numbe
   { kind: 'relations'; item: TrackerReadItem; direction: 'citations' | 'references'; offset: number; limit: number };
 export interface TrackerReadAPI {
   readonly contract: string; readonly capabilities: readonly string[]; readonly runtimeEpoch: string; readonly disposed: boolean;
-  stamp(): TrackerFixtureStamp;
+  stamp(): TrackerStamp;
   onDispose(listener: () => void): () => void;
-  read(query: TrackerSourceQuery, revision: TrackerFixtureStamp, signal: AbortSignal, maxBytes: number, assertAuthorized: () => void): Promise<unknown>;
+  read(query: TrackerSourceQuery, revision: TrackerStamp, signal: AbortSignal, maxBytes: number, assertAuthorized: () => void): Promise<unknown>;
 }
 export function validateTrackerReadBinding(value: unknown): TrackerReadBinding {
   try { const raw = exact(value, 'providerId,owner,contractVersion,api,capabilities');
@@ -54,7 +119,7 @@ function row(value: unknown) {
   return record;
 }
 /** Contract 4 intentionally permits a summary to omit cache reads even for an
- * initialized history. Contract 3's stricter fixture semantics stay unchanged. */
+ * initialized history; the strict record check runs on a normalized copy. */
 export function validateTrackerReadRecord(value: unknown) {
   const raw = exact(value, 'id,item,seedWorkId,monitoring,history,metadata');
   const metadata = exact(raw.metadata, 'availability,title,doi');
@@ -63,15 +128,14 @@ export function validateTrackerReadRecord(value: unknown) {
     (metadata.doi !== null && (typeof metadata.doi !== 'string' || metadata.doi.length > 256)) ||
     (metadata.availability !== 'current' && (metadata.title !== null || metadata.doi !== null))) throw new BridgeError('INVALID_OUTPUT');
   const state = (raw.history as { state?: unknown })?.state;
-  const record = validateTrackerFixtureRecord({ ...raw, metadata: { availability: state === 'uninitialized' ? 'not-requested' : 'missing', title: null, doi: null } });
+  const record = validateTrackerRecord({ ...raw, metadata: { availability: state === 'uninitialized' ? 'not-requested' : 'missing', title: null, doi: null } });
   if (state === 'uninitialized' && metadata.availability !== 'not-requested') throw new BridgeError('INVALID_OUTPUT');
   return { ...record, metadata: { availability: metadata.availability as typeof record.metadata.availability,
     title: metadata.title as string | null, doi: metadata.doi as string | null } };
 }
-const work = (value: unknown): value is string => typeof value === 'string' && /^W[1-9]\d{0,19}$/.test(value);
 export type TrackerReadData = ReturnType<typeof projectTrackerReadData>;
 /** Copy/project all source output. A source cannot smuggle fields into MCP. */
-export function projectTrackerReadData(value: unknown, query: TrackerSourceQuery, revision: TrackerFixtureStamp) {
+export function projectTrackerReadData(value: unknown, query: TrackerSourceQuery, revision: TrackerStamp) {
   try {
     const envelope = exact(value, 'revision,monitoring,result');
     if (!['current','unavailable'].includes(envelope.monitoring as string)) throw new Error();
@@ -126,5 +190,5 @@ export function projectTrackerReadData(value: unknown, query: TrackerSourceQuery
   } catch (error) { if (error instanceof BridgeError && error.code === 'RESULT_TOO_LARGE') throw error; throw new BridgeError('INVALID_OUTPUT'); }
 }
 export type TrackerReadEnvelope = { schema: 'tracker.read.result.v1'; requestId: string; providerId: 'citation-tracker';
-  capabilityId: typeof trackerReadCapabilities[number]; revision: TrackerFixtureStamp;
+  capabilityId: typeof trackerReadCapabilities[number]; revision: TrackerStamp;
   coverage: { basis: 'tracker-collected-records'; completeNetwork: false; monitoring: 'current' | 'unavailable' }; data: TrackerReadData; nextCursor?: string };

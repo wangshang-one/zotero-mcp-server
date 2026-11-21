@@ -3,7 +3,21 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import { trackerReadOwner, validateTrackerReadAPI, type TrackerReadAPI } from './tracker-read-contract.sys.mjs';
 import type { TrackerReadGateway } from './tracker-read-gateway.sys.mjs';
-import type { NativeAddonManager, NativeAddonRecord, NativeTrackerObservers } from './tracker-native-inventory.sys.mjs';
+export interface NativeAddonRecord { readonly id: string; readonly version: string; readonly isActive: boolean }
+type AddonListener = Partial<Record<'onEnabling' | 'onEnabled' | 'onDisabling' | 'onDisabled' | 'onInstalling' |
+  'onInstalled' | 'onUninstalling' | 'onUninstalled' | 'onOperationCancelled', (addon: NativeAddonRecord) => void>>;
+/** Zotero's AddonManager subset used for the fixed-ID Tracker association. */
+export interface NativeAddonManager {
+  getAddonByID(id: string): Promise<NativeAddonRecord | null>;
+  addAddonListener(listener: AddonListener): void;
+  removeAddonListener(listener: AddonListener): void;
+}
+type Observer = { observe(subject: { wrappedJSObject?: unknown } | null, topic: string, data: string | null): void };
+export interface NativeTrackerObservers {
+  addObserver(observer: Observer, topic: string): void;
+  removeObserver(observer: Observer, topic: string): void;
+  notifyObservers(subject: object, topic: string, data: string): void;
+}
 export const trackerReadTopic = 'zotero-citation-tracker-read-lifecycle';
 export interface TrackerReadInstance { data: { alive: boolean; initialized: boolean; config: { addonID: string } }; api: { trackerRead?: TrackerReadAPI } }
 export class TrackerReadConnector {

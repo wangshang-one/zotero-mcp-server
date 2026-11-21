@@ -1,12 +1,12 @@
 import { randomUUID,randomBytes,createHash } from 'node:crypto';
 import { NativeLibraryReader } from '../shared/library-read-native.sys.mjs';
-import { Gateway } from '../shared/gateway-core.sys.mjs';
+import { Gateway, type GatewayLimits } from '../shared/gateway-core.sys.mjs';
 import { createLibraryReadHost } from '../shared/library-read-host.sys.mjs';
 import { libraryBinding, type LibraryScope } from '../shared/library-read-contract.sys.mjs';
 export const runtime = {now:Date.now,createId:randomUUID,schedule(callback:()=>void,ms:number) {const timer=setTimeout(callback,ms);return()=>clearTimeout(timer);}};
 export const pairingRuntime = {now:Date.now,id:randomUUID,secret:()=>randomBytes(32).toString('hex'),code:()=> '123456',hash:(value:string)=>createHash('sha256').update(value).digest('hex'),equal:(a:string,b:string)=>a===b};
 export function memoryStore(initial?:unknown) {let value=structuredClone(initial);return {async load(){return structuredClone(value);},async save(next:unknown){value=structuredClone(next);},get value(){return structuredClone(value);}};}
-export function libraryFixture(limits:SyntheticBridge.Limits={}) {
+export function libraryFixture(limits:GatewayLimits={}) {
   const calls={content:0,note:0,annotation:0,files:0,pdf:0,unregister:0},items=new Map<number,any>(),collections=new Map<number,any>(),files=new Map<string,{bytes:Uint8Array;size:number;lastModified:number}>();
   const libraries:{libraryID:number;name:string;libraryType:string;groupID?:number}[]=[{libraryID:1,name:'Generated personal',libraryType:'user'},{libraryID:2,name:'Generated group',libraryType:'group',groupID:200}];
   let observer:{notify():void}|undefined,beforeRead:(()=>Promise<void>)|undefined;
@@ -41,9 +41,9 @@ export function libraryFixture(limits:SyntheticBridge.Limits={}) {
   const enable=(next=scope,client='one')=>{gateway.libraryRead.setPolicy(true,next);gateway.libraryRead.grant(client,libraryBinding(next,next.libraries.map(id=>source.identity(id)!)));};
   return {source,gateway,scope,enable,instanceId,z,io,calls,items,collections,libraries,files,add,setFile,key,notify(){observer?.notify();},block(fn?:()=>Promise<void>){beforeRead=fn;},close(){gateway.close();source.close();}};
 }
-export function hostFixture() {
+export function hostFixture(tracker?:Parameters<typeof createLibraryReadHost>[0]['tracker']) {
   const f=libraryFixture();f.gateway.close();
   const source=new NativeLibraryReader(f.z,f.io),instanceId=randomUUID(),pairingStore=memoryStore(),serviceStore=memoryStore(),scopeStore=memoryStore();let listening=false;
-  const ports={instanceId,runtime,pairingRuntime,pairingStore,serviceStore,scopeStore,source,userLibraryID:1,directory:()=>source.directory(),startListening(){listening=true;},stopListening(){listening=false;},listening:()=>listening};
+  const ports={instanceId,runtime,pairingRuntime,pairingStore,serviceStore,scopeStore,source,userLibraryID:1,directory:()=>source.directory(),startListening(){listening=true;},stopListening(){listening=false;},listening:()=>listening,...(tracker?{tracker}:{})};
   return {...f,...ports,host:createLibraryReadHost(ports)};
 }

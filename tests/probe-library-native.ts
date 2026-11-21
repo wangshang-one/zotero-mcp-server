@@ -6,7 +6,7 @@ import {Client} from '@modelcontextprotocol/client';
 import {InMemoryTransport} from '@modelcontextprotocol/server';
 import {LibraryReadSocketClient,librarySocketReader} from '../src/library-read-socket-client.js';
 import {createLibraryReadServer} from '../src/library-read-mcp.js';
-import {socketFrameRequest} from '../src/socket-probe-client.js';
+import {socketFrameRequest} from '../src/socket-transport.js';
 const run=path.resolve(process.argv[2]!),config=JSON.parse(await readFile(path.join(run,'context.json'),'utf8')),profile=path.join(run,'profile');
 if(config.run!==run||config.syntheticOnly!==true||config.readV5!==true)throw Error('Invalid generated probe');
 const ready=JSON.parse(await readFile(path.join(profile,'library-ready.json'),'utf8')),checks:{name:string;passed:boolean}[]=[];

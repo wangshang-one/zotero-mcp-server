@@ -1,128 +1,103 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Gateway } from '../src/gateway.js';
-import { fixture } from '../src/synthetic.js';
-import { readCapability } from '../shared/provider-contract.sys.mjs';
-import { syntheticPageSchema } from '../src/page-schema.js';
+import { Gateway } from '../shared/gateway-core.sys.mjs';
+import { trackerReadBinding, type TrackerReadAPI } from '../shared/tracker-read-contract.sys.mjs';
+import type { LibraryReadAPI } from '../shared/library-read-contract.sys.mjs';
+import { runtime } from './library-fixture.js';
 
-test('provider registration validates trusted owner, version and reviewed read-only schemas without reading data', () => {
-  const g = new Gateway(); let reads = 0, statuses = 0;
-  const valid = { ...fixture('alpha'), read: async () => { reads++; return []; }, getStatus: () => { statuses++; return 'ready' as const; } };
-  for (const [patch, code] of [
-    [{ owner: 'other-owner' }, 'OWNER_MISMATCH'], [{ contractVersion: 1 }, 'INCOMPATIBLE_PROTOCOL'],
-    [{ contractVersion: 3 }, 'INCOMPATIBLE_PROTOCOL'], [{ id: 'bad/id' }, 'INVALID_PROVIDER'],
-    [{ displayName: '' }, 'INVALID_PROVIDER'], [{ pluginVersion: 'current' }, 'INVALID_PROVIDER'],
-    [{ revision: NaN }, 'INVALID_PROVIDER'], [{ capabilities: [] }, 'UNSUPPORTED_CAPABILITY'],
-    [{ capabilities: [{ ...readCapability, network: 'allowed' }] }, 'UNSUPPORTED_CAPABILITY'],
-    [{ capabilities: [{ ...readCapability, kind: 'write' }] }, 'UNSUPPORTED_CAPABILITY'],
-    [{ capabilities: [{ ...readCapability, outputSchema: 'unreviewed' }] }, 'UNSUPPORTED_CAPABILITY'],
-    [{ capabilities: [{ ...readCapability, extra: true }] }, 'UNSUPPORTED_CAPABILITY'],
-    [{ capabilities: [readCapability, { ...readCapability, id: 'future.read' }] }, 'UNSUPPORTED_CAPABILITY']
-  ] as const) {
-    assert.throws(() => g.register({ ...valid, ...patch } as unknown as SyntheticBridge.Provider), new RegExp(code));
+const signal = () => new AbortController().signal;
+const stamp = { runtimeEpoch: 'a'.repeat(32), stateRevision: 1, monitoringRevision: 1, cacheRevision: 1 };
+function trackerAPI(reads = { count: 0 }): TrackerReadAPI {
+  return { contract: 'tracker.read.api.v1', capabilities: trackerReadBinding.capabilities, runtimeEpoch: stamp.runtimeEpoch, disposed: false,
+    stamp: () => ({ ...stamp }), onDispose: () => () => {},
+    async read() { reads.count++; return { revision: { ...stamp }, monitoring: 'current', result: { rows: [], hasMore: false } }; } };
+}
+function libraryAPI(calls = { reads: 0, closed: 0 }): LibraryReadAPI {
+  return { identity: () => ({ libraryID: 1, type: 'user', groupID: null }), revision: () => 1,
+    async read() { calls.reads++; throw new Error('not reached'); }, close() { calls.closed++; } } as unknown as LibraryReadAPI;
+}
+
+test('gateway budgets accept only positive safe integers', () => {
+  for (const limits of [{ timeoutMs: 0 }, { maxActive: 1.5 }, { maxClient: -1 }, { maxProvider: Number.MAX_SAFE_INTEGER + 1 }, { maxResultBytes: Number.NaN }]) {
+    assert.throws(() => new Gateway(runtime, limits), /INVALID_LIMITS/);
   }
-  g.register(valid); assert.equal(reads, 0); assert.equal(statuses, 0); g.close();
+  new Gateway(runtime, { timeoutMs: 1, maxActive: 1, maxClient: 1, maxProvider: 1, maxResultBytes: 1 }).close();
 });
 
-test('owner reservation survives unregister, duplicate and obsolete handles cannot replace or remove a source', async () => {
-  const g = new Gateway(), remove = g.register(fixture('alpha')); g.grant('client', ['alpha']);
-  const page = await g.query('client', 'alpha', 1);
-  assert.throws(() => g.register(fixture('alpha')), /PROVIDER_CONFLICT/);
-  remove(); remove();
-  assert.throws(() => g.register({ ...fixture('alpha'), owner: 'other-owner' }, 'other-owner'), /OWNER_MISMATCH/);
-  g.register(fixture('alpha')); remove();
-  await assert.rejects(g.query('client', 'alpha', 1, page.nextCursor), /CURSOR_EXPIRED/);
-  assert.equal((await g.query('client', 'alpha')).data.length, 5); g.close();
+test('Library registration validates the source port without reading data and cannot be replaced or removed by an obsolete handle', () => {
+  const g = new Gateway(runtime), calls = { reads: 0, closed: 0 };
+  try {
+    for (const patch of [{ identity: undefined }, { revision: 1 }, { read: undefined }, { close: 'no' }]) {
+      assert.throws(() => g.libraryRead.register({ ...libraryAPI(calls), ...patch } as unknown as LibraryReadAPI), /INVALID_PROVIDER/);
+    }
+    const first = libraryAPI(calls), remove = g.libraryRead.register(first);
+    assert.throws(() => g.libraryRead.register(libraryAPI(calls)), /PROVIDER_CONFLICT/);
+    remove(); remove(); assert.equal(calls.closed, 1);
+    const second = libraryAPI(calls); g.libraryRead.register(second); remove();
+    assert.equal(calls.closed, 1); assert.equal(g.libraryRead.getBinding()?.providerId, 'zotero-library'); assert.equal(calls.reads, 0);
+  } finally { g.close(); }
+  assert.throws(() => g.libraryRead.register(libraryAPI()), /PROVIDER_CONFLICT/);
 });
 
-test('provider descriptors remain scoped, immutable and cannot grant a newly registered source', async () => {
-  const g = new Gateway(); g.register(fixture('alpha')); g.grant('client', ['alpha']);
-  g.register(fixture('beta'));
-  const descriptor = g.describe('client', 'alpha');
-  assert.ok(Object.isFrozen(descriptor)); assert.ok(Object.isFrozen(descriptor.capabilities)); assert.ok(Object.isFrozen(descriptor.capabilities[0]));
-  assert.throws(() => g.describe('client', 'beta'), /FORBIDDEN/);
-  assert.throws(() => g.describe('client', 'absent'), /FORBIDDEN/);
-  await assert.rejects(g.query('client', 'beta'), /FORBIDDEN/); g.close();
+test('Tracker registration checks the fixed owner, exact API contract and association before accepting a source', () => {
+  const g = new Gateway(runtime), reads = { count: 0 };
+  try {
+    assert.throws(() => g.trackerRead.register(trackerAPI(reads), 'other-owner@example.invalid', () => {}), /OWNER_MISMATCH/);
+    for (const patch of [{ contract: 'tracker.read.api.v0' }, { capabilities: ['tracker.records.read'] }, { runtimeEpoch: 'short' }, { disposed: true }, { read: undefined }]) {
+      assert.throws(() => g.trackerRead.register({ ...trackerAPI(reads), ...patch } as unknown as TrackerReadAPI, trackerReadBinding.owner, () => {}), /INVALID_PROVIDER/);
+    }
+    assert.throws(() => g.trackerRead.register(trackerAPI(reads), trackerReadBinding.owner, () => { throw new Error('ASSOCIATION_CHANGED'); }), /ASSOCIATION_CHANGED/);
+    assert.equal(g.trackerRead.getBinding(), undefined);
+    const remove = g.trackerRead.register(trackerAPI(reads), trackerReadBinding.owner, () => {});
+    assert.throws(() => g.trackerRead.register(trackerAPI(reads), trackerReadBinding.owner, () => {}), /PROVIDER_CONFLICT/);
+    assert.equal(g.trackerRead.getBinding(), trackerReadBinding); remove(); remove();
+    assert.equal(g.trackerRead.getBinding(), undefined); assert.equal(reads.count, 0);
+  } finally { g.close(); }
 });
 
-test('provider registry reserves a bounded number of identities for its lifetime', () => {
-  const g = new Gateway();
-  for (let i = 0; i < 64; i++) g.register(fixture(`source${i}`))();
-  assert.throws(() => g.register(fixture('overflow')), /PROVIDER_LIMIT/);
-  g.register(fixture('source0'))(); g.close();
+test('result byte budgets include the envelope even when the data set is empty', async () => {
+  const reference = new Gateway(runtime); reference.trackerRead.register(trackerAPI(), trackerReadBinding.owner, () => {}); reference.trackerRead.grant('client', trackerReadBinding);
+  const empty = await reference.trackerRead.query('client', { kind: 'records', limit: 2 }, signal()), size = Buffer.byteLength(JSON.stringify(empty)); reference.close();
+  const bounded = new Gateway(runtime, { maxResultBytes: size - 1 }); bounded.trackerRead.register(trackerAPI(), trackerReadBinding.owner, () => {}); bounded.trackerRead.grant('client', trackerReadBinding);
+  try { await assert.rejects(bounded.trackerRead.query('client', { kind: 'records', limit: 2 }, signal()), /RESULT_TOO_LARGE/); }
+  finally { bounded.close(); }
+  const exact = new Gateway(runtime, { maxResultBytes: size }); exact.trackerRead.register(trackerAPI(), trackerReadBinding.owner, () => {}); exact.trackerRead.grant('client', trackerReadBinding);
+  try { assert.equal((await exact.trackerRead.query('client', { kind: 'records', limit: 2 }, signal())).data.kind, 'records'); }
+  finally { exact.close(); }
 });
 
-test('descriptor changes before or during a read invalidate results without disturbing another source', async () => {
-  const g = new Gateway(); const provider = { ...fixture('alpha') }; g.register(provider); g.register(fixture('beta')); g.grant('client', ['alpha','beta']);
-  provider.displayName = 'Changed'; await assert.rejects(g.query('client', 'alpha'), /STATE_CHANGED/);
-  assert.equal((await g.query('client', 'beta')).data.length, 5); g.close();
-  const h = new Gateway(), changing = { ...fixture('alpha'), async read() { changing.capabilities = []; return [{ id: 'a', title: 'must not escape' }]; } };
-  h.register(changing); h.grant('client', ['alpha']);
-  await assert.rejects(h.query('client', 'alpha'), /STATE_CHANGED/); h.close();
+test('revoking one client cancels only its reads and keeps other clients served', async () => {
+  const g = new Gateway(runtime); let release!: () => void; const gate = new Promise<void>(resolve => { release = resolve; });
+  const api = trackerAPI(), read = api.read; let first = true;
+  api.read = async (...args) => { if (first) { first = false; await gate; } return read(...args); };
+  g.trackerRead.register(api, trackerReadBinding.owner, () => {});
+  g.trackerRead.grant('one', trackerReadBinding); g.trackerRead.grant('two', trackerReadBinding);
+  try {
+    const pending = g.trackerRead.query('one', { kind: 'records', limit: 2 }, signal());
+    await new Promise(resolve => setImmediate(resolve)); g.revokeClient('one');
+    await assert.rejects(pending, /FORBIDDEN/);
+    assert.equal((await g.trackerRead.query('two', { kind: 'records', limit: 2 }, signal())).data.kind, 'records');
+    await assert.rejects(g.trackerRead.query('one', { kind: 'records', limit: 2 }, signal()), /FORBIDDEN/);
+  } finally { release(); g.close(); }
+  assert.throws(() => g.revokeClient('two'), /PROVIDER_UNAVAILABLE/);
 });
 
-test('center-owned context and v2 envelope identify the request and exact page coverage without credentials', async () => {
-  const g = new Gateway(); let context!: SyntheticBridge.ReadContext;
-  const provider = fixture('alpha');
-  g.register({ ...provider, async read(offset, limit, signal, value) { context = value; return provider.read(offset, limit, signal, value); } });
-  g.grant('client', ['alpha']);
-  const first = await g.query('client', 'alpha', 2), firstContext = context;
-  assert.equal(first.requestId, firstContext.requestId); assert.ok(Object.isFrozen(firstContext));
-  assert.equal(firstContext.clientId, 'client'); assert.equal(firstContext.providerId, 'alpha'); assert.equal(firstContext.capabilityId, 'synthetic.read');
-  assert.equal(firstContext.dataRevision, 1); assert.ok(firstContext.deadlineAt > Date.now() - 1000);
-  assert.doesNotMatch(JSON.stringify(firstContext), /token|sessionSecret|authorized/);
-  assert.deepEqual(first.coverage, { basis: 'synthetic-fixture', returned: 2, hasMore: true }); assert.deepEqual(first.warnings, []);
-  assert.ok(syntheticPageSchema('alpha', 2).safeParse(first).success);
-  const second = await g.query('client', 'alpha', 2, first.nextCursor);
-  assert.notEqual(first.requestId, second.requestId); assert.equal(context.generation, firstContext.generation);
-  const last = await g.query('client', 'alpha', 2, second.nextCursor);
-  assert.deepEqual(last.coverage, { basis: 'synthetic-fixture', returned: 1, hasMore: false }); g.close();
-});
-
-test('source status gates reads, reports degradation and rejects status changes during a read', async () => {
-  const g = new Gateway(); let state: SyntheticBridge.ProviderStatus = 'initializing', reads = 0;
-  g.register({ ...fixture('alpha'), getStatus: () => state, async read() { reads++; return []; } });
-  g.register(fixture('beta')); g.grant('client', ['alpha','beta']);
-  for (const status of ['initializing','unavailable'] as const) { state = status; await assert.rejects(g.query('client', 'alpha'), /PROVIDER_UNAVAILABLE/); }
-  assert.equal(reads, 0); assert.equal((await g.query('client', 'beta')).data.length, 5);
-  state = 'degraded'; const page = await g.query('client', 'alpha');
-  assert.deepEqual(page.warnings, ['PROVIDER_DEGRADED']); assert.deepEqual(page.coverage, { basis: 'synthetic-fixture', returned: 0, hasMore: false }); g.close();
-  const h = new Gateway(); state = 'ready';
-  h.register({ ...fixture('alpha'), getStatus: () => state, async read() { state = 'degraded'; return []; } }); h.grant('client', ['alpha']);
-  await assert.rejects(h.query('client', 'alpha'), /STATE_CHANGED/); h.close();
-});
-
-test('invalid status including an accidental rejecting async method remains a controlled failure', async () => {
-  for (const getStatus of [() => 'unknown', () => { throw new Error('private'); }, async () => { throw new Error('private'); }]) {
-    const g = new Gateway(); g.register({ ...fixture('alpha'), getStatus } as unknown as SyntheticBridge.Provider); g.grant('client', ['alpha']);
-    await assert.rejects(g.query('client', 'alpha'), /INVALID_OUTPUT|PROVIDER_FAILED/); g.close();
-  }
-  await new Promise(resolve => setImmediate(resolve));
-});
-
-test('invalid record identities fail and valid output projects only reviewed fields', async () => {
-  for (const rows of [[{ id: '', title: 'bad' }], [{ id: 'a'.repeat(129), title: 'bad' }], [{ id: 'a', title: 'one' }, { id: 'a', title: 'two' }]]) {
-    const g = new Gateway(); g.register({ ...fixture('alpha'), read: async () => rows }); g.grant('client', ['alpha']);
-    await assert.rejects(g.query('client', 'alpha'), /INVALID_OUTPUT/); g.close();
-  }
-  const g = new Gateway(); g.register({ ...fixture('alpha'), read: async () => [{ id: 'a', title: 'ok', internalPath: 'private' }] }); g.grant('client', ['alpha']);
-  assert.deepEqual((await g.query('client', 'alpha')).data, [{ id: 'a', title: 'ok' }]); g.close();
-});
-
-test('v2 page validator rejects old shape, inconsistent coverage and invented warnings', async () => {
-  const g = new Gateway(); g.register(fixture('alpha')); g.grant('client', ['alpha']); const page = await g.query('client', 'alpha', 2);
-  const schema = syntheticPageSchema('alpha', 2);
-  for (const patch of [{ requestId: undefined }, { coverage: { ...page.coverage, returned: 1 } },
-    { coverage: { ...page.coverage, hasMore: false } }, { warnings: ['arbitrary private detail'] },
-    { capabilityId: 'future.read' }, { providerId: 'beta' }, { extra: 'private' }]) {
-    assert.equal(schema.safeParse({ ...page, ...patch }).success, false);
-  }
-  assert.equal(schema.safeParse({ providerId: 'alpha', revision: 1, synthetic: true, data: [] }).success, false); g.close();
-});
-
-test('result byte budgets include the v2 envelope even when the dataset is empty', async () => {
-  const reference = new Gateway(); reference.register(fixture('alpha', 0)); reference.grant('client', ['alpha']);
-  const empty = await reference.query('client', 'alpha'), size = Buffer.byteLength(JSON.stringify(empty)); reference.close();
-  const bounded = new Gateway(Date.now, { maxResultBytes: size - 1 }); bounded.register(fixture('alpha', 0)); bounded.grant('client', ['alpha']);
-  await assert.rejects(bounded.query('client', 'alpha'), /RESULT_TOO_LARGE/); bounded.close();
+test('revoking a client aborts its Tracker reads while the grant still exists, then removes the grant', async () => {
+  const g = new Gateway(runtime), api = trackerAPI(); let observed: string | undefined, entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  api.read = (_query, _revision, readSignal, _maxBytes, assertAuthorized) => new Promise((_resolve, reject) => {
+    readSignal.addEventListener('abort', () => {
+      try { assertAuthorized(); observed = 'authorized'; } catch (error) { observed = (error as { code?: string }).code; }
+      reject(readSignal.reason);
+    }, { once: true });
+    entered();
+  });
+  g.trackerRead.register(api, trackerReadBinding.owner, () => {}); g.trackerRead.grant('one', trackerReadBinding);
+  try {
+    const pending = g.trackerRead.query('one', { kind: 'records', limit: 2 }, signal()); await started;
+    g.revokeClient('one');
+    await assert.rejects(pending, /FORBIDDEN/);
+    assert.equal(observed, 'authorized');
+    await assert.rejects(g.trackerRead.query('one', { kind: 'records', limit: 2 }, signal()), /FORBIDDEN/);
+  } finally { g.close(); }
 });

@@ -18,7 +18,7 @@ export class LibraryPairingAuthority extends VersionedPairingAuthority<ReadSourc
     let retired = false;
     super(instance,runtime,store,(client,sources,bindings) => {
       if (retired) { gateway.libraryRead.revoke(client); gateway.trackerRead.revoke(client); return; }
-      gateway.grant(client,[],[]);
+      gateway.revokeClient(client);
       for (const binding of bindings) if (sources.includes(binding.providerId)) {
         if (binding.providerId === 'zotero-library') gateway.libraryRead.grant(client,binding);
         else gateway.trackerRead.grant(client,binding);
