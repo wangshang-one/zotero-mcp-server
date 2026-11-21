@@ -1,5 +1,7 @@
 import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './library-read-contract.sys.mjs';
-import type { NoteReview, NoteState } from './note-mutation.sys.mjs';
+import type { OperationReview, OperationResult } from './note-mutation.sys.mjs';
+import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
+import type { UndoSelection } from './operation-log.sys.mjs';
 
 export type SettingsSource = 'citation-tracker' | 'zotero-library';
 export type SettingsAvailability =
@@ -35,6 +37,8 @@ export type SettingsView = {
     libraryIdentities?: readonly LibraryIdentity[];
     lastUsed: number | null;
     libraryWrite?: boolean;
+    automaticCapabilities?: string[];
+    tier2Allowed?: boolean;
     libraryWriteStatus?: 'stale' | 'unavailable';
   }[];
   availability?: Partial<Record<SettingsSource, SettingsAvailability>>;
@@ -54,8 +58,12 @@ export interface SettingsBackend {
   libraryScope?(): { scope: LibraryScope; directory: LibraryDirectoryEntry[] };
   setLibraryScope?(scope: LibraryScope): Promise<void>;
   setClientWrite?(client: string, enabled: boolean): Promise<void>;
-  noteOperations?(): NoteReview[];
-  confirmNote?(id: string, client: string, accept: boolean): Promise<{ state: NoteState }>;
+  setClientAutomatic?(client: string, capabilityId: string, enabled: boolean): Promise<void>;
+  setClientTier2?(client: string, enabled: boolean): Promise<void>;
+  noteOperations?(): OperationReview[];
+  operationHistory?(client: string): OperationResult[];
+  undoOperation?(client: string, selection: UndoSelection): Promise<OperationResult>;
+  confirmNote?(id: string, client: string, itemIds: string[]): Promise<OperationResult>;
   onNotePending?(listener: () => void): () => void;
 }
 type LocalizedDocument = Document & {
@@ -125,8 +133,10 @@ export function mountPreferences(
   if (backend.noteOperations) {
     localize(root.querySelector('[data-l10n-id="zmp-service-note"]')!, 'zmp-local-service-note');
   }
-  // Client history maintenance has no product backend; its review buttons stay disabled.
-  localize(get('history-note'), 'zmp-tracker-read-history-unavailable');
+  localize(
+    get('history-note'),
+    backend.operationHistory ? 'zmp-operation-revoked-history' : 'zmp-tracker-read-history-unavailable',
+  );
   let busy = false,
     disposed = false,
     viewFailed = false;
@@ -141,11 +151,16 @@ export function mountPreferences(
       lastUsed: Element;
       writeStatus: HTMLElement;
       write: NativeElement;
+      automatic: Map<string, NativeElement>;
+      tier2: NativeElement;
+      operations: NativeElement;
       revoke: NativeElement;
     }
   >();
   let scopeKey = '',
-    noteKey = '';
+    noteKey = '',
+    operationKey = '',
+    operationClient: string | undefined;
   const scopeRows = new Map<number, NativeElement>();
   const historyRows = new Map<string, { row: Element; button: NativeElement }>();
   const allControls = () => Array.from(root.querySelectorAll('button,checkbox,menulist')) as NativeElement[];
@@ -176,6 +191,8 @@ export function mountPreferences(
       historyRows.clear();
       get('empty').hidden = true;
       get('history-empty').hidden = true;
+      if (backend.operationHistory) get('operation-history-list').replaceChildren();
+      operationKey = '';
       localize(get('feedback'), 'zmp-view-error');
       return;
     }
@@ -205,7 +222,7 @@ export function mountPreferences(
         for (const row of pending) {
           const button = doc.createElementNS(xul, 'button');
           const name = view.clients.find((client) => client.clientId === row.client)?.name ?? row.client;
-          button.setAttribute('label', name + ' · ' + row.target.libraryID + ':' + row.target.key);
+          localize(button, 'zmp-operation-review-button', { client: name, count: row.items.length });
           button.setAttribute('data-operation-id', row.id);
           button.addEventListener('command', () => openNoteReview(row.id));
           get('note-list').append(button);
@@ -311,11 +328,39 @@ export function mountPreferences(
           'command',
           () => void action(() => backend.setClientWrite!(client.clientId, write.checked)),
         );
+        const permissions = doc.createElementNS(xul, 'vbox');
+        const permissionBox = (key: string, onChange: (enabled: boolean) => Promise<void>) => {
+          const box = doc.createElementNS(xul, 'checkbox') as NativeElement;
+          box.setAttribute('native', 'true');
+          box.setAttribute('aria-describedby', name.id);
+          localize(box, key);
+          box.addEventListener('command', () => void action(() => onChange(box.checked)));
+          return box;
+        };
+        const automatic = new Map<string, NativeElement>();
+        for (const { id } of capabilityCatalog.filter(allowsAutomatic)) {
+          const box = permissionBox('zmp-operation-auto-' + id.replaceAll('.', '-'), (enabled) =>
+            backend.setClientAutomatic!(client.clientId, id, enabled),
+          );
+          automatic.set(id, box);
+        }
+        const tier2 = permissionBox('zmp-operation-tier2-allow', (enabled) =>
+          backend.setClientTier2!(client.clientId, enabled),
+        );
+        permissions.append(write, ...automatic.values(), tier2);
+        const operations = doc.createElementNS(xul, 'button') as NativeElement;
+        localize(operations, 'zmp-operation-history-button');
+        operations.setAttribute('aria-describedby', name.id);
+        operations.addEventListener('command', () => {
+          operationClient = client.clientId;
+          render();
+          get('operation-history-list').focus();
+        });
         const lastUsed = doc.createElementNS(html, 'span');
         lastUsed.classList.add('zmp-note');
-        row.append(details, write, lastUsed, revoke);
+        row.append(details, permissions, lastUsed, operations, revoke);
         get('clients').append(row);
-        entry = { row, state, sources, lastUsed, write, writeStatus, revoke };
+        entry = { row, state, sources, lastUsed, write, writeStatus, revoke, automatic, tier2, operations };
         rows.set(client.clientId, entry);
       }
       localize(entry.state, client.state === 'active' ? 'zmp-client-active' : 'zmp-client-pending', {
@@ -360,12 +405,92 @@ export function mountPreferences(
         busy ||
         view.faulted ||
         (!entry.write.checked && (!view.running || !client.sources.includes('zotero-library')));
+      const permissionsDisabled =
+        entry.write.disabled || !entry.write.checked || !view.running || !!client.libraryWriteStatus;
+      for (const [id, box] of entry.automatic) {
+        box.hidden = entry.write.hidden || !backend.setClientAutomatic;
+        box.checked = client.automaticCapabilities?.includes(id) === true;
+        box.disabled = permissionsDisabled;
+      }
+      entry.tier2.hidden = entry.write.hidden || !backend.setClientTier2;
+      entry.tier2.checked = client.tier2Allowed === true;
+      entry.tier2.disabled = permissionsDisabled;
+      entry.operations.hidden = !backend.operationHistory || client.state !== 'active';
+      entry.operations.disabled = busy || view.faulted;
       localize(
         entry.lastUsed,
         client.lastUsed === null ? 'zmp-client-never-used' : 'zmp-client-last-used',
         client.lastUsed === null ? undefined : { time: new Date(client.lastUsed).toLocaleString() },
       );
       entry.revoke.disabled = busy || view.faulted;
+    }
+    if (backend.operationHistory) {
+      const client = view.clients.find(
+        (row) => row.clientId === operationClient && (row.state === 'active' || row.state === 'revoked'),
+      );
+      const panel = get('operation-history');
+      panel.hidden = !client;
+      const history = client ? backend.operationHistory(client.clientId) : [];
+      const signature = JSON.stringify([client?.clientId, history]);
+      const list = get('operation-history-list');
+      if (signature !== operationKey) {
+        operationKey = signature;
+        list.replaceChildren();
+        if (client) {
+          localize(get('operation-history-title'), 'zmp-operation-history-title', { client: client.name });
+          get('operation-history-empty').hidden = history.length > 0;
+          for (const batch of history) {
+            const details = doc.createElementNS(html, 'details') as HTMLDetailsElement;
+            const summary = doc.createElementNS(html, 'summary');
+            const title = doc.createElementNS(html, 'span');
+            localize(title, 'zmp-operation-summary', {
+              time: new Date(batch.createdAt).toLocaleString(),
+              id: batch.batchId.slice(0, 8),
+              count: batch.items.length,
+            });
+            const state = doc.createElementNS(html, 'span');
+            localize(state, 'zmp-operation-state-' + batch.state);
+            summary.append(title, ' · ', state);
+            if (batch.approval) {
+              const approval = doc.createElementNS(html, 'span');
+              localize(approval, 'zmp-operation-approval-' + batch.approval);
+              summary.append(' · ', approval);
+            }
+            details.append(summary);
+            details.addEventListener('toggle', () => {
+              if (!details.open || details.childElementCount > 1) return;
+              const undo = (selection: UndoSelection, key: string) => {
+                const button = doc.createElementNS(xul, 'button') as NativeElement;
+                localize(button, key);
+                button.addEventListener(
+                  'command',
+                  () => void action(() => backend.undoOperation!(client.clientId, selection)),
+                );
+                return button;
+              };
+              if (backend.undoOperation && batch.items.some((item) => item.undoState === 'available'))
+                details.append(undo({ batchId: batch.batchId }, 'zmp-operation-undo-batch'));
+              for (const item of batch.items) {
+                const row = doc.createElementNS(html, 'p');
+                const status = doc.createElementNS(html, 'span'),
+                  availability = doc.createElementNS(html, 'span');
+                localize(status, 'zmp-operation-state-' + item.state);
+                localize(availability, 'zmp-operation-undo-' + item.undoState);
+                row.append(
+                  item.capability + ' · ' + item.target.libraryID + ':' + item.target.key + ' · ',
+                  status,
+                  ' · ',
+                  availability,
+                );
+                if (backend.undoOperation && item.undoState === 'available')
+                  row.append(undo({ itemIds: [item.itemId] }, 'zmp-operation-undo-item'));
+                details.append(row);
+              }
+            });
+            list.append(details);
+          }
+        }
+      }
     }
     if (view.faulted) message('store-error');
     if (view.serviceFaulted) localize(get('feedback'), 'zmp-tracker-read-service-error');
@@ -393,12 +518,20 @@ export function mountPreferences(
         const button = doc.createElementNS(xul, 'button') as NativeElement;
         localize(button, 'zmp-history-review');
         button.setAttribute('aria-describedby', name.id);
+        button.addEventListener('command', () => {
+          operationClient = client.clientId;
+          render();
+          get('operation-history-list').focus();
+        });
         row.append(button);
         get('history').append(row);
         entry = { row, button };
         historyRows.set(client.clientId, entry);
       }
-      entry.button.disabled = true;
+      const hasOperations =
+        client.state === 'revoked' && !!backend.operationHistory?.(client.clientId).length;
+      if (hasOperations) localize(entry.button, 'zmp-operation-history-button');
+      entry.button.disabled = busy || !hasOperations;
     }
   }
   async function action(task: () => Promise<unknown>) {

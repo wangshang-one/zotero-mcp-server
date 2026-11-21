@@ -1,4 +1,4 @@
-﻿// Product startup owns one lifetime. Late work from a stopped lifetime cannot
+// Product startup owns one lifetime. Late work from a stopped lifetime cannot
 // construct a source, reopen listening, or publish a settings API after unload.
 const { classes: Cc, interfaces: Ci } = Components;
 let activeRun;
@@ -207,7 +207,7 @@ function createRun(rootURI, previous) {
     const { NativeNoteAdapter } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-native.sys.mjs',
     );
-    const { createNoteReadHost, NOTE_LEDGER_BYTES } = ChromeUtils.importESModule(
+    const { createNoteReadHost, OPERATION_LOG_BYTES } = ChromeUtils.importESModule(
       'resource://zotero-mcp-local/note-read-host.sys.mjs',
     );
     const { createNativeReadSocket } = ChromeUtils.importESModule(
@@ -258,7 +258,7 @@ function createRun(rootURI, previous) {
       pairingStore: store('authority', 128 * 1024),
       scopeStore: store('library-scope', 8192),
       serviceStore,
-      noteStore: store('note-ledger', NOTE_LEDGER_BYTES),
+      operationStore: store('operation-log', OPERATION_LOG_BYTES),
       noteAdapter: new NativeNoteAdapter(Zotero, hash),
       source,
       userLibraryID: Zotero.Libraries.userLibraryID,

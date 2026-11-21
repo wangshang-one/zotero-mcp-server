@@ -9,50 +9,99 @@ window.addEventListener(
       pauseButton = dialog.getButton('extra1');
     const get = (name) => document.getElementById('zmp-note-' + name);
     const localize = (element, key, values) => document.l10n.setAttributes(element, key, values);
+    const create = (name) => document.createElementNS('http://www.w3.org/1999/xhtml', name);
+    const checks = [];
+    let busy = false,
+      done = false;
+    function setBusy(value) {
+      busy = value;
+      acceptButton.disabled = busy || done || !checks.some(({ box }) => box.checked);
+      cancelButton.disabled = busy;
+      pauseButton.disabled = busy;
+      for (const { box } of checks) box.disabled = busy || done;
+    }
     get('client').textContent = preview.name;
-    get('target').textContent = preview.target.libraryID + ':' + preview.target.key;
-    if (preview.parentTitle === null) localize(get('parent'), 'zmp-note-no-parent');
-    else get('parent').textContent = preview.parentTitle;
-    localize(get('kind'), preview.kind === 'append' ? 'zmp-note-append' : 'zmp-note-create');
-    get('addition').textContent = preview.text;
     localize(acceptButton, 'zmp-approve');
     localize(cancelButton, 'zmp-cancel');
     localize(pauseButton, 'zmp-note-pause-client');
+    pauseButton.hidden = !args.pause;
     dialog.defaultButton = 'cancel';
     cancelButton.focus();
 
-    let busy = false,
-      done = false;
-    if (preview.kind === 'append') {
-      try {
-        const { notePreviewText } = ChromeUtils.importESModule(
-          'resource://zotero-mcp-library-read/ui/note-preview.sys.mjs',
-        );
-        // No parsed node is added to the live chrome document.
-        get('existing').textContent = notePreviewText(
-          preview.beforeHTML,
-          (html) => new DOMParser().parseFromString(html, 'text/html').body,
-        );
-        get('existing-section').hidden = false;
-        get('addition').classList.add('zmp-note-highlight');
-      } catch {
-        done = true;
-        acceptButton.disabled = true;
-        localize(get('error'), 'zmp-note-preview-unavailable');
+    try {
+      const { notePreviewText } = ChromeUtils.importESModule(
+        'resource://zotero-mcp-library-read/ui/note-preview.sys.mjs',
+      );
+      const renderHTML = (html) =>
+        notePreviewText(html, (body) => {
+          const template = create('template');
+          // Template contents stay inert. Only extracted text enters the chrome document.
+          template.innerHTML = body;
+          return template.content;
+        });
+      const addText = (section, key, text, highlighted = false) => {
+        const heading = create('h3'),
+          body = create('div');
+        localize(heading, key);
+        body.classList.add('zmp-note-text');
+        if (highlighted) body.classList.add('zmp-note-highlight');
+        body.textContent = text;
+        section.append(heading, body);
+      };
+      for (const item of preview.items) {
+        const section = create('fieldset'),
+          legend = create('legend'),
+          label = create('label'),
+          kind = create('span'),
+          box = create('input'),
+          parent = create('p');
+        section.dataset.itemId = item.id;
+        box.type = 'checkbox';
+        box.checked = item.tier === 1;
+        box.addEventListener('change', () => setBusy(false));
+        checks.push({ id: item.id, box });
+        const noteKind = {
+          'note.create': item.reverses ? 'zmp-note-trash-created' : 'zmp-note-create',
+          'note.append': item.reverses ? 'zmp-note-restore' : 'zmp-note-append',
+        }[item.capability];
+        if (noteKind) localize(kind, noteKind);
+        else kind.textContent = item.capability;
+        label.append(box, kind);
+        if (item.tier === 2) {
+          const tier = create('span');
+          localize(tier, 'zmp-operation-tier2-item');
+          label.append(tier);
+        }
+        legend.append(label);
+        if (item.parentTitle === null) localize(parent, 'zmp-note-no-parent');
+        else localize(parent, 'zmp-note-parent-title', { title: item.parentTitle });
+        const target = create('p');
+        localize(target, 'zmp-note-target-id', { id: item.target.libraryID + ':' + item.target.key });
+        section.append(legend, parent, target);
+        if (!item.undoable) {
+          const warning = create('p');
+          localize(warning, 'zmp-operation-cannot-undo');
+          section.append(warning);
+        }
+        if (item.beforeHTML !== null)
+          addText(section, 'zmp-note-existing-label', renderHTML(item.beforeHTML));
+        if (item.afterHTML !== null)
+          addText(section, 'zmp-note-restored-label', renderHTML(item.afterHTML), true);
+        if (item.text !== null)
+          addText(section, 'zmp-note-addition-label', item.text, item.beforeHTML !== null);
+        get('items').append(section);
       }
+    } catch {
+      done = true;
+      localize(get('error'), 'zmp-note-preview-unavailable');
     }
-    function setBusy(value) {
-      busy = value;
-      acceptButton.disabled = busy || done;
-      cancelButton.disabled = busy;
-      pauseButton.disabled = busy;
-    }
+    setBusy(false);
     document.addEventListener('dialogaccept', async (event) => {
       event.preventDefault();
-      if (busy || done) return;
+      if (acceptButton.disabled) return;
       setBusy(true);
       try {
-        const result = await args.accept();
+        const result = await args.accept(checks.filter(({ box }) => box.checked).map(({ id }) => id));
         done = true;
         if (result.state === 'committed') window.close();
         else localize(get('error'), 'zmp-note-result-' + result.state);
@@ -79,7 +128,7 @@ window.addEventListener(
     });
     document.addEventListener('dialogextra1', async (event) => {
       event.preventDefault();
-      if (busy) return;
+      if (busy || !args.pause) return;
       setBusy(true);
       try {
         await args.pause();

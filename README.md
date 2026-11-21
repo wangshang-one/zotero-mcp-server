@@ -1,6 +1,6 @@
 # Zotero MCP Server
 
-A local bridge that lets an MCP client on the same Windows computer read approved Zotero Library and Citation Tracker data, and make limited note changes after a native confirmation in Zotero. It is an unsigned private development build (project and add-on version `0.0.0`), not a public release.
+A local bridge that lets an MCP client on the same Windows computer read approved Zotero Library and Citation Tracker data, and make or undo limited note changes through Zotero. It is an unsigned private development build (project and add-on version `0.0.0`), not a public release.
 
 ## How it works
 
@@ -11,17 +11,17 @@ MCP client ⇄ stdio ⇄ Node bridge (live-cli serve) ⇄ 127.0.0.1 socket (ZMP1
                                                                               └─ Citation Tracker read API (optional)
 ```
 
-The service and every source start disabled. The user enables them, pairs each client, and can enable note writes per client in Zotero. Each note change requires native confirmation. Details: [architecture](docs/architecture.md), [contract](docs/contract.md), [decisions](docs/decisions.md), [installation](docs/install.md).
+The service and every source start disabled. The user enables them, pairs each client, and can enable note writes per client in Zotero. Zotero reviews write batches by default. The user can opt in to automatic execution per client and capability for eligible personal-library changes. Details: [architecture](docs/architecture.md), [contract](docs/contract.md), [decisions](docs/decisions.md), [installation](docs/install.md).
 
 ## Capabilities
 
 | Source | What a paired client can do |
 | --- | --- |
 | Library | List approved libraries; search items; read details, collections, attachments, notes and annotations; read existing full-text index chunks or one physical PDF page (Zotero 10.0.7). |
-| Library notes | Create a child note or append plain-text paragraphs to an existing note. Each operation accepts up to 64 KiB of UTF-8 text and runs on approval in Zotero. |
+| Library notes | Create a child note or append plain-text paragraphs to an existing note. Each change accepts up to 64 KiB of UTF-8 text. Clients can batch changes and request an undo. |
 | Citation Tracker | Read collected records, one record's details and its persisted citation edges. Reads never mark items read, change monitoring or go online. |
 
-The bridge registers nine read tools and adds two note tools for clients that start with an enabled write grant. Zotero checks the grant at prepare and before saving. If a note result remains `unknown` after a status check, inspect it in Zotero. The add-on never retries a note operation.
+The bridge registers nine read tools and adds four operation tools for clients that start with an effective write grant. Zotero checks the grant at prepare and before saving. If a batch remains `unknown` after a status check, inspect it in Zotero.
 
 ## Requirements
 
@@ -51,7 +51,7 @@ Native probes (`scripts/probe-live-native.ps1` for the product, `scripts/probe-l
 
 - Verified only on generated Windows profiles and libraries. Not yet accepted: the daily library and real accounts, Tracker with populated caches, history migration and live monitoring, two-device sync, other platforms or users, real screen-reader use, the full Copilot consent flow, long-term capacity, OS restart and power loss.
 - PDF page mode is enabled only for Zotero 10.0.7. The 10000-item directory cap and page/byte budgets are protection thresholds, not memory guarantees for any library size.
-- Each client can have eight pending note reviews. The 2 MiB ledger preserves unresolved results and keeps up to 50 terminal results per client and 200 overall for up to 30 days.
+- Each client has a 2 MiB operation log budget, eight pending batches and up to 50 terminal batches for 30 days. Each batch holds up to 50 items, with a rolling limit of 200 items per client per hour.
 - Public release would still need a supply-chain review, a fixed release identity, signing, clean-machine installs and an upgrade policy.
 
 ## License

@@ -60,7 +60,7 @@ test('the live client verifies bridge version 1 identity before any token leaves
     clientId = randomUUID();
   const identity = {
     ...libraryBridgeIdentity(instanceId),
-    capabilities: [...libraryBridgeIdentity(instanceId).capabilities, 'library.notes.mutate.v1'],
+    capabilities: [...libraryBridgeIdentity(instanceId).capabilities, 'library.operations.v1'],
   };
   const p = await peer((request) =>
     request.operation === 'bridge.hello'
@@ -102,7 +102,7 @@ test('note operations stop before sending a token when the host lacks the note c
     try {
       const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 1 });
       await assert.rejects(
-        client.note(token, 'note.status', { operationId: randomUUID() }, new AbortController().signal),
+        client.operation(token, 'operation.result', { batchId: randomUUID() }, new AbortController().signal),
         /UNSUPPORTED_CAPABILITY|INSTANCE_MISMATCH|INCOMPATIBLE_PROTOCOL/,
       );
       assert.equal(p.requests.length, 1);
@@ -270,8 +270,10 @@ test('MCP tool listing registers note tools only for clients with a write grant'
       await client.connect(fromClient);
       const { tools } = await client.listTools();
       if (noteWrite)
+        assert.equal(tools.find(({ name }) => name === 'library_result')?.annotations?.readOnlyHint, false);
+      if (noteWrite)
         assert.equal(
-          tools.find(({ name }) => name === 'library_note_result')?.annotations?.readOnlyHint,
+          tools.find(({ name }) => name === 'library_operations')?.annotations?.readOnlyHint,
           false,
         );
       assert.deepEqual(
@@ -286,7 +288,7 @@ test('MCP tool listing registers note tools only for clients with a write grant'
           'tracker_records',
           'tracker_details',
           'tracker_relations',
-          ...(noteWrite ? ['library_note_result', 'library_prepare_note'] : []),
+          ...(noteWrite ? ['library_operations', 'library_prepare', 'library_result', 'library_undo'] : []),
         ].sort(),
       );
     } finally {

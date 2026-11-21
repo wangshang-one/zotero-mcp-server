@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
 import { parsers } from 'prettier/plugins/html';
+import { mountPreferences, type SettingsBackend, type SettingsWindow } from '../shared/settings-ui.sys.mjs';
 
 async function settingsFixture(chromeFailure = false) {
   const mappings = new Map<string, unknown>();
@@ -159,9 +160,11 @@ test('cancel and window close delay the next review from that client for ten sec
       cancelCurrent = args.cancel;
       pauseCurrent = args.pause;
       return {
-        addEventListener(_name: string, unload: () => void) {
-          closeCurrent = unload;
+        document: { documentURI: _url, readyState: 'complete' },
+        addEventListener(name: string, unload: () => void) {
+          if (name === 'unload') closeCurrent = unload;
         },
+        removeEventListener() {},
         close() {
           closeCurrent();
         },
@@ -177,8 +180,8 @@ test('cancel and window close delay the next review from that client for ten sec
     },
     noteOperations: () => pending,
     view: () => ({ clients: [{ clientId: 'client', name: 'Generated' }] }),
-    async confirmNote(id: string, _client: string, accept: boolean) {
-      assert.equal(accept, false);
+    async confirmNote(id: string, _client: string, selected: string[]) {
+      assert.deepEqual(Array.from(selected), []);
       cancelled.push(id);
       const index = pending.findIndex((row) => row.id === id);
       if (index >= 0) pending.splice(index, 1);
@@ -273,121 +276,298 @@ test('plain-text note preview handles entities, void tags and nested lists from 
   assert.equal(notePreviewText(htmlPreview, parseBody), expectedPreview);
 });
 
-test('the native note dialog renders labelled text and highlights an append without serializing JSON', async () => {
+test('the batch dialog renders text and defaults each tier 2 checkbox off independently', async () => {
   const url = new URL('../../plugin/ui/note-confirmation.js', import.meta.url);
   const source = await readFile(url, 'utf8');
   const markup = await readFile(new URL('note-confirmation.xhtml', url), 'utf8');
   assert.match(markup, /defaultButton="cancel"/);
-  assert.match(markup, /id="zmp-note-addition"/);
-  assert.doesNotMatch(source, /JSON\.stringify/);
+  assert.match(markup, /id="zmp-note-items"/);
   const preview = await import(previewModule.href);
-
+  const text = '<script>literal text</script>\nAdditional line';
   for (const action of ['cancel', 'accept', 'extra1']) {
-    const kind = action === 'cancel' ? 'create' : 'append';
-    const element = () => ({
-      textContent: '',
-      hidden: true,
-      classList: new Set<string>(),
+    let focused: unknown,
+      closed = 0,
+      cancelled = 0,
+      paused = 0;
+    let approved: string[] = [];
+    const localizations = new Map<unknown, { key: string; values: unknown }>();
+    const handlers = new Map<string, (event: { preventDefault(): void }) => Promise<void>>();
+    class Element {
+      children: Element[] = [];
+      dataset: Record<string, string> = {};
+      textContent = '';
+      classList = new Set<string>();
+      disabled = false;
+      checked = false;
+      change = () => {};
+      append(...child: Element[]) {
+        this.children.push(...child);
+      }
       focus() {
         focused = this;
-      },
-      disabled: false,
-    });
-    let focused: unknown;
-    const nodes = new Map<string, ReturnType<typeof element>>();
+      }
+      addEventListener(_name: string, handler: () => void) {
+        this.change = handler;
+      }
+      set innerHTML(html: string) {
+        this.content = parseBody(html);
+      }
+      content?: ReturnType<typeof parseBody>;
+    }
+    const byId = new Map<string, Element>();
     const getElementById = (id: string) => {
-      if (!nodes.has(id)) nodes.set(id, element());
-      return nodes.get(id)!;
+      if (!byId.has(id)) byId.set(id, new Element());
+      return byId.get(id)!;
     };
-    const acceptButton = element(),
-      cancelButton = element(),
-      pauseButton = element();
+    const accept = new Element(),
+      cancel = new Element(),
+      pause = new Element();
     const dialog = Object.assign(getElementById('zmp-note-confirmation'), {
       defaultButton: '',
-      getButton: (name: 'accept' | 'cancel' | 'extra1') =>
-        ({ accept: acceptButton, cancel: cancelButton, extra1: pauseButton })[name],
+      getButton: (name: 'accept' | 'cancel' | 'extra1') => ({ accept, cancel, extra1: pause })[name],
     });
-    const text = '<script>literal text</script>\nAdditional line';
-    const localizations = new Map<unknown, string>();
-    let parses = 0;
-    let closed = 0;
-    let approved = 0;
-    let cancelled = 0;
-    let paused = 0;
-    const handlers = new Map<string, (event: { preventDefault(): void }) => Promise<void>>();
-    const context = createContext({
-      window: {
-        arguments: [
-          {
-            snapshot: {
-              name: 'Test client',
-              target: { libraryID: 1, key: 'NOTE2345' },
-              parentTitle: 'The parent',
-              kind,
-              beforeHTML: kind === 'append' ? htmlPreview : null,
-              text,
+    const snapshot = {
+      name: 'Test client',
+      items: [1, 2, 2].map((tier, index) => ({
+        id: String(index),
+        tier,
+        capability: tier === 1 ? 'note.append' : 'fixture.edit',
+        target: { libraryID: 1, key: 'NOTE234' + index },
+        parentTitle: 'The parent',
+        beforeHTML: tier === 1 ? htmlPreview : null,
+        afterHTML: null,
+        text,
+        reverses: null,
+        undoable: index !== 2,
+      })),
+    };
+    runInContext(
+      source,
+      createContext({
+        window: {
+          arguments: [
+            {
+              snapshot,
+              async accept(ids: string[]) {
+                approved = Array.from(ids);
+                return { state: 'committed' };
+              },
+              async cancel() {
+                cancelled++;
+              },
+              async pause() {
+                paused++;
+              },
             },
-            async accept() {
-              approved++;
-              return { state: 'committed' };
-            },
-            async cancel() {
-              cancelled++;
-              return { state: 'cancelled' };
-            },
-            async pause() {
-              paused++;
-            },
+          ],
+          addEventListener(_name: string, load: () => void) {
+            load();
           },
-        ],
-        addEventListener(_name: string, load: () => void) {
-          load();
-        },
-        close() {
-          closed++;
-        },
-      },
-      document: {
-        getElementById,
-        l10n: {
-          setAttributes(node: unknown, key: string) {
-            localizations.set(node, key);
+          close() {
+            closed++;
           },
         },
-        addEventListener(name: string, fn: typeof handlers extends Map<string, infer F> ? F : never) {
-          handlers.set(name, fn);
+        document: {
+          getElementById,
+          createElementNS: () => new Element(),
+          l10n: {
+            setAttributes(node: unknown, key: string, values: unknown) {
+              localizations.set(node, { key, values });
+            },
+          },
+          addEventListener(name: string, fn: typeof handlers extends Map<string, infer F> ? F : never) {
+            handlers.set(name, fn);
+          },
         },
-      },
-      ChromeUtils: { importESModule: () => preview },
-      DOMParser: class {
-        parseFromString(html: string, mime: string) {
-          assert.equal(html, htmlPreview);
-          assert.equal(mime, 'text/html');
-          parses++;
-          return { body: parseBody(html) };
-        }
-      },
-    });
-    runInContext(source, context);
-    const read = (name: string) => getElementById('zmp-note-' + name);
-    assert.equal(read('client').textContent, 'Test client');
-    assert.equal(read('target').textContent, '1:NOTE2345');
-    assert.equal(read('parent').textContent, 'The parent');
-    assert.equal(localizations.get(read('kind')), 'zmp-note-' + kind);
-    assert.equal(read('addition').textContent, text);
-    assert.equal(read('addition').classList.has('zmp-note-highlight'), kind === 'append');
-    assert.equal(read('existing-section').hidden, kind !== 'append');
-    assert.equal(read('existing').textContent, kind === 'append' ? expectedPreview : '');
-    assert.equal(parses, kind === 'append' ? 1 : 0);
-    assert.equal(focused, cancelButton);
+        ChromeUtils: { importESModule: () => preview },
+      }),
+    );
+    const sections = getElementById('zmp-note-items').children;
+    const boxes = sections.map((section) => section.children[0]!.children[0]!.children[0]!);
+    assert.deepEqual(
+      boxes.map((box) => box.checked),
+      [true, false, false],
+    );
+    assert.deepEqual(
+      sections.map((section) => section.dataset.itemId),
+      ['0', '1', '2'],
+    );
+    assert.equal(sections[0]!.children[4]!.textContent, expectedPreview);
+    assert.equal(sections[0]!.children[6]!.textContent, text);
+    assert.equal(sections[0]!.children[6]!.classList.has('zmp-note-highlight'), true);
+    assert.equal(sections[0]!.children[6]!.children.length, 0);
+    assert.equal(getElementById('zmp-note-client').textContent, 'Test client');
+    assert.equal(localizations.get(sections[0]!.children[1]!)?.key, 'zmp-note-parent-title');
+    assert.equal(localizations.get(pause)?.key, 'zmp-note-pause-client');
+    assert.equal(localizations.get(sections[2]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
+    assert.notEqual(localizations.get(sections[1]!.children[3]!)?.key, 'zmp-operation-cannot-undo');
+    assert.equal(focused, cancel);
     assert.equal(dialog.defaultButton, 'cancel');
-    assert.equal(localizations.get(pauseButton), 'zmp-note-pause-client');
-    assert.equal(approved + cancelled + paused, 0);
-    const event = { preventDefault() {} };
-    await handlers.get('dialog' + action)!(event);
-    assert.equal(approved, action === 'accept' ? 1 : 0);
+    boxes[0]!.checked = false;
+    boxes[0]!.change();
+    assert.equal(accept.disabled, true);
+    boxes[2]!.checked = true;
+    boxes[2]!.change();
+    assert.equal(accept.disabled, false);
+    await handlers.get('dialog' + action)!({ preventDefault() {} });
+    assert.deepEqual(approved, action === 'accept' ? ['2'] : []);
     assert.equal(cancelled, action === 'cancel' ? 1 : 0);
     assert.equal(paused, action === 'extra1' ? 1 : 0);
     assert.equal(closed, 1);
+  }
+});
+test('native client settings carry separate automatic switches, tier 2 and undo selections to the trusted backend', async () => {
+  class Element {
+    children: Element[] = [];
+    parent?: Element;
+    handlers = new Map<string, () => void>();
+    attrs = new Map<string, string>();
+    classList = new Set<string>();
+    checked = false;
+    disabled = false;
+    hidden = false;
+    open = false;
+    setAttribute(name: string, value: string) {
+      this.attrs.set(name, value);
+    }
+    addEventListener(name: string, handle: () => void) {
+      this.handlers.set(name, handle);
+    }
+    removeEventListener() {}
+    append(...nodes: (Element | string)[]) {
+      for (const node of nodes) {
+        if (typeof node === 'string') continue;
+        node.parent = this;
+        this.children.push(node);
+      }
+    }
+    remove() {
+      if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
+    }
+    replaceChildren() {
+      this.children = [];
+    }
+    querySelector() {
+      return new Element();
+    }
+    focus() {}
+    get childElementCount() {
+      return this.children.length;
+    }
+  }
+  const elements = new Map<string, Element>();
+  const get = (id: string) => {
+    if (!elements.has(id)) elements.set(id, new Element());
+    return elements.get(id)!;
+  };
+  let render = () => {};
+  const window = {
+    setInterval: (callback: () => void) => {
+      render = callback;
+      return 1;
+    },
+    clearInterval() {},
+    document: {
+      getElementById: get,
+      createElementNS: () => new Element(),
+      l10n: { setAttributes: (element: Element, key: string) => element.attrs.set('l10n', key) },
+    },
+  } as unknown as SettingsWindow;
+  const clientId = 'client',
+    batchId = 'batch',
+    itemId = 'item';
+  const client = {
+    name: 'Generated',
+    clientId,
+    state: 'active',
+    sources: ['zotero-library'],
+    libraryScope: { libraries: [1], notes: true, text: false },
+    lastUsed: null,
+    libraryWrite: true,
+    automaticCapabilities: [] as string[],
+    tier2Allowed: false,
+  };
+  const calls: unknown[] = [];
+  const backend = {
+    view: () => ({ enabled: true, running: true, clients: [client], sources: client.sources }),
+    setClientWrite: async () => {},
+    async setClientAutomatic(clientId: string, capabilityId: string, enabled: boolean) {
+      calls.push([clientId, capabilityId, enabled]);
+      client.automaticCapabilities.push(capabilityId);
+    },
+    async setClientTier2(clientId: string, enabled: boolean) {
+      calls.push([clientId, 'tier2Allowed', enabled]);
+      client.tier2Allowed = enabled;
+    },
+    operationHistory: () => [
+      {
+        batchId,
+        approval: client.state === 'revoked' ? 'user' : 'automatic',
+        state: 'committed',
+        createdAt: 0,
+        items: [
+          {
+            itemId,
+            capability: 'note.create',
+            target: { libraryID: 1, key: 'NOTE2345' },
+            state: 'committed',
+            undoState: 'available',
+          },
+        ],
+      },
+    ],
+    async undoOperation(clientId: string, selection: unknown) {
+      calls.push([clientId, selection]);
+    },
+  } as unknown as SettingsBackend;
+  const dispose = mountPreferences(window, backend, 'generated://confirm');
+  const find = (root: Element, key: string): Element | undefined =>
+    root.attrs.get('l10n') === key ? root : root.children.map((child) => find(child, key)).find(Boolean);
+  try {
+    const clients = get('zmp-clients');
+    for (const label of [
+      'zmp-operation-auto-note-create',
+      'zmp-operation-auto-note-append',
+      'zmp-operation-tier2-allow',
+    ]) {
+      const box = find(clients, label)!;
+      assert.equal(box.hidden || box.disabled || box.checked, false);
+      box.checked = true;
+      box.handlers.get('command')!();
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    client.libraryWrite = false;
+    find(clients, 'zmp-operation-history-button')!.handlers.get('command')!();
+    const history = get('zmp-operation-history-list');
+    assert.ok(find(history, 'zmp-operation-approval-automatic'));
+    const expand = () => {
+      const details = history.children[0]!;
+      details.open = true;
+      details.handlers.get('toggle')!();
+    };
+    expand();
+    const undoBatch = find(history, 'zmp-operation-undo-batch')!;
+    assert.equal(undoBatch.disabled, false);
+    undoBatch.handlers.get('command')!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    client.state = 'revoked';
+    render();
+    const operations = find(get('zmp-history'), 'zmp-operation-history-button')!;
+    assert.equal(operations.disabled, false);
+    operations.handlers.get('command')!();
+    assert.ok(find(history, 'zmp-operation-approval-user'));
+    expand();
+    find(history, 'zmp-operation-undo-item')!.handlers.get('command')!();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(calls, [
+      [clientId, 'note.create', true],
+      [clientId, 'note.append', true],
+      [clientId, 'tier2Allowed', true],
+      [clientId, { batchId }],
+      [clientId, { itemIds: [itemId] }],
+    ]);
+  } finally {
+    dispose();
   }
 });

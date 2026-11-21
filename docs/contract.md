@@ -7,18 +7,18 @@ The bridge protocol between the Node bridge and the Zotero add-on, the source co
 | Item | Version | Where |
 | --- | --- | --- |
 | Bridge / provider contract | 1 / 1 | `shared/bridge-protocol.sys.mts` |
-| Required capabilities | `pairing.v1`, `source-binding.v1`, `library.read.api.v1`, `library.scope.v1`; the note host adds `library.notes.mutate.v1` | same |
+| Required capabilities | `pairing.v1`, `source-binding.v1`, `library.read.api.v1`, `library.scope.v1`; the operation host adds `library.operations.v1` | same |
 | Library contract | 1 | `shared/library-read-contract.sys.mts` |
 | Tracker contract | 1, API `tracker.read.api.v1` | `shared/tracker-read-contract.sys.mts` |
 | Add-on instance | `instance.json` schema 1, `zotero-mcp-instance` (2 KiB) | Zotero profile folder `zotero-mcp-server-wangshang-one/` |
 | Read authority | `authority.json` schema 1, `zotero-mcp-authority` (128 KiB) | same |
 | Library scope | `library-scope.json` schema 1, `zotero-mcp-library-scope` (8 KiB) | same |
 | Service switch | `service.json` requires `schemaVersion: 1` (2 KiB) | same |
-| Note ledger | `note-ledger.json` schema 1, `zotero-mcp-note-ledger` (2 MiB) | same |
+| Operation log and write grants | `operation-log.json` schema 1, `zotero-mcp-operation-log` (2 MiB per client) | same |
 | Client connection / profile | schema 1 / 1, `protocol: zotero-mcp-v1` / `format: zotero-mcp-client` | user-chosen state root, one directory per 32-hex profile |
 | Client credential | `c-<32-hex client ID>.token`, 64 lowercase hex characters | client directory under the selected state root |
 
-These versions are independent of the package version, source runtime epochs, data revisions and grant revisions. Files with an earlier or unknown version are preserved and refused with `RE_PAIR_REQUIRED`. This reset requires a new pairing for every client.
+These versions are independent of the package version, source runtime epochs, data revisions and grant revisions. Files with an earlier or unknown version are preserved and refused with `RE_PAIR_REQUIRED`. The Z1 version reset requires a new pairing for every client. Z2 starts a separate operation log with writes off and leaves any Z1 note ledger in place.
 
 Client state root (`src/live-workspace.ts`): the user passes it explicitly. It must be an absolute, normalized path that is not a drive root and not inside the bridge's installation directory. Every existing path segment is checked, and a symbolic link or junction anywhere in it is refused. Each profile has its own `client-<profile>` directory, held by an exclusive named-pipe lease for the life of the process (a second process gets `STATE_STORE_BUSY`). Its files (`connection.json`, `profile.json`) are at most 8 KiB, written to a temporary file, renamed and read back; an unknown or damaged file is preserved and refused.
 
@@ -39,8 +39,10 @@ Every other request is `{ operation: 'bridge.call', instanceId, bridgeVersion: 1
 | `client.status`, `client.activate` | `token` | Own status and effective `noteWrite` flag; activate after the credential is stored |
 | `library.read` | `token`, `query` | Library read (see below) |
 | `tracker.read` | `token`, `query` | Tracker read (see below) |
-| `note.prepare` | `token`, `change` | Freeze a note change for native confirmation |
-| `note.status` | `token`, `operationId` | Read the client's durable result and reconcile an uncertain save |
+| `operation.prepare` | `token`, `items` | Prepare and log a batch of changes |
+| `operation.result` | `token`, `batchId` | Read a batch result and reconcile an uncertain save |
+| `operation.undo` | `token`, `selection` | Prepare a batch of inverses |
+| `operation.list` | `token`, `limit` | List recent batch summaries for this client |
 
 Execution order: authenticate the client, route statically, check current policy and the frozen approval, validate input strictly, build a trusted context, read the source, then recheck authorization, instance and revision before returning.
 
@@ -48,7 +50,7 @@ Error precedence inside one request: an unbound request is `INCOMPATIBLE_PROTOCO
 
 ## MCP tools
 
-The bridge registers note tools when `client.status` reports an enabled, currently usable write grant at MCP session startup. Turning the client switch off pauses the saved grant immediately and cancels that client's pending operations. Re-enabling it saves the current effective identity-pinned Library scope. Revocation removes the grant. Source and service restrictions still apply. Restart the MCP connection to refresh the tool list.
+The bridge registers the four operation tools when `client.status` reports an enabled, currently usable write grant at MCP session startup. Turning the client switch off pauses writes immediately, clears its automatic capability list, turns `tier2Allowed` off and cancels its pending client-requested batches. Re-enabling saves the current effective identity-pinned Library scope with automatic execution and Tier 2 off. Revocation removes the grant. Source and service restrictions still apply. Restart the MCP connection to refresh the tool list.
 
 | Tool | Query | Arguments |
 | --- | --- | --- |
@@ -61,10 +63,12 @@ The bridge registers note tools when `client.status` reports an enabled, current
 | `tracker_records` | `records` | `limit`, optional `cursor` |
 | `tracker_details` | `detail` | `item` |
 | `tracker_relations` | `relations` | `item`, `direction` = citations or references, `limit`, optional `cursor` |
-| `library_prepare_note` | `note.prepare` | `kind` = create (`parent`, `text`) or append (`item`, `baseEtag`, `text`) |
-| `library_note_result` | `note.status` | `operationId` |
+| `library_prepare` | `operation.prepare` | `items`: 1 to 50 objects discriminated by `capability`. `note.create` takes `parent`, `text`. `note.append` takes `item`, `baseEtag`, `text`. |
+| `library_result` | `operation.result` | `batchId` |
+| `library_undo` | `operation.undo` | Either `batchId` or 1 to 50 unique `itemIds` |
+| `library_operations` | `operation.list` | Optional `limit` (1 to 50, default 20) |
 
-An item is `{ libraryID, key }` with a positive safe integer and an 8-character uppercase alphanumeric key. `limit` is 1 to 50. Cursors are opaque and issued by the gateway as UUIDs: Library tools accept only a UUID cursor, Tracker tools any string of 1 to 100 characters. Read tools are annotated read-only, non-destructive and closed-world.
+An item is `{ libraryID, key }` with a positive safe integer and an 8-character uppercase alphanumeric key. `limit` is 1 to 50. Cursors are opaque and issued by the gateway as UUIDs: Library tools accept only a UUID cursor, Tracker tools any string of 1 to 100 characters. Read tools are annotated read-only, non-destructive and closed-world. The four operation tools are not read-only: `library_operations` and `library_result` may persist the documented expiry and retention prune.
 
 ## Library contract 1
 
@@ -82,17 +86,26 @@ The binding is `providerId: citation-tracker`, `owner: zotero-citation-tracker@w
 
 Result envelope: `schema: tracker.read.result.v1`, `requestId`, `providerId`, `capabilityId`, `revision`, `coverage: { basis: tracker-collected-records, completeNetwork: false, monitoring: current|unavailable }`, `data` and optional `nextCursor`. Records never open caches (`metadata.availability: not-requested`). Details return bounded title and DOI only when target, seed and check time match; otherwise availability is missing, corrupt, unavailable, stale or mismatch. Relations come from persisted citation history (citing work to tracked seed, `discoveredAt: null`); references return `unavailable/not-persisted`.
 
-## Note changes
+## Library operations
 
-`library.note.operation.v1` carries `operationId`, `state`, `kind`, `target`, `expiresAt` (epoch milliseconds) and `retryAllowed: false`. A conflict carries `failureCode: STATE_CHANGED`. A definite pre-save failure can carry `FORBIDDEN`, `CANCELLED` or `NATIVE_FAILED`.
+The shared catalog records each capability's ID, base tier, input schema, affected objects, inverse strategy and `autoAllowed`. Z2 exposes only `note.create` and `note.append` for writes. The planned `metadata.edit` entry has base tier 1, `autoAllowed: false` and no executable input schema. The `metadata.` namespace is ineligible for automation. Tier 0 is read. Reserved capabilities are rejected.
 
-- `pending` awaits native approval for up to 30 minutes. Approving runs one Zotero transaction immediately. Declining yields `cancelled`. A review past its deadline or still pending at restart yields `expired`.
-- `conflict` means the append etag mismatched or the create key was occupied at approval. An etag mismatch at prepare returns `STATE_CHANGED` directly and creates no ledger row. `failed` records a definite pre-save failure or a reconciliation that found evidence of no saved change. `committed` means the transaction completed or reconciliation matched its expected content.
-- `unknown` marks a possible save attempt. A durable marker immediately precedes the save so a crash around that boundary can be reconciled. Status checks the current authorized target and can persist the reconciled result. The expected after-content hash and size establish `committed`. The original append etag or an absent reserved create key establishes `failed`. A successfully created note erased before reconciliation also yields `failed` because its reserved key is absent. Ambiguous or unavailable evidence leaves `unknown`. Neither confirmation nor status retries a save.
+Each grant binds the client to the current effective Library scope and stores `enabled`, `automaticCapabilities` (a list of capability IDs) and `tier2Allowed`. The switches start off and the list starts empty. An accepted batch is queued automatically after its pending record is saved only when every item has effective tier 1, its capability allows automation and is on the client's list, and its inverse data fits. A batch with any other item requires native review. A client-requested batch containing effective tier 2 requires `tier2Allowed` at preparation and execution, even for MCP undo. Native review requires a separate affirmative tick for each tier 2 item.
 
-Append requires `baseEtag` at prepare and rechecks it in the transaction. Create checks the reserved key in the transaction. Text is non-blank UTF-8 plain text without NUL. Each line becomes an escaped paragraph. When the trimmed HTML begins with `<div data-schema-version=` and ends with `</div>`, append inserts before that final closing tag. Otherwise it inserts at the end. Existing bytes are preserved.
+The pinned library identity makes all group-library items tier 2. In a personal library, a note edit stays tier 1 only with a retained creation by this client and a current etag matching the client's latest committed after-etag in that note's tier 1 history. An unresolved write, a subsequent tier 2 edit by the client or a trash inverse removes that proof. Missing or expired history gives tier 2. The item's returned `tier` is its effective tier. Etags reflect saved state. Zotero exposes no API to detect unsaved typing in an open note editor, so keep the editor closed for notes an automatic client appends to.
 
-The schema-1 ledger stores operation identity, state, timestamps, the base etag and size, and the expected after-content hash and size. Review text lives in memory. Terminal retention keeps up to 50 rows per client and 200 overall for 30 days, newest first. Pending and unknown rows are preserved until they settle. All rows count toward the 2 MiB cap. The ledger reserves space for outstanding results and holds the final 8 KiB of its prepare budget for clients below the largest operation count. A ninth pending request or a prepare without available space returns `BUSY`. A pruned result returns `FORBIDDEN`, as does an operation outside the client's authorization. Earlier or oversized ledger files are refused and preserved.
+Preparation validates every input and target before admitting one batch. Mutation targets must be distinct within the batch. Several creates may share a parent if their reserved note keys differ. An invalid target or a stale append etag at preparation creates no batch. Append uses the plain-text and etag rules from the Library contract. Lines become escaped paragraphs. Appending inserts before the closing tag of an existing schema wrapper or at the end of an unwrapped note, preserving existing bytes.
+
+`library.operation.batch.v1` returns `batchId`, `capabilities`, `approval`, `state`, `createdAt`, `expiresAt`, `finishedAt`, `retryAllowed: false` and `items`. Timestamps are Unix milliseconds. Each item has `itemId`, `capability`, `tier`, `target`, `state`, `failureCode`, `undoState` and `reverses` (original item ID for an inverse). `library.operation.list.v1` returns recent summaries with batch ID, state, capabilities, approval, creation and finish times, item count and undoable item count. `approval` is `automatic` or `user` once execution is attempted, and `null` before any execution attempt. Status and list check current Library authorization and return only the authenticated client's batches. A missing, pruned or out-of-scope batch is `FORBIDDEN`.
+
+- `pending` awaits native approval or automatic execution. Declining or unticking yields `cancelled`. An expired review or a restart with a still-pending batch yields `expired`.
+- Approval checks the selected preconditions in one Zotero transaction. Any mismatch rolls back all selected items. Mismatched items are `conflict` with `STATE_CHANGED`. Other selected items are `failed` with `CANCELLED`. Unticked items remain `cancelled`.
+- A durable `unknown` marker precedes the first save. Before the transaction commits, the marker records the actual saved etags and content hashes. A completed transaction is `committed`. A definite pre-save failure is `failed`, with `FORBIDDEN`, `CANCELLED` or `NATIVE_FAILED` when known.
+- Result reconciles an unknown batch using one native read transaction. All selected items matching the saved after-state establishes `committed`. All matching their original etags or absent create keys establishes `failed`. Mixed, unavailable or ambiguous evidence stays `unknown`. No path retries the save.
+
+Undo prepares an inverse batch from all undoable items in a batch or from the explicit items supplied. An inverse inherits the original tier as a minimum. MCP undo uses the client's write grant, scope, tier permission, rate and pending-batch limits. Undo requested through Zotero settings uses the retained log and current native library identity, including for paused and revoked clients. It bypasses the client grant, `tier2Allowed`, hourly rate and pending-batch limits, and still requires confirmation and native editability. A create inverse trashes the client's created note. An append inverse restores its before-HTML. Both require the exact saved after-etag and conflict if it changes. Undo states are `unavailable`, `available`, `pending` while an inverse is unresolved, `undone` after a successful inverse and `evicted` when the before-value was evicted. In Z2, inverse batches require review because they have no further inverse.
+
+The schema-1 log is partitioned by client. Each partition holds the write grant, rolling rate records and batches with client ID, capability list, state and timestamps. Each item stores target and subject identities, the pinned library identity, base etag (null means the create key must be absent), retained before-value, after-content hash and saved etag, states and inverse reference. Proposed text lives in memory. On byte pressure, the log can drop older committed before-values from that client while preserving their result rows. Pending and unknown batches cannot be evicted. When a new before-value exceeds either storage cap, the dialog marks the item **Cannot be undone**, the batch requires manual review, and a committed item has `undoState: unavailable`. When even the batch's required log fields cannot fit or pending capacity is exhausted, the request returns `BUSY`. Exhausted item rate returns `RATE_LIMIT`. Client-requested batches charge the rate window once when admitted, including unticked items and MCP undo requests. Terminal retention is measured from settlement. When more than 50 terminal batches remain, batches with an `available` undo item are kept ahead of cancelled, failed, expired or fully undone ones, so pausing a client or a burst of such batches cannot evict undo records. No Z1 ledger migration is performed.
 
 ## Budgets
 
@@ -107,13 +120,14 @@ The schema-1 ledger stores operation identity, state, timestamps, the base etag 
 | Index chunk or page text | 8192 UTF-16 code units |
 | Socket request / response | 1 MiB / 256 KiB |
 | Socket connections / absolute deadline | 8 / 11 s |
-| Note work | 16 queued or executing requests, processed serially |
-| Note input / existing HTML | 64 KiB UTF-8 text per operation / 1 MiB UTF-8 |
-| Note ledger | 2 MiB, 8 pending per client, 50 terminal per client and 200 overall for up to 30 days, 128 write grants |
+| Operation work | 16 queued or executing socket requests, processed serially |
+| Write input | 1 to 50 distinct mutation targets per batch, 200 accepted items per client in a rolling hour, 64 KiB UTF-8 note text per item |
+| Undo and log storage | 1 MiB per before-value as a UTF-8 JSON string; 2 MiB per client including its grant, rate windows, batches and space to settle unresolved results |
+| Operation retention | 8 pending client-requested batches per client, a 30 min review window, 50 terminal per client for up to 30 days, 128 client logs, 268,439,680-byte aggregate file ceiling |
 | Tracker titles / DOIs | 512 / 256 characters |
 
 The whole envelope and cursor count toward the response budget. JSON escaping counts toward the 1 MiB request.
 
 ## Errors
 
-The error envelope is exactly `{ error: CODE }` from the fixed list in `shared/bridge-protocol.sys.mts`; the Tracker path also allows `SOURCE_CORRUPT` and `SOURCE_RECOVERY_REQUIRED`. Unknown internal errors become `INTERNAL_ERROR`, unknown but well-formed peer codes `REMOTE_ERROR`, malformed replies `INVALID_RESPONSE`. Instance mismatch is `INSTANCE_MISMATCH`, version mismatch `INCOMPATIBLE_PROTOCOL`, missing capability `UNSUPPORTED_CAPABILITY`. MCP failures set `isError: true` with only the code as text. Timeouts and cancellations are never a reason to retry pairing, activation or a note write.
+The error envelope is exactly `{ error: CODE }` from the fixed list in `shared/bridge-protocol.sys.mts`; the Tracker path also allows `SOURCE_CORRUPT` and `SOURCE_RECOVERY_REQUIRED`. Unknown internal errors become `INTERNAL_ERROR`, unknown but well-formed peer codes `REMOTE_ERROR`, malformed replies `INVALID_RESPONSE`. Instance mismatch is `INSTANCE_MISMATCH`, version mismatch `INCOMPATIBLE_PROTOCOL`, missing capability `UNSUPPORTED_CAPABILITY`. MCP failures set `isError: true` with only the code as text. A timeout or cancellation never authorizes retrying a pairing, activation or Library operation.

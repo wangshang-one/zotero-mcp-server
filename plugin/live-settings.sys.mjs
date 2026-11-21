@@ -1,6 +1,7 @@
 /** Native preferences registration for the local product, not a test driver. */
 const { classes: Cc, interfaces: Ci } = Components;
 const NOTE_REVIEW_COOLDOWN_MS = 10_000;
+const NOTE_DIALOG_URL = 'chrome://zotero-mcp-library-read/content/ui/note-confirmation.xhtml';
 export async function registerLiveSettings(rootURI, backend, connection) {
   const resource = Services.io.getProtocolHandler('resource').QueryInterface(Ci.nsIResProtocolHandler),
     disposers = new Set();
@@ -48,39 +49,43 @@ export async function registerLiveSettings(rootURI, backend, connection) {
     const window = Zotero.getMainWindow() ?? fallbackWindow;
     if (!window) return;
     const name = backend.view().clients.find((client) => client.clientId === row.client)?.name ?? row.client;
-    const confirm = (accept) => backend.confirmNote(row.id, row.client, accept);
+    const confirm = (itemIds) => backend.confirmNote(row.id, row.client, itemIds);
     let committed = false,
       cancellation;
-    const cancel = () => (cancellation ??= confirm(false));
-    noteDialog = window.openDialog(
-      'chrome://zotero-mcp-library-read/content/ui/note-confirmation.xhtml',
+    const cancel = () => (cancellation ??= confirm([]));
+    const opened = window.openDialog(
+      NOTE_DIALOG_URL,
       'zotero-mcp-note-confirmation',
       'chrome,centerscreen,resizable,dialog=no',
       {
         snapshot: { ...row, name },
-        async accept() {
-          const result = await confirm(true);
+        async accept(itemIds) {
+          const result = await confirm(itemIds);
           committed = result.state === 'committed';
           return result;
         },
         cancel,
-        pause: () => backend.setClientWrite(row.client, false),
+        pause: row.operatorUndo ? undefined : () => backend.setClientWrite(row.client, false),
       },
     );
-    noteDialog.addEventListener(
-      'unload',
-      () => {
-        noteDialog = undefined;
-        if (disposed) return;
-        if (committed) showNextNote();
-        else {
-          cooldowns.set(row.client, connection.runtime.now() + NOTE_REVIEW_COOLDOWN_MS);
-          // Closing the window is equivalent to declining a still-pending review.
-          void cancel().then(showNextNote, showNextNote);
-        }
-      },
-      { once: true },
-    );
+    noteDialog = opened;
+    const closed = () => {
+      noteDialog = undefined;
+      if (disposed) return;
+      if (committed) showNextNote();
+      else {
+        cooldowns.set(row.client, connection.runtime.now() + NOTE_REVIEW_COOLDOWN_MS);
+        // Closing the window is equivalent to declining a still-pending review.
+        void cancel().then(showNextNote, showNextNote);
+      }
+    };
+    const loaded = () => {
+      if (disposed || opened.document.documentURI !== NOTE_DIALOG_URL) return;
+      opened.removeEventListener('load', loaded);
+      opened.addEventListener('unload', closed, { once: true });
+    };
+    opened.addEventListener('load', loaded);
+    if (opened.document.readyState === 'complete') loaded();
   }
   const dispose = () => {
     if (disposed) return;

@@ -4,8 +4,8 @@
 
 | Component | Runs in | Responsibility |
 | --- | --- | --- |
-| Node bridge (`src/live-cli.ts`) | A stdio child process started by the MCP client | CLI `pair`, `recover`, `doctor`, `config`, `serve`, `forget`; MCP tool registration based on the client's note write grant; strict input and output schemas; credential file access; fixed error codes |
-| Zotero add-on (`plugin/live-bootstrap.js` plus `shared/`) | Zotero (Gecko), no Node and no MCP SDK | Loopback socket, settings UI, pairing, per-client grants, read gateway, Library source, Tracker connector, note confirmation and execution |
+| Node bridge (`src/live-cli.ts`) | A stdio child process started by the MCP client | CLI `pair`, `recover`, `doctor`, `config`, `serve`, `forget`; MCP tool registration based on the client's Library write grant; strict input and output schemas; credential file access; fixed error codes |
+| Zotero add-on (`plugin/live-bootstrap.js` plus `shared/`) | Zotero (Gecko), no Node and no MCP SDK | Loopback socket, settings UI, pairing, per-client grants, read gateway, Library source, Tracker connector, batch confirmation, operation log and execution |
 | Library source (`shared/library-read-native.sys.mts`) | Zotero | Reads through supported Zotero JS APIs and exact local file reads; never opens `zotero.sqlite` |
 | Citation Tracker | Its own add-on | Publishes `addon.api.trackerRead` (`tracker.read.api.v1`) and interprets its own state and caches |
 
@@ -13,17 +13,17 @@ The add-on does not start an MCP server, a system service or a login item. Model
 
 ## Trust boundaries
 
-- **Model to bridge.** Tool arguments never carry identity, scope, authorization, SQL, paths or operation names. The token comes from the bridge's trusted reader closure. The bridge stores it in the leased client directory and checks the directory and file DACL through System32 `icacls` and ownership through the Windows PowerShell `Get-Acl` cmdlet. The add-on stores only token digests. Management (sources, scope, pairing approval, client note write switches, revocation, note confirmation) has no MCP tool.
+- **Model to bridge.** Tool arguments never carry identity, scope, authorization, SQL, paths or operation names. The token comes from the bridge's trusted reader closure. The bridge stores it in the leased client directory and checks the directory and file DACL through System32 `icacls` and ownership through the Windows PowerShell `Get-Acl` cmdlet. The add-on stores only token digests. The native UI owns sources, scope, pairing, client write and tier switches, revocation and batch approval. A tool's capability ID selects a catalogued change.
 - **Bridge to add-on.** A bounded loopback socket on a fixed port. Every request after `bridge.hello` is wrapped in `bridge.call` with the expected instance UUID and bridge version. The instance UUID is a binding, not cryptographic host authentication; another program under the same Windows account is not kept out.
 - **Add-on to sources.** Library is built in. Tracker is associated through the fixed AddonManager record, the current `Zotero.CitationTracker` instance and its API object together. A source that disappears keeps its approvals but cannot be read.
-- **User to add-on.** The native settings pane and XUL dialogs own pairing, scope, write grants and note approval. A new pending note opens a review in the main Zotero window. The dialog extracts existing note text from an inert HTML document and displays all preview content as text. Cancel or close defers the next review from that client for ten seconds. The dialog can pause the same client grant the settings pane controls.
+- **User to add-on.** The native settings pane and XUL dialogs own pairing, scope, write grants and batch approval. A pending manual batch opens one review in the main Zotero window. The dialog extracts note text from an inert HTML template and lists the proposed changes as text. Effective tier 2 ticks start off and are independent. Items without an available inverse carry a warning. Cancel or close defers that client's next review for ten seconds. The dialog can pause the client's writes. Settings shows approval and item outcomes and can request an inverse from retained history, including for paused and revoked clients. The native undo path verifies the logged library identity against Zotero independently of the client's current grants.
 
 ## File map
 
 | Path | Contents |
 | --- | --- |
 | `src/` | Bridge: CLI and state workspace, socket clients, MCP tool registration (`library-read-mcp`, `tracker-read-mcp`, `note-mcp`), credential file store, ZMP1 transport |
-| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, note mutation, service control, settings UI, settings link |
+| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, capability catalog, operation log and coordinator, native note adapter, service control, settings UI, settings link |
 | `plugin/` | `live-bootstrap.js`, `live-settings.sys.mjs`, `live-manifest.json`, `ui/` (preferences and dialogs), `locale/*/zotero-mcp-local.ftl`, `tsconfig.json` and `globals.d.ts` (checkJs for the two scripts) |
 | `scripts/` | `local-build.mjs`, `package-local.*`, `verify-local.mjs`; product probe `probe-live-*` with `live-native-driver.js` and `vscode-driver/`; Library probe `probe-library-native.ps1`, `prepare-library-native.mjs`, `library-native-*.js` |
 | `tests/` | `*.test.ts` regression suites, fixtures (`library-fixture`, `pairing-fixture`) and probe clients |
@@ -43,16 +43,16 @@ Revocation, pause, turning the service or a source off, changing scope and disab
 
 1. The service and all sources default to off. Approvals are per client and bound to source owner, contract, capabilities and, for Library, scope and stable library identities.
 2. Reads use the intersection of the client's frozen approval and the current source setting. Widening a source never widens an existing client.
-3. Authority, Library scope and note ledger stores save atomically using a compare-and-swap against the last known file text immediately before writing. The successful save establishes the new snapshot.
+3. Authority, Library scope and operation log stores save atomically using a compare-and-swap against the last known file text immediately before writing. The successful save establishes the new snapshot.
 4. Unknown, older or damaged state is refused and preserved, never guessed, migrated or reset.
 5. Budgets (time, bytes, concurrency, cursors) are enforced by the gateway and the source; exceeding them fails, results are never silently truncated. Cancelled work keeps its slot until the source task settles.
 6. Cursors are bound to client, approval, source instance, full query and data revision; revocation, unload, data change or restart invalidates them.
-7. Notes use per-note etags independently of the Library read revision. Native approval runs a single Zotero transaction that creates a child note or appends escaped paragraphs while preserving existing HTML. Each operation ID gets at most one save attempt.
+7. Notes use per-note etags independently of the Library read revision. Each batch gets at most one attempt at a Zotero transaction. The native adapter rechecks every selected precondition in that transaction before making changes. The two note capabilities and their inverses share the same coordinator. Inverse commands derive from the client's committed records.
 8. Reads never write to Zotero or Tracker, mark items read, change monitoring, download, index, OCR or contact the network.
 9. Diagnostics carry fixed codes only, never credentials, content, exception text or paths.
 
-## Note recovery
+## Operation recovery
 
-The note coordinator serializes confirmation, grant changes and ledger writes. It keeps the preview in memory, checks permission and expiry within the native transaction, and writes a durable marker immediately before the save. In-process failures before the save settle definitively. A crash across the save boundary or a later failure leaves the marker available for status reconciliation against the authorized native note. The ledger and Zotero commit separately. Time and count pruning apply to terminal results, and unresolved markers remain available.
+The coordinator serializes batches, grant changes and log writes. A write pause clears the client's automatic opt-ins and leaves operator-initiated undo under native confirmation. The shared catalog defines base tiers, automatic eligibility and inverses. The coordinator uses the pinned library identity and retained note history to assign effective tiers, then checks the client’s capability list and undo storage before enabling automatic execution. It checks tier 1 note provenance again after native preflight and before arming the save. The native adapter resolves target state, prepares previews and implements changes through Zotero. The coordinator keeps proposed changes in memory and checks permissions and expiry within the transaction. It writes a durable marker before the first save and records the native after-etags before commit. The log and Zotero commit separately. An uncertain batch stays available for status reconciliation against the current authorized targets. Time and count pruning apply to terminal batches, and byte eviction drops eligible before-values while keeping their result rows. An append whose before-value cannot fit still uses its etag-checked body from native preflight. The before-value is omitted from the log and the batch goes to review.
 
 No reliable editor-open API has been established for this build. The transaction detects saved changes through the etag. An open editor can still hold unsaved text or save again after the append.

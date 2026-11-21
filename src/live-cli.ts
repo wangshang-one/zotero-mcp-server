@@ -13,7 +13,7 @@ import { createLibraryReadServer } from './library-read-mcp.js';
 import { supportedNodeVersion } from './runtime.js';
 import { publicErrorCode } from '../shared/bridge-protocol.sys.mjs';
 import { LiveSocketClient } from './live-socket-client.js';
-import { registerNoteTools } from './note-mcp.js';
+import { registerOperationTools } from './note-mcp.js';
 const output = (value: object) => process.stdout.write(JSON.stringify(value) + '\n');
 export function liveArguments(args: string[]) {
   const [command, ...rest] = args;
@@ -63,8 +63,8 @@ export function createLiveServer(transport: LiveSocketClient, token: string, not
     trackerLibrarySocketReader(transport, token),
   );
   if (noteWrite)
-    registerNoteTools(server, (operation, fields, signal) =>
-      transport.note(token, operation, fields, signal),
+    registerOperationTools(server, (operation, fields, signal) =>
+      transport.operation(token, operation, fields, signal),
     );
   return server;
 }

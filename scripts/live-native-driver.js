@@ -199,15 +199,17 @@ async function run() {
         case 'cancel-note': {
           await until('note-dialog', () => findDialog('zmp-note-confirmation'));
           const dialog = findDialog('zmp-note-confirmation'),
-            addition = dialog.document.getElementById('zmp-note-addition'),
-            snapshot = dialog.arguments[0].snapshot;
+            snapshot = dialog.arguments[0].snapshot,
+            [item] = snapshot.items,
+            section = dialog.document.querySelector('[data-item-id="' + item.id + '"]'),
+            addition = section.querySelector('.zmp-note-text:last-child');
           check(
             'native-note-default-cancel-and-text-only',
             dialog.document.getElementById('zmp-note-confirmation').defaultButton === 'cancel' &&
-              snapshot.id === input.operationId &&
-              addition.textContent === snapshot.text &&
+              snapshot.id === input.batchId &&
+              addition.textContent === item.text &&
               addition.childElementCount === 0 &&
-              addition.classList.contains('zmp-note-highlight') === (snapshot.kind === 'append'),
+              addition.classList.contains('zmp-note-highlight') === (item.capability === 'note.append'),
           );
           await capture('live-note-' + input.id, dialog);
           dialog.document.dispatchEvent(

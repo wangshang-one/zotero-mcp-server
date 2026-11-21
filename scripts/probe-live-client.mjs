@@ -116,19 +116,24 @@ async function connect(id) {
 }
 const call = (client, name, arguments_) => client.callTool({ name, arguments: arguments_ });
 const prepared = async (client, change) => {
-  const result = await call(client, 'library_prepare_note', change);
+  const result = await call(client, 'library_prepare', { items: [change] });
   assert.equal(result.isError, undefined, JSON.stringify(result));
   return result.structuredContent;
 };
 const noteResult = async (client, id) => {
-  const result = await call(client, 'library_note_result', { operationId: id });
+  const result = await call(client, 'library_result', { batchId: id });
   assert.equal(result.isError, undefined, JSON.stringify(result));
   return result.structuredContent;
 };
 const append = async (client, item, text) => {
   const result = await call(client, 'library_details', { item });
   assert.equal(result.isError, undefined);
-  return prepared(client, { kind: 'append', item, baseEtag: result.structuredContent.data.row.etag, text });
+  return prepared(client, {
+    capability: 'note.append',
+    item,
+    baseEtag: result.structuredContent.data.row.etag,
+    text,
+  });
 };
 let completed = false,
   metadata = session === 2 ? JSON.parse(await readFile(metadataPath, 'utf8')) : { profiles: [] };
@@ -214,61 +219,61 @@ try {
     await control('write', { clientId: writerProfile.clientId, enabled: true });
     const writer = await connect(writerProfile.id);
     const writerTools = (await writer.listTools()).tools.map(({ name }) => name);
-    check('writer-sees-eleven-tools', writerTools.length === 11);
+    check('writer-sees-thirteen-tools', writerTools.length === 13);
     check(
       'writer-note-tool-list',
-      writerTools.includes('library_prepare_note') &&
-        writerTools.includes('library_note_result') &&
-        !writerTools.includes('library_execute_note'),
+      ['library_prepare', 'library_result', 'library_operations', 'library_undo'].every((name) =>
+        writerTools.includes(name),
+      ),
     );
     check('other-client-still-sees-nine-tools', (await reader.listTools()).tools.length === 9);
     const one = await prepared(writer, {
-      kind: 'create',
+      capability: 'note.create',
       parent: ready.parent,
       text: 'Generated <script> & plain\nsecond line',
     });
     check('preparing-leaves-note-pending', one.state === 'pending');
-    check('status-does-not-approve-note', (await noteResult(writer, one.operationId)).state === 'pending');
-    await control('approve-note', { operationId: one.operationId });
-    check('native-create-committed', (await noteResult(writer, one.operationId)).state === 'committed');
+    check('status-does-not-approve-note', (await noteResult(writer, one.batchId)).state === 'pending');
+    await control('approve-note', { batchId: one.batchId });
+    check('native-create-committed', (await noteResult(writer, one.batchId)).state === 'committed');
     check(
       'repeat-create-same-operation-no-new-attempt',
-      (await noteResult(writer, one.operationId)).state === 'committed',
+      (await noteResult(writer, one.batchId)).state === 'committed',
     );
-    await control('verify-note', { item: one.target, includes: '&lt;script&gt;' });
-    const appended = await append(writer, one.target, 'Generated appended note');
-    await control('approve-note', { operationId: appended.operationId });
-    check('native-append-committed', (await noteResult(writer, appended.operationId)).state === 'committed');
-    await control('verify-note', { item: one.target, includes: 'Generated appended note' });
-    await control('verify-note', { item: one.target, includes: '&lt;script&gt;' });
-    const cancelled = await append(writer, one.target, 'Generated cancelled note');
-    await control('cancel-note', { operationId: cancelled.operationId });
+    await control('verify-note', { item: one.items[0].target, includes: '&lt;script&gt;' });
+    const appended = await append(writer, one.items[0].target, 'Generated appended note');
+    await control('approve-note', { batchId: appended.batchId });
+    check('native-append-committed', (await noteResult(writer, appended.batchId)).state === 'committed');
+    await control('verify-note', { item: one.items[0].target, includes: 'Generated appended note' });
+    await control('verify-note', { item: one.items[0].target, includes: '&lt;script&gt;' });
+    const cancelled = await append(writer, one.items[0].target, 'Generated cancelled note');
+    await control('cancel-note', { batchId: cancelled.batchId });
     check(
       'native-cancel-does-not-write',
-      (await noteResult(writer, cancelled.operationId)).state === 'cancelled',
+      (await noteResult(writer, cancelled.batchId)).state === 'cancelled',
     );
-    await control('verify-note', { item: one.target, includes: 'Generated appended note' });
-    const conflict = await append(writer, one.target, 'Generated stale append');
-    await control('conflict', { item: one.target });
-    await control('approve-note', { operationId: conflict.operationId, expected: 'conflict' });
+    await control('verify-note', { item: one.items[0].target, includes: 'Generated appended note' });
+    const conflict = await append(writer, one.items[0].target, 'Generated stale append');
+    await control('conflict', { item: one.items[0].target });
+    await control('approve-note', { batchId: conflict.batchId, expected: 'conflict' });
     check(
       'native-version-conflict-never-overwrites',
-      (await noteResult(writer, conflict.operationId)).state === 'conflict',
+      (await noteResult(writer, conflict.batchId)).state === 'conflict',
     );
-    await control('verify-note', { item: one.target, includes: 'Generated native user conflict' });
+    await control('verify-note', { item: one.items[0].target, includes: 'Generated native user conflict' });
     const waiting = await prepared(writer, {
-      kind: 'create',
+      capability: 'note.create',
       parent: ready.parent,
       text: 'Generated expires on restart',
     });
-    metadata.committed = one.operationId;
-    metadata.expires = waiting.operationId;
-    metadata.note = one.target;
+    metadata.committed = one.batchId;
+    metadata.expires = waiting.batchId;
+    metadata.note = one.items[0].target;
     await writeFile(metadataPath, JSON.stringify(metadata));
     await control('pause');
     check(
       'pause-masks-business-requests',
-      (await call(writer, 'library_details', { item: one.target })).isError === true,
+      (await call(writer, 'library_details', { item: one.items[0].target })).isError === true,
     );
     await control('resume');
     await control('ui');
@@ -285,8 +290,8 @@ try {
       writer = await connect(writerProfile.id);
     check(
       'host-and-client-restart-retains-committed-result',
-      (await call(writer, 'library_note_result', { operationId: metadata.committed })).structuredContent
-        .state === 'committed',
+      (await call(writer, 'library_result', { batchId: metadata.committed })).structuredContent.state ===
+        'committed',
     );
     check(
       'restart-does-not-reuse-unexecuted-confirmation',
@@ -311,10 +316,8 @@ try {
     check(
       'writer-revocation-reaches-stdio',
       (
-        await call(writer, 'library_prepare_note', {
-          kind: 'create',
-          parent: ready.parent,
-          text: 'Generated revoked',
+        await call(writer, 'library_prepare', {
+          items: [{ capability: 'note.create', parent: ready.parent, text: 'Generated revoked' }],
         })
       ).isError === true,
     );

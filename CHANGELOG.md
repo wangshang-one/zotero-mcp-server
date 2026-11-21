@@ -9,3 +9,4 @@
 - 2026-11-21: Z1a replaced the credential helper with private token files, reset the protocol and state formats to version 1, added per-client note write switches and simplified atomic state saves.
 - 2026-11-21: Z1b made note writes append-only for existing notes, ran saves on native approval, added per-note etags and reconciliation, bounded terminal history and increased note and request limits.
 - 2026-11-21: Z1b review fixes added HTML-safe text previews, sync-stable etags, per-client ledger quotas, a 2 MiB ledger cap, and client pause and cooldown in note reviews.
+- 2026-11-21: Z2 added durable note batches and etag-guarded undo, per-capability automatic opt-ins, mandatory group and user-note confirmation, and manual review when undo data cannot fit. Settings can undo paused or revoked clients’ changes, pausing clears automatic opt-ins, and batch history records the approval mode.

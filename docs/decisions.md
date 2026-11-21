@@ -32,3 +32,14 @@ Short, numbered and dated. A later decision may supersede an earlier one; the ea
     - Each client has rate and batch limits.
     - This supersedes the append-only limit of decision 18 for tier 2 note edits and the no-tags, no-batch, no-metadata limits of the base version.
 
+    **Z2 implementation note (2026-11-21).** Each batch uses distinct mutation targets so independent etag guards and inverses stay unambiguous. A confirmed inverse has no further inverse in Z2. Per-client capacity, retention and the current wire format are defined in the contract.
+20. **2026-11-21: Refine decision 19 (final permission scheme).** After review with the user:
+    - **Automatic execution is per capability, not per tier.** A model that reads untrusted full text can be prompt-injected, so each client enables automatic execution capability by capability. The expected first use is metrics notes and the `metrics`/`metrics/*`/`topic/*` tags for Laser Craft. Automatic execution starts off.
+    - **Editing metadata on existing items is tier 1 but never automatic.** Every batch shows before and after values. Word and LibreOffice citations refresh from these fields. The user does not use Better BibTeX, so there is no citation-key handling.
+    - **Any write inside a group library counts as tier 2**, whatever the capability, because collaborators see the change and undo cannot reach them.
+    - **No automatic execution without stored undo data.** If an operation's before-values do not fit the undo storage, it requires confirmation.
+    - **Note provenance comes from the operation log.** A note the client created and nobody else changed (its etag equals the client's last after-etag) stays tier 1 for that client. Once the user or anyone else edits it, it is the user's note and further changes are tier 2.
+    - **Adding items by identifier** fetches metadata only, with no PDF download unless a later decision allows it. It checks for duplicates (DOI or ISBN match) before creating.
+
+    **Z2 review note (2026-11-21).** A client-requested tier 2 batch, including MCP undo, requires Tier 2 allowed and per-item approval. Pausing client writes clears the client's automatic capability choices. Zotero settings can confirm undo from retained history after pause, revocation or quota exhaustion. Native identity and after-etag checks still apply. A second review fix: pausing also turns Tier 2 allowed off, and retention keeps batches that still have undoable items ahead of cancelled, failed, expired or fully undone ones, so neither a pause nor a burst of junk batches evicts undo records; settings history caps finished batches only.
+
