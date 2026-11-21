@@ -14,6 +14,7 @@ import {
 } from '../shared/capability-catalog.sys.mjs';
 import {
   LibraryOperations,
+  describeChange,
   type OperationAdapter,
   type OperationResult,
 } from '../shared/note-mutation.sys.mjs';
@@ -32,6 +33,7 @@ import {
   beforeBytes,
   historyPreviewBytes,
   reservedBytes,
+  validateLog,
   type OperationLog,
 } from '../shared/operation-log.sys.mjs';
 import { libraryBinding, noteEtag } from '../shared/library-read-contract.sys.mjs';
@@ -44,6 +46,14 @@ import {
   identifierInput,
 } from '../shared/item-identifier.sys.mjs';
 import { MAX_CREATORS, METADATA_PREVIEW_LENGTH } from '../shared/item-metadata.sys.mjs';
+import {
+  METRICS_WRITE,
+  metricGrid,
+  parseMetrics,
+  renderMetrics,
+  type MetricResult,
+} from '../shared/metrics-codec.sys.mjs';
+import { definitionsHTML, definitionsTag, grid, result, topic, topicTag } from './metrics-fixture.js';
 import { NativeNoteAdapter } from '../shared/note-native.sys.mjs';
 import { createNoteReadHost } from '../shared/note-read-host.sys.mjs';
 import { hostFixture, libraryFixture, pairingRuntime } from './library-fixture.js';
@@ -658,7 +668,15 @@ test('capabilities declare a tier, object set, input schema and reversible strat
   }
   assert.deepEqual(
     capabilityCatalog.filter(isWriteCapability).map((entry) => entry.id),
-    ['note.create', 'note.append', 'note.replace', ...libraryChangeIds, 'metadata.edit', ADD_BY_IDENTIFIER],
+    [
+      'note.create',
+      'note.append',
+      'note.replace',
+      ...libraryChangeIds,
+      'metadata.edit',
+      ADD_BY_IDENTIFIER,
+      METRICS_WRITE,
+    ],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
   const futureMetadata = {
@@ -666,6 +684,447 @@ test('capabilities declare a tier, object set, input schema and reversible strat
     id: 'metadata.edit',
   };
   assert.equal(allowsAutomatic(futureMetadata), false);
+});
+
+function metricsFixture(allowTier2 = true) {
+  const f = nativeFixture(allowTier2);
+  for (const item of [f.parent, f.first, f.second, f.read.items.get(14)]) f.enableItem(item);
+  const definitions = f.read.add(725, 'note');
+  definitions.tags = [definitionsTag, topicTag];
+  definitions.getNote = () => definitionsHTML;
+  f.enableItem(definitions);
+  const write = (results: MetricResult[] = [result()], note?: any, parent = f.parent) => ({
+    capability: METRICS_WRITE,
+    parent: f.identity(parent),
+    topic,
+    results,
+    ...(note ? { note: { item: f.identity(note), baseEtag: f.append(note).baseEtag } } : {}),
+  });
+  const tags = () => [...f.parent.manualTags].sort();
+  return { ...f, definitions, write, tags };
+}
+
+test('metrics create and replace use opt-in automation and support guarded undo with exact HTML and tags', async (t) => {
+  const f = metricsFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const tags = f.tags();
+  const creation = await f.prepare([f.write()]);
+  assert.equal(creation.state, 'pending');
+  assert.equal(creation.items[0]?.tier, 1);
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.metrics, { before: null, after: grid() });
+  const created = await f.confirm(creation);
+  assert.equal(created.approval, 'user');
+  assert.equal(created.items[0]?.undoState, 'available');
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const before = note.getNote();
+  assert.deepEqual(f.tags(), [
+    ['metrics', 0],
+    ['metrics/unreviewed', 0],
+    ['public', 0],
+    [topicTag, 0],
+  ]);
+
+  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  const replacement = await f.prepare([f.write([result('R2')], note)]);
+  const saved = await f.engine.status(f.client, replacement.batchId);
+  assert.equal(saved.state, 'committed');
+  assert.equal(saved.approval, 'automatic');
+  assert.equal(saved.items[0]?.tier, 1);
+  const details = (await f.engine.describeBatch(f.client, saved.batchId)).get(
+    saved.items[0]!.itemId,
+  )?.details;
+  assert.ok(details && 'metrics' in details);
+  assert.deepEqual(details.metrics.preview, { before: grid(), after: grid('R2') });
+  assert.deepEqual(metricGrid(parseMetrics(note.getNote()).table!), grid('R2'));
+  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+  const undo = await f.undo({ batchId: replacement.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), before);
+  const inverse = await f.undo({ batchId: creation.batchId });
+  assert.equal((await f.confirm(inverse)).state, 'committed');
+  assert.equal(note.deleted, true);
+  assert.deepEqual(f.tags(), tags);
+  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+});
+
+test('metrics preserve reviewed cells and protect notes and tags from model review', async (t) => {
+  const f = metricsFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.write([result(), result('R2')])]));
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const baseline = grid('R1', 'corrected').map((row, i) => [...row, grid('R2')[i]![1]!]);
+  baseline[5]![1] = '12.50';
+  const prefix = '<div data-schema-version="9"><p>User heading</p>';
+  const suffix = '<p>User footer</p></div>';
+  const userHTML = prefix + renderMetrics(baseline) + suffix;
+  f.update(note, userHTML);
+  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  await assert.rejects(f.prepare([f.write([result('R3')], note)]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  for (const results of [[result('R1', 'corrected', 15)], [result('R1')], [result('R4', 'reviewed')]]) {
+    await assert.rejects(f.prepare([f.write(results, note)]), { code: 'FORBIDDEN' });
+  }
+  for (const capability of ['item.tag.add', 'item.tag.remove']) {
+    for (const tag of [definitionsTag, 'metrics/reviewed'])
+      await assert.rejects(f.prepare([{ capability, item: f.identity(f.parent), tag }]), {
+        code: 'FORBIDDEN',
+      });
+  }
+  for (const target of [note, f.definitions]) {
+    for (const capability of ['note.append', 'note.replace'])
+      await assert.rejects(f.prepare([{ ...f.append(target), capability }]), { code: 'FORBIDDEN' });
+  }
+  await assert.rejects(
+    f.prepare([{ capability: 'item.tag.remove', item: f.identity(f.definitions), tag: topicTag }]),
+    { code: 'FORBIDDEN' },
+  );
+  await assert.rejects(f.prepare([f.write([result()], f.definitions)]), { code: 'FORBIDDEN' });
+  await assert.rejects(f.prepare([{ ...f.write(), tags: ['metrics/reviewed'] }]), { code: 'INVALID_INPUT' });
+  f.parent.manualTags.set('metrics/unreviewed', 1);
+  f.parent.commitOutside();
+  const replacement = await f.prepare([f.write([], note)]);
+  assert.equal(replacement.state, 'pending');
+  assert.equal(replacement.items[0]?.tier, 2);
+  assert.equal((await f.confirm(replacement)).approval, 'user');
+  const expected = grid('R1', 'corrected');
+  expected[5]![1] = '12.50';
+  assert.equal(note.getNote(), prefix + renderMetrics(expected) + suffix);
+  assert.deepEqual(f.tags(), [
+    ['metrics', 0],
+    ['metrics/reviewed', 0],
+    ['public', 0],
+    [topicTag, 0],
+  ]);
+  f.parent.manualTags.set('metrics/reviewed', 1);
+  f.parent.commitOutside();
+  const stale = await f.undo({ batchId: replacement.batchId });
+  assert.equal((await f.confirm(stale)).state, 'conflict');
+  f.parent.manualTags.set('metrics/reviewed', 0);
+  f.parent.commitOutside();
+  const undo = await f.undo({ batchId: replacement.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(note.getNote(), userHTML);
+  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 1);
+});
+
+test('metrics writes preserve exact reviewed cell HTML and reject changes made by native save', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.write()]));
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const citation =
+    '<span class="citation" data-citation="{}"><span class="citation-item">(Author, 2026)</span></span>';
+  const annotation = '<a data-annotation="{}" href="zotero://open-pdf/library/items/ABCDEFGH">Fig. 1</a>';
+  const original = renderMetrics(grid('R1', 'reviewed'))
+    .replace('<p>R1</p>', '<p><strong>R1</strong></p>')
+    .replace('p. 2, Fig. 1', citation + ' ' + annotation)
+    .replace('Generated result', 'first line\nsecond line')
+    .replace('<td><p>12.5</p></td>', '<td class="reviewed-cell"><p>12.5 × 10<sup>2</sup></p></td>');
+  f.update(note, original);
+  const next = result('R2');
+  const replacement = await f.prepare([
+    f.write([{ ...next, fields: { ...next.fields, quote: '<sup>literal</sup>' } }], note),
+  ]);
+  assert.equal((await f.confirm(replacement)).state, 'committed');
+  const saved = note.getNote();
+  assert.match(saved, /&lt;sup&gt;literal&lt;\/sup&gt;/);
+  const before = parseMetrics(original).table!;
+  const after = parseMetrics(saved).table!;
+  assert.deepEqual(after.ids, ['R1', 'R2']);
+  assert.deepEqual(
+    after.cellHTML.map((row) => row[1]),
+    before.cellHTML.map((row) => row[1]),
+  );
+  assert.match(saved, /first line\nsecond line/);
+  const setNote = note.setNote;
+  note.setNote = (html: string) => setNote(html.replace('<sup>2</sup>', '2'));
+  const altered = await f.prepare([f.write([result('R3')], note)]);
+  assert.equal((await f.confirm(altered)).state, 'unknown');
+  assert.equal((await f.engine.status(f.client, altered.batchId)).state, 'failed');
+  assert.equal(note.getNote(), saved);
+});
+
+test('adding unreviewed metrics removes the review tag only after tier 2 approval and undo restores its type', async (t) => {
+  const f = metricsFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  f.parent.addTag('metrics/reviewed', 1);
+  f.parent.commitOutside();
+  await assert.rejects(f.prepare([f.write()]), { code: 'FORBIDDEN' });
+  await f.engine.setClientTier2(f.client, true);
+  const prepared = await f.prepare([f.write()]);
+  assert.equal(prepared.state, 'pending');
+  assert.equal(prepared.items[0]?.tier, 2);
+  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 1);
+  const preview = f.engine.pending()[0]!.items[0]!;
+  assert.ok(preview.details);
+  const changes = describeChange(preview.target, preview.capability, preview.reverses, preview.details);
+  assert.ok(
+    changes.fields.some(
+      ({ label, text }) => label === 'zmp-change-tags-removed' && text === 'metrics/reviewed',
+    ),
+  );
+  const committed = await f.confirm(prepared);
+  assert.equal(committed.state, 'committed');
+  assert.equal(committed.approval, 'user');
+  assert.equal(f.parent.manualTags.has('metrics/reviewed'), false);
+  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 0);
+  const valid = f.snapshot();
+  assert.deepEqual(validateLog(valid, f.ports.instanceId, capabilityCatalog), valid);
+  for (const corrupt of [
+    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
+      row.tier = 1;
+    },
+    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
+      assert.ok(row.details && 'metrics' in row.details);
+      row.details.metrics.afterTags.push(['topic/another', 0]);
+    },
+    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
+      assert.ok(row.details && 'metrics' in row.details);
+      row.details.metrics.beforeTags = Array(5).fill(['metrics/reviewed', 1]);
+    },
+  ]) {
+    const invalid = structuredClone(valid);
+    corrupt(invalid.clients[0]!.batches[0]!.items[0]!);
+    assert.throws(() => validateLog(invalid, f.ports.instanceId, capabilityCatalog), {
+      code: 'STATE_STORE_UNAVAILABLE',
+    });
+  }
+  const undo = await f.undo({ batchId: committed.batchId });
+  assert.equal((await f.confirm(undo)).state, 'committed');
+  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 1);
+  assert.equal(f.parent.manualTags.has('metrics/unreviewed'), false);
+  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+});
+
+test('generic tag operations and inverses protect metrics tags and normalized topics', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const tag = (tag: string, action = 'add') => ({
+    capability: 'item.tag.' + action,
+    item: f.identity(f.parent),
+    tag,
+  });
+  for (const spelling of [
+    'metrics',
+    'METRICS',
+    'met\u00adrics',
+    'metr\u200cics/Future',
+    'Me\u200Dtrics/reviewed',
+    'me\u034ftrics',
+    'me\ufe0ftrics',
+    'me\u{e0100}trics/custom',
+    'me\u115ftrics',
+    'me\u0301trics',
+    'm\u00e9trics',
+    'ＭＥＴＲＩＣＳ／custom',
+    'metrics/custom',
+  ]) {
+    for (const action of ['add', 'remove'])
+      await assert.rejects(f.prepare([tag(spelling, action)]), { code: 'FORBIDDEN' });
+  }
+  const seed = await f.confirm(await f.prepare([tag(topicTag)]));
+  await assert.rejects(f.prepare([f.write(), tag('To\u200dpic/other')]), { code: 'INVALID_INPUT' });
+  assert.equal((await f.confirm(await f.prepare([f.write()]))).state, 'committed');
+  for (const change of [
+    tag('metrics/unreviewed', 'remove'),
+    tag('topic/other'),
+    tag('TO\u200cPIC/other'),
+    tag('ＴＯＰＩＣ／other'),
+    tag('t\u034fopic/other'),
+    tag(topicTag, 'remove'),
+  ])
+    await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
+  const crossScript = 't\u043epic/example';
+  assert.equal((await f.confirm(await f.prepare([tag(crossScript)]))).state, 'committed');
+  assert.equal(f.parent.manualTags.has(crossScript), true);
+  await assert.rejects(f.undo({ batchId: seed.batchId }), { code: 'FORBIDDEN' });
+  f.parent.addTag('topic/other', 0);
+  f.parent.commitOutside();
+  await assert.rejects(f.prepare([f.write()]), { code: 'INVALID_INPUT' });
+});
+
+test('definitions changes preserve protected rows and list dropped unreviewed rows in native review', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.write([result('R1'), result('R2'), result('R3')])]));
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const prior = grid('R1', 'reviewed').map((row, i) => [
+    ...row,
+    grid('R2')[i]![1]!,
+    grid('R3', 'rejected')[i]![1]!,
+  ]);
+  prior[2]![3] = '';
+  prior[3]![1] = 'quoted first line\nquoted second line';
+  prior[3]![3] = '';
+  prior[4]![3] = '';
+  prior[5]![1] = '12.50 original';
+  prior[5]![3] = '';
+  prior.push(['historical', 'legacy text', '', '']);
+  prior.push(['obsolete one', '', 'old draft', ''], ['obsolete two', '', 'old draft', '']);
+  prior.push(['annotated historical row', '', 'old draft', '']);
+  const emptyAnnotation = '<td><p><span data-annotation="{}"></span></p></td>';
+  f.update(
+    note,
+    renderMetrics(prior).replace(
+      '<td><p>annotated historical row</p></td><td><p></p></td>',
+      '<td><p>annotated historical row</p></td>' + emptyAnnotation,
+    ),
+  );
+  f.definitions.getNote = () =>
+    definitionsHTML
+      .replace('<td>W</td>', '<td>mW</td>')
+      .replace('<td>no</td><td>Context', '<td>yes</td><td>Context');
+  const next = result('R4');
+  const offered = { ...next, fields: { ...next.fields, comment: 'new requirement' } };
+  await assert.rejects(
+    f.prepare([f.write([{ ...offered, fields: { ...offered.fields, historical: 'x' } }], note)]),
+    { code: 'INVALID_INPUT' },
+  );
+  const replacement = await f.prepare([f.write([offered], note)]);
+  const preview = f.engine.pending()[0]!.items[0]!;
+  assert.ok(preview.details);
+  const changes = describeChange(preview.target, preview.capability, preview.reverses, preview.details);
+  assert.ok(
+    changes.fields.some(
+      ({ label, text }) =>
+        label === 'zmp-change-metrics-rows-removed' && text === 'obsolete one, obsolete two, R2',
+    ),
+  );
+  assert.equal((await f.confirm(replacement)).state, 'committed');
+  const saved = metricGrid(parseMetrics(note.getNote()).table!);
+  assert.deepEqual(saved[0], ['Metrics v1', 'R1', 'R3', 'R4']);
+  assert.deepEqual(
+    saved.find(([label]) => label === 'power (W)'),
+    ['power (W)', '12.50 original', '', ''],
+  );
+  assert.deepEqual(
+    saved.find(([label]) => label === 'power (mW)'),
+    ['power (mW)', '', '', '12.5'],
+  );
+  assert.deepEqual(
+    saved.find(([label]) => label === 'historical'),
+    ['historical', 'legacy text', '', ''],
+  );
+  assert.equal(saved.find(([label]) => label === 'quote')?.[1], 'quoted first line\nquoted second line');
+  assert.equal(saved.find(([label]) => label === 'quote')?.[2], '');
+  assert.ok(note.getNote().includes(emptyAnnotation));
+});
+
+test('metrics writes use sibling statuses and refuse conflicting parent mutations in a batch', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const create = async () => {
+    const committed = await f.confirm(await f.prepare([f.write()]));
+    return f.durable.get(committed.items[0]!.target!.key)!.item;
+  };
+  const first = await create();
+  const sibling = await create();
+  f.update(first, renderMetrics(grid('R1', 'reviewed')));
+  const removePending = f.write([], first);
+  await assert.rejects(f.prepare([removePending, f.write()]), { code: 'INVALID_INPUT' });
+  await assert.rejects(
+    f.prepare([
+      removePending,
+      {
+        capability: 'item.tag.remove',
+        item: f.identity(f.parent),
+        tag: 'topic/other',
+      },
+    ]),
+    { code: 'FORBIDDEN' },
+  );
+  const committed = await f.confirm(await f.prepare([removePending]));
+  assert.equal(committed.state, 'committed');
+  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 0);
+  const stale = await f.prepare([f.write([], first)]);
+  f.update(sibling, renderMetrics(grid('R1', 'rejected')));
+  assert.equal((await f.confirm(stale)).state, 'conflict');
+  const replace = await f.confirm(await f.prepare([f.write([], first)]));
+  assert.equal(replace.state, 'committed');
+  assert.equal(f.parent.manualTags.has('metrics/unreviewed'), false);
+  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 0);
+});
+
+test('metrics group writes remain individually confirmed and approval rechecks definitions', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const both = libraryBinding({ ...binding.scope, libraries: [1, 2] }, [
+    ...binding.identities,
+    { libraryID: 2, type: 'group', groupID: 200 },
+  ]);
+  f.setAccess(both);
+  await f.engine.setClientWrite(f.client, true, both);
+  await f.engine.setClientTier2(f.client, true);
+  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  f.read.z.Libraries.get(2).editable = true;
+  const group = f.enableItem(f.read.add(726, 'journalArticle', 2));
+  const tagLookup = f.read.z.Tags.getTagItems;
+  const lookups: number[] = [];
+  f.read.z.Tags.getTagItems = (...args: [number, string]) => {
+    lookups.push(args[0]);
+    return tagLookup(...args);
+  };
+  const writeGroup = () => f.write([result()], undefined, group);
+  await assert.rejects(f.prepare([writeGroup()]), { code: 'INVALID_INPUT' });
+  const groupDefinition = (id: number) => {
+    const note = f.read.add(id, 'note', 2);
+    note.tags = [definitionsTag, topicTag];
+    note.getNote = () => definitionsHTML;
+    return f.enableItem(note);
+  };
+  const definitions = groupDefinition(727);
+  const batch = await f.prepare([writeGroup()]);
+  assert.equal(batch.state, 'pending');
+  assert.equal(batch.items[0]?.tier, 2);
+  const original = definitions.getNote;
+  definitions.getNote = () => definitionsHTML.replace('Output power', 'Updated definition');
+  assert.equal((await f.confirm(batch)).state, 'conflict');
+  definitions.getNote = original;
+  const next = await f.prepare([writeGroup()]);
+  const preparedLookups = lookups.length;
+  assert.equal((await f.confirm(next)).approval, 'user');
+  assert.ok(lookups.length > preparedLookups);
+  assert.deepEqual([...new Set(lookups)], [2]);
+  assert.equal(group.manualTags.has('metrics/unreviewed'), true);
+  const duplicate = await f.prepare([writeGroup()]);
+  groupDefinition(728).getNote = () => assert.fail('approval must not read duplicate definitions content');
+  const refused = await f.confirm(duplicate);
+  assert.equal(refused.state, 'conflict');
+  assert.equal(refused.items[0]?.failureCode, 'STATE_CHANGED');
+  await assert.rejects(f.prepare([writeGroup()]), { code: 'INVALID_INPUT' });
+  const personal = await f.prepare([f.write()]);
+  assert.equal((await f.engine.status(f.client, personal.batchId)).state, 'committed');
+});
+
+test('metrics reconcile a committed transaction and roll back a partial note and tags write', async (t) => {
+  const f = metricsFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const tags = f.tags();
+  const first = await f.prepare([f.write()]);
+  f.mode('second-save-fails');
+  assert.equal((await f.confirm(first)).state, 'unknown');
+  assert.deepEqual(f.tags(), tags);
+  assert.equal(f.durable.has(first.items[0]!.target!.key), false);
+  assert.equal((await f.engine.status(f.client, first.batchId)).state, 'failed');
+  const second = await f.prepare([f.write()]);
+  f.mode('post-commit-error');
+  assert.equal((await f.confirm(second)).state, 'unknown');
+  f.mode('normal');
+  assert.equal((await f.engine.status(f.client, second.batchId)).state, 'committed');
+  assert.equal(
+    f.tags().some(([tag]) => tag === 'metrics/unreviewed'),
+    true,
+  );
 });
 
 const identifierAdd = (type: string, value: string, library = 1) => ({
@@ -1377,12 +1836,12 @@ const z3aScenarios = {
   'item.tag.add': {
     input: (f: ReturnType<typeof nativeFixture>, target: any) => ({
       item: f.identity(target),
-      tag: ' metrics ',
+      tag: ' project-a ',
     }),
     setup: (_f: ReturnType<typeof nativeFixture>, _target: any) => {},
-    state: (_f: ReturnType<typeof nativeFixture>, target: any) => target.manualTags.get('metrics') ?? null,
+    state: (_f: ReturnType<typeof nativeFixture>, target: any) => target.manualTags.get('project-a') ?? null,
     outside: (_f: ReturnType<typeof nativeFixture>, target: any) => {
-      target.manualTags.set('metrics', 1);
+      target.manualTags.set('project-a', 1);
       target.commitOutside();
     },
     before: null,
@@ -1390,14 +1849,14 @@ const z3aScenarios = {
     noOp: 'TAG_ALREADY_PRESENT',
   },
   'item.tag.remove': {
-    input: (f, target) => ({ item: f.identity(target), tag: 'metrics' }),
+    input: (f, target) => ({ item: f.identity(target), tag: 'project-a' }),
     setup: (_f, target) => {
-      target.manualTags.set('metrics', 0);
+      target.manualTags.set('project-a', 0);
       target.commitOutside();
     },
-    state: (_f, target) => target.manualTags.get('metrics') ?? null,
+    state: (_f, target) => target.manualTags.get('project-a') ?? null,
     outside: (_f, target) => {
-      target.manualTags.set('metrics', 1);
+      target.manualTags.set('project-a', 1);
       target.commitOutside();
     },
     before: 0,
@@ -1533,13 +1992,13 @@ test('tag and membership pairs are independent and share a transaction with note
   await f.ready();
   const a = f.enableItem(f.read.add(720));
   const b = f.enableItem(f.read.add(721));
-  const tag = { capability: 'item.tag.add', item: f.identity(a), tag: 'metrics' };
+  const tag = { capability: 'item.tag.add', item: f.identity(a), tag: 'project-a' };
   const membership = {
     capability: 'collection.item.add',
     collection: f.identity(f.nested),
     item: f.identity(a),
   };
-  await assert.rejects(f.prepare([tag, { ...tag, tag: ' metrics ' }]), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.prepare([tag, { ...tag, tag: ' project-a ' }]), { code: 'INVALID_INPUT' });
   await assert.rejects(f.prepare([membership, membership]), { code: 'INVALID_INPUT' });
   await assert.rejects(f.prepare([{ ...tag, capability: 'item.tag.remove', tag: 'not present' }]), {
     code: 'TAG_ABSENT',
@@ -1554,7 +2013,7 @@ test('tag and membership pairs are independent and share a transaction with note
   const batch = await f.prepare([
     f.create,
     tag,
-    { ...tag, tag: 'metrics/reviewed' },
+    { ...tag, tag: 'project-b' },
     membership,
     { ...membership, item: f.identity(b) },
   ]);
@@ -1563,8 +2022,8 @@ test('tag and membership pairs are independent and share a transaction with note
   assert.equal(result.state, 'committed');
   assert.equal(f.transactions(), 1);
   assert.equal(f.saves(), 5);
-  assert.equal(a.manualTags.get('metrics'), 0);
-  assert.equal(a.manualTags.get('metrics/reviewed'), 0);
+  assert.equal(a.manualTags.get('project-a'), 0);
+  assert.equal(a.manualTags.get('project-b'), 0);
   assert.deepEqual(a.collectionIDs, [f.nested.id]);
   assert.deepEqual(b.collectionIDs, [f.nested.id]);
 });
@@ -1576,7 +2035,7 @@ test('group tag and collection targets require Tier 2; cross-library references 
   const group = f.enableItem(f.read.add(720, 'journalArticle', 2));
   const personal = f.enableItem(f.read.add(721));
   f.read.z.Libraries.get(2).editable = true;
-  const tag = { capability: 'item.tag.add', item: f.identity(group), tag: 'metrics' };
+  const tag = { capability: 'item.tag.add', item: f.identity(group), tag: 'project-a' };
   const rename = {
     capability: 'collection.rename',
     collection: f.identity(f.groupCollection),
@@ -1621,7 +2080,7 @@ test('a changed membership reports its own conflict and a native save failure ro
   t.after(() => f.engine.close());
   await f.ready();
   const item = f.enableItem(f.read.add(720));
-  const tag = { capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' };
+  const tag = { capability: 'item.tag.add', item: f.identity(item), tag: 'project-a' };
   const membership = {
     capability: 'collection.item.add',
     collection: f.identity(f.nested),
@@ -1643,14 +2102,14 @@ test('a changed membership reports its own conflict and a native save failure ro
   const retry = await f.prepare([tag, { ...membership, capability: 'collection.item.remove' }]);
   assert.equal((await f.confirm(retry)).state, 'unknown');
   assert.equal((await f.engine.status(f.client, retry.batchId)).state, 'failed');
-  assert.equal(item.manualTags.has('metrics'), false);
+  assert.equal(item.manualTags.has('project-a'), false);
   assert.deepEqual(item.collectionIDs, [f.nested.id]);
   f.mode('post-commit-error');
   const committed = await f.prepare([tag, { ...membership, capability: 'collection.item.remove' }]);
   assert.equal((await f.confirm(committed)).state, 'unknown');
   f.mode('normal');
   assert.equal((await f.engine.status(f.client, committed.batchId)).state, 'committed');
-  assert.equal(item.manualTags.get('metrics'), 0);
+  assert.equal(item.manualTags.get('project-a'), 0);
   assert.deepEqual(item.collectionIDs, []);
 });
 
@@ -1685,7 +2144,7 @@ test('notes and attachments can carry manual tags, and child items cannot be fil
   const note = f.enableItem(f.first);
   const attachment = f.enableItem(f.read.add(720, 'attachment', 1, f.parent.id));
   const annotation = f.enableItem(f.read.add(721, 'annotation', 1, attachment.id));
-  const tag = (item: any) => ({ capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' });
+  const tag = (item: any) => ({ capability: 'item.tag.add', item: f.identity(item), tag: 'project-a' });
   const batch = await f.prepare([f.append(note), tag(note), tag(attachment)]);
   await assert.rejects(f.prepare([tag(annotation)]), { code: 'INVALID_INPUT' });
   await assert.rejects(
@@ -1698,8 +2157,8 @@ test('notes and attachments can carry manual tags, and child items cannot be fil
   assert.equal((await f.confirm(batch)).state, 'unknown');
   f.mode('normal');
   assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'committed');
-  assert.equal(note.manualTags.get('metrics'), 0);
-  assert.equal(attachment.manualTags.get('metrics'), 0);
+  assert.equal(note.manualTags.get('project-a'), 0);
+  assert.equal(attachment.manualTags.get('project-a'), 0);
 });
 
 test('a collection create refuses an occupied key and reconciliation can identify a committed trash inverse', async (t) => {
@@ -1732,7 +2191,7 @@ test('an own-note tag continues provenance for automatic append and create undo 
   assert.equal((await f.confirm(creation)).state, 'committed');
   const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   const before = f.append(note).baseEtag;
-  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'project-a' }]);
   assert.equal((await f.confirm(tag)).state, 'committed');
   const after = f.append(note).baseEtag;
   assert.notEqual(before, after);
@@ -1762,7 +2221,7 @@ test('a saved outside edit between creation and tagging breaks provenance and bl
   await f.confirm(creation);
   const note = f.durable.get(creation.items[0]!.target!.key)!.item;
   f.update(note, '<p>Outside edit</p>');
-  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'project-a' }]);
   assert.equal((await f.confirm(tag)).state, 'committed');
   await assert.rejects(f.prepare([f.append(note)]), { code: 'FORBIDDEN' });
   await f.engine.setClientTier2(f.client, true);
@@ -1783,12 +2242,12 @@ test('an append inverse follows its own tag changes and restores the prior body'
   const original = note.getNote();
   const appended = await f.prepare([f.append(note)]);
   await f.confirm(appended);
-  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'metrics' }]);
+  const tag = await f.prepare([{ capability: 'item.tag.add', item: f.identity(note), tag: 'project-a' }]);
   await f.confirm(tag);
   const undo = await f.undo({ batchId: appended.batchId });
   assert.equal((await f.confirm(undo)).state, 'committed');
   assert.equal(note.getNote(), original);
-  assert.equal(note.manualTags.get('metrics'), 0);
+  assert.equal(note.manualTags.get('project-a'), 0);
 });
 
 test('standalone note membership advances the append undo guard without reverting membership', async (t) => {
@@ -1911,7 +2370,7 @@ test('a native rollback refreshes touched caches and unregisters a collection cr
   const batch = await f.prepare([
     { capability: 'collection.create', library: 1, parent: f.identity(f.nested), name: 'Child' },
     { capability: 'collection.item.add', collection: f.identity(f.nested), item: f.identity(item) },
-    { capability: 'item.tag.add', item: f.identity(item), tag: 'metrics' },
+    { capability: 'item.tag.add', item: f.identity(item), tag: 'project-a' },
   ]);
   let writes = 0;
   f.afterNativeSave(async () => {
@@ -1921,7 +2380,7 @@ test('a native rollback refreshes touched caches and unregisters a collection cr
   assert.deepEqual(f.unloadedCollections, [1001]);
   assert.equal(f.read.collections.has(1001), false);
   assert.deepEqual(item.collectionIDs, []);
-  assert.equal(item.manualTags.has('metrics'), false);
+  assert.equal(item.manualTags.has('project-a'), false);
   assert.equal((await f.engine.status(f.client, batch.batchId)).state, 'failed');
 });
 

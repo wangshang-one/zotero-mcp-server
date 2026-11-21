@@ -14,10 +14,13 @@ import {
 import {
   allowsAutomatic,
   capabilityCatalog,
+  metricsChange,
   validateWrite,
   writeCapability,
   type Capability,
 } from './capability-catalog.sys.mjs';
+import { METRICS_WRITE, metricsReviewChanged, type MetricsPreview } from './metrics-codec.sys.mjs';
+import type { MetricsDefinitionGuard } from './metrics-native.sys.mjs';
 import {
   libraryItem,
   validateLibraryBinding,
@@ -48,6 +51,7 @@ import {
   identifierRefusal,
   independentTargets,
   itemKey,
+  itemNoteEffect,
   mutationKey,
   reservedBytes,
   targetsItem,
@@ -69,7 +73,13 @@ import {
 
 type Subject = { libraryID: number; key?: string };
 export type Command =
-  | { capability: string; subject: Subject; input: unknown; source?: never }
+  | {
+      capability: string;
+      subject: Subject;
+      input: unknown;
+      source?: never;
+      metricsLibraries?: readonly number[];
+    }
   | { capability: string; subject: LibraryItem; source: OperationItem; undoGuard?: string; input?: never };
 export type ChangePreview = {
   parentTitle: string | null;
@@ -80,6 +90,7 @@ export type ChangePreview = {
   metadata?: MetadataPreview[];
   identifierPreview?: IdentifierPreview;
   identifierOmissions?: string;
+  metrics?: MetricsPreview;
 };
 export type OperationLabels = { itemTitle?: string; collectionPath?: string; previousName?: string };
 export function describeChange(
@@ -91,10 +102,46 @@ export function describeChange(
   metadata?: MetadataPreview[],
   identifierPreview?: IdentifierPreview,
   identifierOmissions?: string,
+  metricsPreview?: MetricsPreview,
 ) {
   const title = labels?.itemTitle || (target && itemKey(target));
   const add = capability.endsWith('.add') !== !!reverses;
   const field = (label: string, text: string | null, html = false) => ({ label, text, html });
+  if ('metrics' in details) {
+    const { parent, topic, created, beforeTags, afterTags, preview } = details.metrics;
+    const added = afterTags.filter(([tag]) => !beforeTags.some(([previous]) => previous === tag));
+    const removed = beforeTags.filter(([tag]) => !afterTags.some(([next]) => next === tag));
+    const tables = metricsPreview ?? preview;
+    const afterRows = new Set(tables?.after?.slice(1).map(([label]) => label));
+    const removedRows =
+      tables?.before
+        ?.slice(1)
+        .map(([label]) => label)
+        .filter((label) => !afterRows.has(label)) ?? [];
+    const afterResults = new Set(tables?.after?.[0]?.slice(1));
+    const removedResults = tables?.before?.[0]?.slice(1).filter((id) => !afterResults.has(id)) ?? [];
+    const removedEntries = [...removedRows, ...removedResults];
+    return {
+      key: reverses
+        ? created
+          ? 'zmp-note-trash-created'
+          : 'zmp-note-restore'
+        : created
+          ? 'zmp-change-metrics-create'
+          : 'zmp-change-metrics-replace',
+      fields: [
+        field('zmp-change-item', labels?.itemTitle || itemKey(parent)),
+        field('zmp-change-metrics-topic', topic),
+        ...(added.length ? [field('zmp-change-tags-added', added.map(([tag]) => tag).join(', '))] : []),
+        ...(removed.length ? [field('zmp-change-tags-removed', removed.map(([tag]) => tag).join(', '))] : []),
+        ...(removedEntries.length
+          ? [field('zmp-change-metrics-rows-removed', removedEntries.join(', '))]
+          : []),
+      ],
+      metrics: tables,
+      previewMissing: !metricsPreview && !preview,
+    };
+  }
   if ('identifier' in details) {
     const { type, value } = details.identifier;
     const item = identifierPreview ?? details.preview;
@@ -176,6 +223,7 @@ export type PreparedChange = {
   afterHash: string;
   details?: WriteDetails;
   identifierMetadata?: IdentifierMetadata;
+  metricsDefinitionGuard?: MetricsDefinitionGuard;
   failureCode?: LookupFailure;
   preview: ChangePreview;
 };
@@ -184,6 +232,7 @@ type Work = {
   row: OperationItem;
   preview: ChangePreview;
   identifierMetadata?: IdentifierMetadata;
+  metricsDefinitionGuard?: MetricsDefinitionGuard;
 };
 export type AppliedChange = { afterHash: string; afterGuard: string; noteTransition?: NoteTransition };
 export interface OperationAdapter {
@@ -626,6 +675,10 @@ export class LibraryOperations {
           if (identifiers.has(key)) throw new BridgeError('INVALID_INPUT');
           identifiers.add(key);
         }
+        if (capability.id === METRICS_WRITE) {
+          const { note, parent } = metricsChange(input);
+          if (note && note.item.libraryID !== parent.libraryID) throw new BridgeError('FORBIDDEN');
+        }
         return {
           capability: capability.id,
           subject,
@@ -748,7 +801,7 @@ export class LibraryOperations {
         capability: source.capability,
         subject: source.target,
         source,
-        undoGuard: writeCapability(this.catalog, source.capability).noteEffect
+        undoGuard: itemNoteEffect(writeCapability(this.catalog, source.capability), source.details)
           ? this.noteChain(client, source.target, source.identity, source)
           : undefined,
       })),
@@ -763,7 +816,9 @@ export class LibraryOperations {
     return (
       !item.reverses &&
       undo !== 'none' &&
-      (!undo.storesBefore || item.before !== null) &&
+      (!undo.storesBefore ||
+        item.before !== null ||
+        !!(details && 'metrics' in details && details.metrics.created)) &&
       !(details && 'previousName' in details && details.previousName === null)
     );
   }
@@ -804,7 +859,9 @@ export class LibraryOperations {
         }
         continue;
       }
-      const note = rows.find((item) => writeCapability(this.catalog, item.capability).noteEffect);
+      const effect = (item: OperationItem) =>
+        itemNoteEffect(writeCapability(this.catalog, item.capability), item.details);
+      const note = rows.find(effect);
       const auxiliary = rows.filter((item) => targetsItem(item.details));
       if (note?.state === 'unknown' || auxiliary.some((item) => item.state === 'unknown')) return undefined;
       const recorded = auxiliary.flatMap((item) => (item.noteTransition ? [item.noteTransition] : []));
@@ -812,7 +869,7 @@ export class LibraryOperations {
       if (!transition) continue;
       if (recorded.some(({ before, after }) => before !== transition.before || after !== transition.after))
         return undefined;
-      const create = note && writeCapability(this.catalog, note.capability).noteEffect === 'create';
+      const create = note && effect(note) === 'create';
       // Ownership starts with a creation and cannot be recovered by tagging externally edited content.
       if (
         (!origin && note?.tier === 2) ||
@@ -876,8 +933,12 @@ export class LibraryOperations {
     const targets = new Set<string>();
     const identifiers = new Set<string>();
     check();
-    for (const [i, command] of commands.entries()) {
+    for (const [i, rawCommand] of commands.entries()) {
       const capability = policies[i]!;
+      const command =
+        rawCommand.capability === METRICS_WRITE && !rawCommand.source
+          ? { ...rawCommand, metricsLibraries: binding!.scope.libraries }
+          : rawCommand;
       const prepared = await this.ports.adapter
         .prepare(command, check, lookups?.get(i))
         .catch(async (error: unknown) => {
@@ -916,7 +977,10 @@ export class LibraryOperations {
         throw new BridgeError('FORBIDDEN');
       let details = prepared.details ?? null;
       const historyBytes = historyPreviewBytes(details);
-      if (command.source || previewBytes + historyBytes > BATCH_PREVIEW_BYTES)
+      if (
+        (command.source && command.capability !== METRICS_WRITE) ||
+        previewBytes + historyBytes > BATCH_PREVIEW_BYTES
+      )
         details = withoutHistoryPreview(details);
       else previewBytes += historyBytes;
       const key = mutationKey({ target: prepared.target, details });
@@ -929,10 +993,15 @@ export class LibraryOperations {
           identifiers.add(key);
         }
       }
-      const guardedNote = capability.noteEffect === 'edit';
+      const guardedNote = itemNoteEffect(capability, details) === 'edit';
+      const changesReview =
+        details &&
+        'metrics' in details &&
+        metricsReviewChanged(details.metrics.beforeTags, details.metrics.afterTags);
       const tier =
         identity.type === 'group' ||
         subjects[i]!.tier === 2 ||
+        changesReview ||
         (guardedNote && !this.ownsNote(client, prepared.target, identity, prepared.baseGuard))
           ? 2
           : 1;
@@ -963,7 +1032,13 @@ export class LibraryOperations {
         retainsBefore || capability.id === 'note.replace'
           ? prepared.preview
           : { ...prepared.preview, beforeHTML: null };
-      work.push({ command, row, preview, identifierMetadata: prepared.identifierMetadata });
+      work.push({
+        command,
+        row,
+        preview,
+        identifierMetadata: prepared.identifierMetadata,
+        metricsDefinitionGuard: prepared.metricsDefinitionGuard,
+      });
     }
     if (!independentTargets(work.map(({ row }) => row))) throw new BridgeError('INVALID_INPUT');
     return { work, binding };
@@ -1222,7 +1297,7 @@ export class LibraryOperations {
             rows.some(
               (row) =>
                 row.tier === 1 &&
-                writeCapability(this.catalog, row.capability).noteEffect === 'edit' &&
+                itemNoteEffect(writeCapability(this.catalog, row.capability), row.details) === 'edit' &&
                 !this.ownsNote(batch.client, row.target, row.identity, row.baseGuard),
             )
           )
@@ -1340,7 +1415,7 @@ export class LibraryOperations {
           undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
           failureCode,
           reverses,
-          ...(!details || 'replacement' in details
+          ...(!details || 'replacement' in details || 'metrics' in details
             ? {}
             : {
                 details:

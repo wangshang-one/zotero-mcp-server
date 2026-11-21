@@ -4,12 +4,20 @@ import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { isMetadataField, metadataNamePattern } from '../shared/item-metadata.sys.mjs';
 import {
   metadataFields,
+  libraryRowKey,
   projectLibraryResult,
   validateLibraryQuery,
   type LibraryQuery,
 } from '../shared/library-read-contract.sys.mjs';
 import { wireErrorCodes } from '../shared/bridge-protocol.sys.mjs';
 import { registerTrackerReadTools, type TrackerReadMCPReader } from './tracker-read-mcp.js';
+import {
+  metricsClientResultsSchema,
+  metricDefinitionsSchema,
+  metricIssuesSchema,
+  metricsResultsSchema,
+  metricsTopicSchema,
+} from './metrics-schema.js';
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   libraryID = count.min(1),
   key = z.string().regex(/^[A-Z0-9]{8}$/);
@@ -70,6 +78,18 @@ const rows = z.discriminatedUnion('type', [
       pageIndex: count.nullable(),
     })
     .strict(),
+  z.strictObject({
+    type: z.literal('metrics'),
+    item: identity,
+    note: identity.nullable(),
+    etag: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .nullable(),
+    topic: metricsTopicSchema.nullable(),
+    results: metricsResultsSchema,
+    issues: metricIssuesSchema,
+  }),
 ]);
 export const libraryOutputSchema = z
   .object({
@@ -85,6 +105,14 @@ export const libraryOutputSchema = z
         .strict(),
       z.object({ state: z.literal('present'), row: rows }).strict(),
       z.object({ state: z.literal('not-found') }).strict(),
+      z.strictObject({
+        state: z.literal('metrics-definitions'),
+        topic: metricsTopicSchema,
+        notes: z.array(identity).max(2),
+        definitions: metricDefinitionsSchema,
+        issues: metricIssuesSchema,
+      }),
+      z.strictObject({ state: z.literal('metrics-validation'), issues: metricIssuesSchema }),
       z
         .object({
           state: z.literal('unavailable'),
@@ -127,7 +155,9 @@ export function decodeLibraryResult(value: unknown, input: LibraryQuery, instanc
           ? [envelope.data.row]
           : [];
     const libraries = new Set(
-      rows.map((row) => (row.type === 'library' ? row.libraryID : row.item.libraryID)),
+      envelope.data.state === 'metrics-definitions'
+        ? envelope.data.notes.map(({ libraryID }) => libraryID)
+        : rows.map((row) => (row.type === 'library' ? row.libraryID : row.item.libraryID)),
     );
     const expected =
       'item' in query ? query.item.libraryID : 'libraryID' in query ? query.libraryID : undefined;
@@ -136,9 +166,7 @@ export function decodeLibraryResult(value: unknown, input: LibraryQuery, instanc
     if (('hasMore' in envelope.data && envelope.data.hasMore) !== (envelope.nextCursor !== undefined))
       throw new Error();
     if (envelope.data.state === 'page') {
-      const ids = rows.map((row) =>
-        row.type === 'library' ? String(row.libraryID).padStart(16, '0') : row.item.key,
-      );
+      const ids = rows.map(libraryRowKey);
       if (ids.some((id, i) => i > 0 && id <= ids[i - 1]!)) throw new Error();
       if (
         query.kind === 'children' &&
@@ -252,6 +280,51 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
       annotations,
     },
     (args, context) => call({ kind: 'children', ...args }, context.mcpReq.signal),
+  );
+  server.registerTool(
+    'metrics_definitions',
+    {
+      description:
+        'Read the user-maintained metrics field definitions for an approved topic. Reports missing, invalid or conflicting notes.',
+      inputSchema: z.strictObject({ topic: metricsTopicSchema }),
+      outputSchema: libraryOutputSchema,
+      annotations,
+    },
+    ({ topic }, context) => call({ kind: 'metrics-definitions', topic }, context.mcpReq.signal),
+  );
+  server.registerTool(
+    'metrics_list',
+    {
+      description:
+        'Page metrics notes for tagged papers, with typed results, issues and note etags. Requires approved note access. Collection selects direct members.',
+      inputSchema: z.strictObject({
+        ...page,
+        topic: metricsTopicSchema.optional(),
+        collection: identity.optional(),
+      }),
+      outputSchema: libraryOutputSchema,
+      annotations,
+    },
+    (args, context) => call({ kind: 'metrics-list', ...args }, context.mcpReq.signal),
+  );
+  server.registerTool(
+    'metrics_validate',
+    {
+      description: 'Check an existing metrics note or structured proposed results for a topic.',
+      inputSchema: z.union([
+        z.strictObject({ note: identity }),
+        z.strictObject({ topic: metricsTopicSchema, results: metricsClientResultsSchema }),
+      ]),
+      outputSchema: libraryOutputSchema,
+      annotations,
+    },
+    (args, context) =>
+      call(
+        'note' in args
+          ? { kind: 'metrics-validate', item: args.note }
+          : { kind: 'metrics-validate', ...args },
+        context.mcpReq.signal,
+      ),
   );
   server.registerTool(
     'library_text',

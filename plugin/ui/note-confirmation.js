@@ -35,9 +35,8 @@ window.addEventListener(
       const { describeChange } = ChromeUtils.importESModule(
         'resource://zotero-mcp-local/note-mutation.sys.mjs',
       );
-      const { operationField, renderOperationChange, renderMetadataChanges } = ChromeUtils.importESModule(
-        'resource://zotero-mcp-local/settings-ui.sys.mjs',
-      );
+      const { operationField, renderOperationChange, renderMetadataChanges, renderMetricsChanges } =
+        ChromeUtils.importESModule('resource://zotero-mcp-local/settings-ui.sys.mjs');
       const renderHTML = (html) => documentNotePreview(document, html);
       const addText = (section, key, text, highlighted = false) => {
         const heading = create('h3'),
@@ -80,6 +79,7 @@ window.addEventListener(
               item.metadata,
               item.identifierPreview,
               item.identifierOmissions,
+              item.metrics,
             ),
           );
         } else kind.textContent = item.capability;
@@ -114,6 +114,7 @@ window.addEventListener(
             true,
           );
         if (item.metadata) renderMetadataChanges(document, localize, section, item.metadata);
+        if (item.metrics) renderMetricsChanges(document, localize, section, item.metrics);
         if (item.text !== null)
           addText(section, 'zmp-note-addition-label', item.text, item.beforeHTML !== null);
         get('items').append(section);

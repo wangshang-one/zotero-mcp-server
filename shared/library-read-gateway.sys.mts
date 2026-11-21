@@ -7,6 +7,8 @@ import {
   validateLibraryQuery,
   intersectLibraryScope,
   projectLibraryResult,
+  isMetricsQuery,
+  libraryRowKey,
   type LibraryBinding,
   type LibraryIdentity,
   type LibraryScope,
@@ -140,13 +142,20 @@ export class LibraryReadGateway {
         JSON.stringify(current.identities.find((pin) => pin.libraryID === id)),
     );
     const libraryID =
-      'item' in query ? query.item.libraryID : 'libraryID' in query ? query.libraryID : undefined;
+      'item' in query
+        ? query.item.libraryID
+        : 'libraryID' in query
+          ? query.libraryID
+          : query.kind === 'metrics-list'
+            ? query.collection?.libraryID
+            : undefined;
     // Out-of-scope identity and nonexistent identity have the same remote result.
     if (libraryID !== undefined && !scope.libraries.includes(libraryID))
       return { unavailable: true as const };
     if (
       (query.kind === 'children' && query.content !== 'attachments' && !scope.notes) ||
       (query.kind === 'items' && ['note', 'annotation'].includes(query.itemType ?? '') && !scope.notes) ||
+      (isMetricsQuery(query) && !scope.notes) ||
       (query.kind === 'text' && !scope.text)
     )
       throw new BridgeError('FORBIDDEN');
@@ -248,13 +257,11 @@ export class LibraryReadGateway {
     if (data.state === 'page') {
       if (offset + data.rows.length > data.total || data.hasMore !== offset + data.rows.length < data.total)
         throw new BridgeError('INVALID_OUTPUT');
-      const rowKey = (row: (typeof data.rows)[number]) =>
-        row.type === 'library' ? String(row.libraryID).padStart(16, '0') : row.item.key;
       for (let i = 0; i < data.rows.length; i++) {
         const row = data.rows[i]!;
         if (
-          (i > 0 && rowKey(row) <= rowKey(data.rows[i - 1]!)) ||
-          (i === 0 && after !== undefined && rowKey(row) <= after)
+          (i > 0 && libraryRowKey(row) <= libraryRowKey(data.rows[i - 1]!)) ||
+          (i === 0 && after !== undefined && libraryRowKey(row) <= after)
         )
           throw new BridgeError('INVALID_OUTPUT');
         if ('libraryID' in query && 'item' in row && row.item.libraryID !== query.libraryID)
@@ -290,17 +297,7 @@ export class LibraryReadGateway {
         offset:
           offset + (data.state === 'page' ? data.rows.length : data.state === 'text' ? data.text.length : 0),
         api,
-        ...(data.state === 'page' && data.rows.length
-          ? {
-              after:
-                data.rows.at(-1)!.type === 'library'
-                  ? String(
-                      (data.rows.at(-1)! as Extract<(typeof data.rows)[number], { type: 'library' }>)
-                        .libraryID,
-                    ).padStart(16, '0')
-                  : (data.rows.at(-1)! as Exclude<(typeof data.rows)[number], { type: 'library' }>).item.key,
-            }
-          : {}),
+        ...(data.state === 'page' && data.rows.length ? { after: libraryRowKey(data.rows.at(-1)!) } : {}),
       });
       envelope.nextCursor = id;
     }

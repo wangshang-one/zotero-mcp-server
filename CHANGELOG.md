@@ -13,3 +13,4 @@
 - 2026-11-21: Z3a added reversible manual tag, collection membership, and collection create and rename operations, with scoped guards and automatic switches in a schema-2 operation log, continuous own-note provenance, and native cache recovery after rollback.
 - 2026-11-21: Z3b added reviewed metadata and creator edits, note replacement with provenance-based approval, and guarded undo and history previews for both.
 - 2026-11-21: Z3c added metadata-only DOI, ISBN, PMID and arXiv imports with DOI and ISBN duplicate refusal and guarded trash undo.
+- 2026-11-21: Z4 added scoped literature metrics reads, topic definitions, structured table writes with user-controlled review, atomic tag updates and guarded undo.

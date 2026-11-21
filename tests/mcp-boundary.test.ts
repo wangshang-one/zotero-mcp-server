@@ -6,6 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { createLibraryReadServer } from '../src/library-read-mcp.js';
 import { registerOperationTools } from '../src/note-mcp.js';
+import { result, topic } from './metrics-fixture.js';
 
 const stamp = { runtimeEpoch: 'd'.repeat(32), stateRevision: 1, monitoringRevision: 1, cacheRevision: 1 };
 const trackerPage = () => ({
@@ -131,6 +132,13 @@ test('operation tools validate the discriminated batch and send only their fixed
     collection,
     identifier: { type: 'doi', value: 'https://doi.org/10.1234/Generated' },
   };
+  const metrics = {
+    capability: 'metrics.write',
+    parent: target,
+    topic,
+    results: [result()],
+    note: { item: { ...target, key: 'NOTE0001' }, baseEtag: 'c'.repeat(64) },
+  };
   const changes = [
     item,
     { capability: 'note.append', item: target, baseEtag: 'a'.repeat(64), text: 'append' },
@@ -144,7 +152,7 @@ test('operation tools validate the discriminated batch and send only their fixed
         { creatorType: 'editor', name: 'Group' },
       ],
     },
-    { capability: 'item.tag.add', item: target, tag: ' metrics ' },
+    { capability: 'item.tag.add', item: target, tag: ' project-a ' },
     { capability: 'item.tag.remove', item: target, tag: 'topic/name' },
     { capability: 'collection.item.add', collection, item: target },
     { capability: 'collection.item.remove', collection, item: target },
@@ -153,6 +161,7 @@ test('operation tools validate the discriminated batch and send only their fixed
     { capability: 'collection.rename', collection, name: 'Renamed' },
     identifier,
     { ...identifier, identifier: { type: 'isbn', value: '0-306-40615-2' } },
+    metrics,
   ];
   const outputs = [
     { capability: 'note.create', target },
@@ -161,7 +170,7 @@ test('operation tools validate the discriminated batch and send only their fixed
     { capability: 'metadata.edit', target, details: { fields: ['DOI', 'extra', 'title'], creators: false } },
     { capability: 'metadata.edit', target, details: { fields: [], creators: true } },
     { capability: 'metadata.edit', target, details: { fields: ['DOI', 'extra', 'title'], creators: true } },
-    { capability: 'item.tag.add', target, details: { tag: 'metrics' } },
+    { capability: 'item.tag.add', target, details: { tag: 'project-a' } },
     { capability: 'item.tag.remove', target, details: { tag: 'topic/name' } },
     { capability: 'collection.item.add', target, details: { collection } },
     { capability: 'collection.item.remove', target, details: { collection } },
@@ -188,6 +197,7 @@ test('operation tools validate the discriminated batch and send only their fixed
       failureCode: 'DUPLICATE',
       details: { identifier: { type: 'isbn', value: '9780306406157' }, duplicateKey: target.key },
     },
+    { capability: metrics.capability, target },
   ];
   const batch = {
     schema: 'library.operation.batch.v1',
@@ -239,6 +249,18 @@ test('operation tools validate the discriminated batch and send only their fixed
     for (const [name, args] of [
       ['library_prepare', { items: [{ capability: 'trash.empty' }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
+      ['library_prepare', { items: [{ ...metrics, html: '<table></table>' }] }],
+      ['library_prepare', { items: [{ ...metrics, tags: ['metrics/reviewed'] }] }],
+      ['library_prepare', { items: [{ ...metrics, note: { ...metrics.note, baseEtag: 'bad' } }] }],
+      ['library_prepare', { items: [{ ...metrics, results: [{ ...result(), html: 'private' }] }] }],
+      [
+        'library_prepare',
+        { items: [{ ...metrics, results: [{ id: 'R1', fields: { power: { value: 1, unit: 'W' } } }] }] },
+      ],
+      [
+        'library_prepare',
+        { items: [{ ...metrics, results: [{ id: 'R1', fields: JSON.parse('{"__proto__":"x"}') }] }] },
+      ],
       ['library_prepare', { items: [{ ...identifier, saveAttachments: true }] }],
       [
         'library_prepare',
@@ -330,6 +352,86 @@ test('operation tools validate the discriminated batch and send only their fixed
     ] as const)
       assert.equal((await client.callTool({ name, arguments: args })).isError, true, name);
     assert.equal(seen.length, 4);
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test('metrics read tools map strict model arguments and project typed responses', async () => {
+  const seen: unknown[] = [];
+  const parent = { libraryID: 1, key: 'ABCDEFGH' };
+  const note = { libraryID: 1, key: 'NOTE0001' };
+  const envelope = {
+    schema: 'library.read.result.v1',
+    requestId: randomUUID(),
+    instanceId: randomUUID(),
+    providerId: 'zotero-library',
+    revision: 1,
+    coverage: { basis: 'authorized-local-library', network: false },
+  };
+  const outputs = [
+    {
+      state: 'metrics-definitions',
+      topic,
+      notes: [],
+      definitions: [],
+      issues: [{ code: 'missing-definitions' }],
+    },
+    {
+      state: 'page',
+      total: 1,
+      hasMore: false,
+      rows: [
+        { type: 'metrics', item: parent, note, etag: 'a'.repeat(64), topic, results: [result()], issues: [] },
+      ],
+    },
+    { state: 'metrics-validation', issues: [] },
+    { state: 'metrics-validation', issues: [] },
+    { state: 'metrics-validation', issues: [{ code: 'unknown-field', leaked: 'private' }] },
+  ];
+  const server = createLibraryReadServer({
+    async read(query) {
+      seen.push(query);
+      return { ...envelope, data: outputs[seen.length - 1] };
+    },
+  });
+  const client = new Client({ name: 'generated-metrics', version: '0.0.0' });
+  const [host, remote] = InMemoryTransport.createLinkedPair();
+  await server.connect(host);
+  await client.connect(remote);
+  try {
+    for (const [index, [name, args]] of (
+      [
+        ['metrics_definitions', { topic }],
+        ['metrics_list', { topic, collection: parent }],
+        ['metrics_validate', { note }],
+        ['metrics_validate', { topic, results: [result()] }],
+      ] as const
+    ).entries()) {
+      const response = await client.callTool({ name, arguments: args });
+      assert.deepEqual(response.structuredContent, { ...envelope, data: outputs[index] }, name);
+    }
+    const badOutput = await client.callTool({ name: 'metrics_validate', arguments: { note } });
+    assert.deepEqual(badOutput.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
+    for (const [name, args] of [
+      ['metrics_definitions', { topic, libraries: [1] }],
+      ['metrics_list', { topic, collection: 'ABCDEFGH' }],
+      ['metrics_list', { topic: '', limit: 51 }],
+      ['metrics_validate', { note, topic, results: [result()] }],
+      ['metrics_validate', { topic, html: '<table></table>' }],
+      ['metrics_validate', { note: { ...note, path: 'private' } }],
+    ] as const) {
+      const response = await client.callTool({ name, arguments: args }).catch(() => ({ isError: true }));
+      assert.equal(response.isError, true, name);
+    }
+    assert.deepEqual(seen, [
+      { kind: 'metrics-definitions', topic },
+      { kind: 'metrics-list', topic, collection: parent, limit: 50 },
+      { kind: 'metrics-validate', item: note },
+      { kind: 'metrics-validate', topic, results: [result()] },
+      { kind: 'metrics-validate', item: note },
+    ]);
   } finally {
     await client.close();
     await server.close();

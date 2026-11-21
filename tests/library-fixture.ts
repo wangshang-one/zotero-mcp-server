@@ -195,6 +195,18 @@ export function libraryFixture(limits: GatewayLimits = {}) {
       getAll: () => libraries,
       get: (id: number) => libraries.find((lib) => lib.libraryID === id),
     },
+    Tags: {
+      getID: (tag: string) => tag,
+      async getTagItems(libraryID: number, tag: string) {
+        return [...items.values()]
+          .filter(
+            (item) =>
+              item.libraryID === libraryID &&
+              item.getTags().some((entry: { tag: string }) => entry.tag === tag),
+          )
+          .map((item) => item.id);
+      },
+    },
     Items: {
       async getAllIDs(id: number) {
         calls.content++;

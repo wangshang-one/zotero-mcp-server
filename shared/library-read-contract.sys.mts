@@ -2,6 +2,19 @@
  * Scope is a durable part of consent, never supplied by model arguments. */
 import { BridgeError } from './gateway-error.sys.mjs';
 import { isMetadataField, metadataNamePattern, type MetadataFields } from './item-metadata.sys.mjs';
+import {
+  METRICS_LABEL,
+  METRICS_CELL,
+  METRICS_FIELDS,
+  metricIssueCodes,
+  metricResultsInput,
+  metricResultsOutput,
+  metricTopic,
+  metricTypes,
+  type MetricDefinition,
+  type MetricIssue,
+  type MetricResult,
+} from './metrics-codec.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
 export function noteEtag(
   item: LibraryItem & { dateModified: string },
@@ -121,15 +134,53 @@ export type LibraryQuery =
   | ({ kind: 'collections'; libraryID: number } & Page)
   | { kind: 'detail'; item: LibraryItem; editable?: boolean }
   | ({ kind: 'children'; item: LibraryItem; content: 'attachments' | 'notes' | 'annotations' } & Page)
+  | ({ kind: 'metrics-list'; topic?: string; collection?: LibraryItem } & Page)
+  | { kind: 'metrics-definitions'; topic: string }
+  | { kind: 'metrics-validate'; item: LibraryItem }
+  | { kind: 'metrics-validate'; topic: string; results: MetricResult[] }
   | { kind: 'text'; item: LibraryItem; mode: 'indexed' | 'pdf-page'; pageIndex?: number; cursor?: string };
 export type LibrarySourceQuery = LibraryQuery & { offset: number };
+export const isMetricsQuery = (query: LibraryQuery) => query.kind.startsWith('metrics-');
 export function validateLibraryQuery(value: unknown): LibraryQuery {
   try {
     const raw = exact(
       value,
       'kind',
-      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable',
+      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable,topic,results',
     );
+    if (
+      raw.kind === 'metrics-definitions' ||
+      raw.kind === 'metrics-validate' ||
+      raw.kind === 'metrics-list'
+    ) {
+      if ('topic' in raw && !metricTopic(raw.topic)) throw new Error();
+      if (raw.kind === 'metrics-definitions') {
+        exact(raw, 'kind,topic');
+        return { kind: raw.kind, topic: raw.topic as string };
+      }
+      if (raw.kind === 'metrics-validate') {
+        if ('item' in raw) {
+          exact(raw, 'kind,item');
+          return { kind: raw.kind, item: libraryItem(raw.item) };
+        }
+        exact(raw, 'kind,topic,results');
+        return { kind: raw.kind, topic: raw.topic as string, results: metricResultsInput(raw.results) };
+      }
+      exact(raw, 'kind,limit', 'topic,collection,cursor');
+      if (
+        !positive(raw.limit) ||
+        raw.limit > 50 ||
+        ('cursor' in raw && (typeof raw.cursor !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.cursor)))
+      )
+        throw new Error();
+      return {
+        kind: raw.kind,
+        limit: raw.limit,
+        ...('topic' in raw ? { topic: raw.topic as string } : {}),
+        ...('collection' in raw ? { collection: libraryItem(raw.collection) } : {}),
+        ...('cursor' in raw ? { cursor: raw.cursor as string } : {}),
+      };
+    }
     const required =
       raw.kind === 'libraries'
         ? 'kind,limit'
@@ -238,6 +289,15 @@ export type LibraryRow =
   | { type: 'attachment'; item: LibraryItem; parent: LibraryItem | null; title: string; contentType: string }
   | { type: 'note'; item: LibraryItem; parent: LibraryItem | null; note: string | null; etag: string }
   | {
+      type: 'metrics';
+      item: LibraryItem;
+      note: LibraryItem | null;
+      etag: string | null;
+      topic: string | null;
+      results: MetricResult[];
+      issues: MetricIssue[];
+    }
+  | {
       type: 'annotation';
       item: LibraryItem;
       parent: LibraryItem | null;
@@ -252,6 +312,14 @@ export type LibraryResult =
   | { state: 'page'; rows: LibraryRow[]; hasMore: boolean; total: number }
   | { state: 'present'; row: LibraryRow }
   | { state: 'not-found' }
+  | {
+      state: 'metrics-definitions';
+      topic: string;
+      notes: LibraryItem[];
+      definitions: MetricDefinition[];
+      issues: MetricIssue[];
+    }
+  | { state: 'metrics-validation'; issues: MetricIssue[] }
   | {
       state: 'text';
       mode: 'indexed' | 'pdf-page';
@@ -279,6 +347,30 @@ function boundedString(value: unknown, max = 65536): asserts value is string {
 }
 export function projectLibraryRow(value: unknown, scope: LibraryScope, editable = false): LibraryRow {
   const raw = value as Record<string, unknown>;
+  if (raw?.type === 'metrics') {
+    exact(raw, 'type,item,note,etag,topic,results,issues');
+    const item = libraryItem(raw.item);
+    const note = raw.note === null ? null : libraryItem(raw.note);
+    if (
+      !scope.notes ||
+      !scope.libraries.includes(item.libraryID) ||
+      (note !== null && (note.libraryID !== item.libraryID || note.key === item.key)) ||
+      (note === null
+        ? raw.etag !== null
+        : typeof raw.etag !== 'string' || !/^[a-f0-9]{64}$/.test(raw.etag)) ||
+      (raw.topic !== null && !metricTopic(raw.topic))
+    )
+      throw new BridgeError('INVALID_OUTPUT');
+    return {
+      type: 'metrics',
+      item,
+      note,
+      etag: raw.etag as string | null,
+      topic: raw.topic as string | null,
+      results: metricResultsOutput(raw.results),
+      issues: projectMetricIssues(raw.issues),
+    };
+  }
   const shape =
     raw?.type === 'library'
       ? 'type,libraryID,name,libraryType'
@@ -428,14 +520,65 @@ export function projectLibraryResult(
                   ? ({ attachments: 'attachment', notes: 'note', annotations: 'annotation' } as const)[
                       query.content
                     ]
-                  : '';
-      if (rows.some((row) => row.type !== expected)) throw new Error();
+                  : query.kind === 'metrics-list'
+                    ? 'metrics'
+                    : '';
+      if (
+        rows.some(
+          (row) =>
+            row.type !== expected ||
+            (row.type === 'metrics' &&
+              query.kind === 'metrics-list' &&
+              ((query.collection && row.item.libraryID !== query.collection.libraryID) ||
+                (query.topic !== undefined && row.topic !== null && row.topic !== query.topic))),
+        )
+      )
+        throw new Error();
       return { state: 'page', rows, hasMore: raw.hasMore, total: raw.total as number };
     }
     if (raw?.state === 'not-found') {
       exact(raw, 'state');
-      if (query.kind !== 'detail' && query.kind !== 'children' && query.kind !== 'text') throw new Error();
+      if (
+        query.kind !== 'detail' &&
+        query.kind !== 'children' &&
+        query.kind !== 'text' &&
+        !(query.kind === 'metrics-validate' && 'item' in query)
+      )
+        throw new Error();
       return { state: 'not-found' };
+    }
+    if (query.kind === 'metrics-definitions' && scope.notes) {
+      exact(raw, 'state,topic,notes,definitions,issues');
+      if (
+        raw.state !== 'metrics-definitions' ||
+        raw.topic !== query.topic ||
+        !Array.isArray(raw.notes) ||
+        raw.notes.length > 2 ||
+        !Array.isArray(raw.definitions) ||
+        raw.definitions.length > METRICS_FIELDS
+      )
+        throw new Error();
+      const notes = raw.notes.map(libraryItem);
+      if (
+        notes.some(({ libraryID }) => !scope.libraries.includes(libraryID)) ||
+        new Set(notes.map((item) => JSON.stringify(item))).size !== notes.length
+      )
+        throw new Error();
+      const issues = projectMetricIssues(raw.issues);
+      if ((notes.length !== 1 && !issues.length) || (issues.length && raw.definitions.length))
+        throw new Error();
+      return {
+        state: raw.state,
+        topic: query.topic,
+        notes,
+        definitions: raw.definitions.map(projectDefinition),
+        issues,
+      };
+    }
+    if (query.kind === 'metrics-validate' && scope.notes) {
+      exact(raw, 'state,issues');
+      if (raw.state !== 'metrics-validation') throw new Error();
+      return { state: raw.state, issues: projectMetricIssues(raw.issues) };
     }
     if (raw?.state === 'present') {
       exact(raw, 'state,row');
@@ -487,6 +630,48 @@ export function projectLibraryResult(
     if (error instanceof BridgeError && error.code === 'RESULT_TOO_LARGE') throw error;
     throw new BridgeError('INVALID_OUTPUT');
   }
+}
+
+function projectMetricIssues(value: unknown): MetricIssue[] {
+  if (!Array.isArray(value) || value.length > 2 * METRICS_FIELDS * 50) throw new Error();
+  return value.map((entry) => {
+    const raw = exact(entry, 'code', 'field,result');
+    if (!metricIssueCodes.includes(raw.code as MetricIssue['code'])) throw new Error();
+    for (const key of ['field', 'result'])
+      if (key in raw && (typeof raw[key] !== 'string' || raw[key].length > METRICS_LABEL)) throw new Error();
+    return raw as MetricIssue;
+  });
+}
+
+function projectDefinition(value: unknown): MetricDefinition {
+  const raw = exact(value, 'name,unit,type,allowed,required,description');
+  if (
+    typeof raw.name !== 'string' ||
+    raw.name.length < 1 ||
+    raw.name.length > METRICS_LABEL ||
+    typeof raw.unit !== 'string' ||
+    raw.unit.length > METRICS_LABEL ||
+    !metricTypes.includes(raw.type as MetricDefinition['type']) ||
+    !Array.isArray(raw.allowed) ||
+    raw.allowed.some((value) => typeof value !== 'string' || value.length > METRICS_CELL) ||
+    typeof raw.required !== 'boolean' ||
+    typeof raw.description !== 'string' ||
+    raw.description.length > METRICS_CELL
+  )
+    throw new Error();
+  return raw as MetricDefinition;
+}
+
+export function libraryRowKey(
+  row:
+    | Pick<Extract<LibraryRow, { type: 'library' }>, 'type' | 'libraryID'>
+    | Pick<Extract<LibraryRow, { type: 'metrics' }>, 'type' | 'item' | 'note'>
+    | { type: Exclude<LibraryRow['type'], 'library' | 'metrics'>; item: LibraryItem },
+) {
+  if (row.type === 'library') return String(row.libraryID).padStart(16, '0');
+  if (row.type === 'metrics')
+    return String(row.item.libraryID).padStart(16, '0') + ':' + row.item.key + ':' + (row.note?.key ?? '');
+  return row.item.key;
 }
 export type LibraryEnvelope = {
   schema: 'library.read.result.v1';

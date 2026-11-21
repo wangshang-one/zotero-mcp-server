@@ -8,6 +8,23 @@
 .zmp-confirm-content {
   overflow-wrap: anywhere;
 }
+.zmp-metrics-table {
+  overflow: auto;
+  margin-block: 0.5em;
+}
+.zmp-metrics-table table {
+  border-collapse: collapse;
+}
+.zmp-metrics-table :is(th, td) {
+  border: 1px solid var(--fill-quaternary);
+  padding: 0.25em 0.5em;
+  min-width: 4em;
+  max-width: 20em;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-align: start;
+  vertical-align: top;
+}
 .zmp-operation-value {
   white-space: pre-wrap;
   overflow-wrap: anywhere;

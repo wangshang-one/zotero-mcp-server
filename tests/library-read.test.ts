@@ -514,7 +514,7 @@ test('Library bridge refuses other protocols and checks capabilities/instance st
     error: 'UNSUPPORTED_CAPABILITY',
   });
 });
-test('real SDK exposes six strictly read-only Library tools without Tracker and rejects model-side authorization', async () => {
+test('real SDK exposes read-only Library and metrics tools without Tracker and rejects model-side authorization', async () => {
   const f = libraryFixture();
   f.enable();
   const server = createLibraryReadServer({
@@ -526,10 +526,18 @@ test('real SDK exposes six strictly read-only Library tools without Tracker and 
     await server.connect(a);
     await client.connect(b);
     const tools = await client.listTools();
-    assert.equal(tools.tools.length, 6);
-    assert.ok(
-      tools.tools.every((tool) => tool.name.startsWith('library_') && tool.annotations?.readOnlyHint),
-    );
+    assert.deepEqual(tools.tools.map(({ name }) => name).sort(), [
+      'library_children',
+      'library_collections',
+      'library_details',
+      'library_items',
+      'library_libraries',
+      'library_text',
+      'metrics_definitions',
+      'metrics_list',
+      'metrics_validate',
+    ]);
+    assert.ok(tools.tools.every((tool) => tool.annotations?.readOnlyHint));
     const result = await client.callTool({ name: 'library_items', arguments: { libraryID: 1, limit: 2 } });
     assert.equal(result.isError, undefined);
     assert.ok(result.structuredContent);

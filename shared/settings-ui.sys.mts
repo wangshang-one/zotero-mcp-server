@@ -2,6 +2,7 @@ import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './lib
 import { describeChange, type OperationReview, type OperationResult } from './note-mutation.sys.mjs';
 import { lookupFailures, type LookupFailure } from './operation-log.sys.mjs';
 import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
+import { METRICS_WRITE, type MetricsPreview } from './metrics-codec.sys.mjs';
 import type { UndoSelection } from './operation-log.sys.mjs';
 import type { MetadataPreview } from './item-metadata.sys.mjs';
 
@@ -154,6 +155,42 @@ export function renderMetadataChanges(
     list.append(title, values);
   }
   target.append(list);
+}
+
+export function renderMetricsChanges(
+  doc: Pick<Document, 'createElementNS'>,
+  localize: (element: Element, key: string) => void,
+  target: Element,
+  { before, after }: MetricsPreview,
+) {
+  for (const [label, grid] of [
+    ['zmp-change-from', before],
+    ['zmp-change-to', after],
+  ] as const) {
+    if (!grid) continue;
+    const wrapper = doc.createElementNS(html, 'div');
+    wrapper.classList.add('zmp-metrics-table');
+    const table = doc.createElementNS(html, 'table');
+    const caption = doc.createElementNS(html, 'caption');
+    localize(caption, label);
+    const body = doc.createElementNS(html, 'tbody');
+    table.append(caption, body);
+    grid.forEach((row, rowIndex) => {
+      const tr = doc.createElementNS(html, 'tr');
+      row.forEach((text, column) => {
+        const header = !rowIndex || !column;
+        const cell = doc.createElementNS(html, header ? 'th' : 'td');
+        if (header) cell.setAttribute('scope', rowIndex ? 'row' : 'col');
+        const value = doc.createElementNS(html, 'bdi');
+        value.textContent = text;
+        cell.append(value);
+        tr.append(cell);
+      });
+      body.append(tr);
+    });
+    wrapper.append(table);
+    target.append(wrapper);
+  }
 }
 
 export function settingsSourceKey(source: SettingsSource): string {
@@ -552,7 +589,10 @@ export function mountPreferences(
               if (
                 !description &&
                 backend.operationDescriptions &&
-                batch.items.some((item) => item.details || item.capability === 'note.replace')
+                batch.items.some(
+                  (item) =>
+                    item.details || item.capability === 'note.replace' || item.capability === METRICS_WRITE,
+                )
               ) {
                 description = backend.operationDescriptions(client.clientId, batch.batchId);
                 descriptions.set(batch.batchId, description);
@@ -573,7 +613,10 @@ export function mountPreferences(
                 change.textContent = item.target
                   ? item.capability + ' · ' + item.target.libraryID + ':' + item.target.key
                   : item.capability;
-                if ((item.details || item.capability === 'note.replace') && description) {
+                if (
+                  (item.details || item.capability === 'note.replace' || item.capability === METRICS_WRITE) &&
+                  description
+                ) {
                   void description.then(
                     (entries) => {
                       const entry = entries.get(item.itemId);
@@ -588,6 +631,7 @@ export function mountPreferences(
                       renderOperationChange(doc, localize, change, description, renderNoteHTML);
                       if (description.metadata)
                         renderMetadataChanges(doc, localize, row, description.metadata);
+                      if (description.metrics) renderMetricsChanges(doc, localize, row, description.metrics);
                     },
                     () => {},
                   );

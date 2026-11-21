@@ -4,6 +4,7 @@
  * guard: this upstream allocation is not a pre-allocation memory guarantee. */
 import { BridgeError } from './gateway-error.sys.mjs';
 import { editableMetadata } from './item-metadata-native.sys.mjs';
+import { NativeMetrics } from './metrics-native.sys.mjs';
 import {
   metadataFields,
   noteEtag,
@@ -28,6 +29,7 @@ const MAX_IDS = 10000,
   MAX_CACHE = 1024 * 1024,
   MAX_PDF = 32 * 1024 * 1024;
 export class NativeLibraryReader implements LibraryReadAPI {
+  private readonly metrics: NativeMetrics;
   private epoch = 0;
   private disposed = false;
   private observer: unknown;
@@ -36,14 +38,16 @@ export class NativeLibraryReader implements LibraryReadAPI {
     private readonly zotero: NativeZotero,
     private readonly io: NativeLibraryIO,
   ) {
+    this.metrics = new NativeMetrics(zotero, io.hash, () => io.yield());
     // Subscription reads no library contents, including when Library is off.
     this.observer = zotero.Notifier.registerObserver(
       {
         notify: () => {
           this.epoch++;
+          this.metrics.invalidate();
         },
       },
-      ['item', 'collection', 'collection-item', 'group', 'trash', 'file', 'setting'],
+      ['item', 'item-tag', 'tag', 'collection', 'collection-item', 'group', 'trash', 'file', 'setting'],
       'mcp-library-read',
     );
   }
@@ -55,6 +59,7 @@ export class NativeLibraryReader implements LibraryReadAPI {
     if (this.disposed) return;
     this.disposed = true;
     this.epoch++;
+    this.metrics.invalidate();
     this.fileStamps.clear();
     this.zotero.Notifier.unregisterObserver(this.observer);
   }
@@ -269,6 +274,12 @@ export class NativeLibraryReader implements LibraryReadAPI {
       assert();
     };
     check();
+    if (
+      query.kind === 'metrics-list' ||
+      query.kind === 'metrics-definitions' ||
+      query.kind === 'metrics-validate'
+    )
+      return this.metrics.read(query, scope, check);
     if (query.kind === 'libraries') {
       const rows: LibraryRow[] = scope.libraries
         .map((id) => this.zotero.Libraries.get(id))

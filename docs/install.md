@@ -64,6 +64,12 @@ Open **Operations** on an active or revoked client row to see its retained histo
 
 `library_result` reports the batch and can reconcile an uncertain save. Inspect Zotero if the result stays `unknown`. Restart expires pending batches and preserves uncertain saves for reconciliation. The local operation log retains the values needed for undo and keeps up to 50 terminal batches per client for 30 days.
 
+### Literature metrics
+
+In Zotero, create one standalone definitions note for the topic in each approved library that holds papers using it. Add the tags `metrics/definitions` and `topic/<name>`. Start its table with `Metrics definitions v1` in the top-left cell and leave the rest of that row empty or merge it across all six columns. Enter one row per field. The columns are name, unit, type (`number`, `text` or `enum`), allowed values (for enums, separated by `|`), required (`yes` or `no`) and description, in that order. Status, source, quote and extracted by are implicit.
+
+Use `metrics_definitions` to check the definitions, `metrics_list` to find results and note etags, and `metrics_validate` to check a note or draft. Submit results through `library_prepare` with capability `metrics.write`. The native review and retained history show the table and changes to the paper's tags. **Automatically write metrics notes and tags** starts off for each client. In Zotero, update result statuses to `reviewed`, `corrected` or `rejected`. On the next metrics write, the server updates the parent tags to match all of the paper's results. A write that changes `metrics/reviewed` requires native confirmation and shows the change in the preview. A user edit moves the note to tier 2 for the next MCP write. Undo restores the affected parent tags.
+
 ## Pause, revoke and uninstall
 
 - Pausing stops reads for the session; turning the service off stops listening. Both keep existing approvals, and re-enabling never widens them.

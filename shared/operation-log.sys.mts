@@ -30,6 +30,21 @@ import {
   type LibraryIdentity,
   type LibraryBinding,
 } from './library-read-contract.sys.mjs';
+import {
+  METRICS_BYTES,
+  METRICS_FIELDS,
+  METRICS_MARKER,
+  METRICS_RESULTS,
+  METRICS_WRITE,
+  metricsReviewChanged,
+  metricsTopicTag,
+  metricTopic,
+  reservedMetricsTag,
+  REVIEWED_TAG,
+  UNREVIEWED_TAG,
+  type MetricsPreview,
+  type MetricTagState,
+} from './metrics-codec.sys.mjs';
 
 export const BATCH_ITEMS = 50;
 export const HOURLY_ITEMS = 200;
@@ -86,14 +101,38 @@ export type LibraryChangeDetails =
   | { collection: LibraryItem }
   | { name: string; parent: LibraryItem | null }
   | { name: string; previousName: string | null };
+export type MetricsWriteDetails = {
+  metrics: {
+    parent: LibraryItem;
+    topic: string;
+    created: boolean;
+    siblings: string;
+    beforeTags: MetricTagState;
+    afterTags: MetricTagState;
+    preview: MetricsPreview | null;
+  };
+};
 export type WriteDetails =
   | LibraryChangeDetails
   | IdentifierDetails
+  | MetricsWriteDetails
   | { metadata: (MetadataPreview | { field: string })[] }
   | { replacement: { beforeHTML: string | null; afterHTML: string } | null };
 export const BATCH_PREVIEW_BYTES = 64 * 1024;
 export function isLibraryChangeDetails(details: WriteDetails | null): details is LibraryChangeDetails {
-  return details !== null && !('metadata' in details || 'replacement' in details || 'identifier' in details);
+  return (
+    details !== null &&
+    !('metadata' in details || 'replacement' in details || 'identifier' in details || 'metrics' in details)
+  );
+}
+
+export function itemNoteEffect(capability: Capability, details: WriteDetails | null) {
+  if (!('noteEffect' in capability)) return undefined;
+  return capability.noteEffect === 'metrics'
+    ? details && 'metrics' in details && details.metrics.created
+      ? 'create'
+      : 'edit'
+    : capability.noteEffect;
 }
 export function identifierRefusal(row: Pick<OperationItem, 'capability' | 'state' | 'failureCode'>) {
   return (
@@ -107,6 +146,7 @@ export function targetsItem(details: WriteDetails | null) {
   return details !== null && ('tag' in details || 'collection' in details);
 }
 export function copyDetails(details: WriteDetails): WriteDetails {
+  if ('metrics' in details) return { metrics: structuredClone(details.metrics) };
   if ('identifier' in details)
     return {
       ...details,
@@ -220,6 +260,21 @@ export function independentTargets(items: readonly OperationItem[]) {
       : [],
   );
   if (new Set(addedTags).size !== addedTags.length) return false;
+  const metricsParents = items.flatMap(({ details }) =>
+    details && 'metrics' in details ? [itemKey(details.metrics.parent)] : [],
+  );
+  if (new Set(metricsParents).size !== metricsParents.length) return false;
+  const parents = new Set(metricsParents);
+  if (
+    items.some(
+      ({ details, target }) =>
+        details &&
+        'tag' in details &&
+        (reservedMetricsTag(details.tag) || metricsTopicTag(details.tag)) &&
+        parents.has(itemKey(target)),
+    )
+  )
+    return false;
   const trashedCollections = new Set(
     items
       .filter((row) => row.capability === 'collection.create' && row.reverses)
@@ -228,7 +283,11 @@ export function independentTargets(items: readonly OperationItem[]) {
   const trashedItems = new Set(
     items
       .filter(
-        (row) => (row.capability === 'note.create' || row.capability === ADD_BY_IDENTIFIER) && row.reverses,
+        (row) =>
+          row.reverses &&
+          (row.capability === 'note.create' ||
+            row.capability === ADD_BY_IDENTIFIER ||
+            (row.details && 'metrics' in row.details && row.details.metrics.created)),
       )
       .map((row) => itemKey(row.target)),
   );
@@ -244,6 +303,8 @@ const bytes = (value: unknown) => utf8Bytes(JSON.stringify(value));
 export const beforeBytes = (value: string) => bytes(value);
 export const batchBytes = (batch: Batch) => bytes(batch);
 export function withoutHistoryPreview(details: WriteDetails | null): WriteDetails | null {
+  if (details && 'metrics' in details && details.metrics.preview)
+    return { metrics: { ...details.metrics, preview: null } };
   if (details && 'metadata' in details && details.metadata.some((entry) => 'before' in entry))
     return { metadata: details.metadata.map(({ field }) => ({ field })) };
   if (details && 'replacement' in details && details.replacement) return { replacement: null };
@@ -277,6 +338,73 @@ function invalid(): never {
 function validPreview(value: unknown, limit: number): value is string | null {
   return value === null || (typeof value === 'string' && value.length <= limit);
 }
+
+function validateMetricsDetails(value: unknown, libraryID: number): MetricsWriteDetails {
+  const { metrics } = exact(value, 'metrics');
+  const raw = exact(metrics, 'parent,topic,created,siblings,beforeTags,afterTags,preview');
+  const parent = libraryItem(raw.parent);
+  if (parent.libraryID !== libraryID || !metricTopic(raw.topic) || typeof raw.created !== 'boolean')
+    invalid();
+  const topic = raw.topic;
+  const tags = (value: unknown): MetricTagState => {
+    if (!Array.isArray(value) || value.length > 4) invalid();
+    return value.map((entry, index) => {
+      if (!Array.isArray(entry) || entry.length !== 2) invalid();
+      const [tag, type] = entry;
+      if (
+        (tag !== 'metrics' && tag !== REVIEWED_TAG && tag !== UNREVIEWED_TAG && tag !== 'topic/' + topic) ||
+        (type !== 0 && type !== 1) ||
+        (index > 0 && value[index - 1][0] >= tag)
+      )
+        invalid();
+      return [tag, type];
+    });
+  };
+  const beforeTags = tags(raw.beforeTags),
+    afterTags = tags(raw.afterTags);
+  const beforeReview = beforeTags.find(([tag]) => tag === REVIEWED_TAG);
+  const afterReview = afterTags.find(([tag]) => tag === REVIEWED_TAG);
+  if (beforeReview && afterReview && beforeReview[1] !== afterReview[1]) invalid();
+  const grid = (value: unknown): string[][] | null => {
+    if (value === null) return null;
+    if (
+      !Array.isArray(value) ||
+      value.length < 1 ||
+      value.length > METRICS_FIELDS + 1 ||
+      !Array.isArray(value[0]) ||
+      value[0][0] !== METRICS_MARKER ||
+      value[0].length < 2 ||
+      value[0].length > METRICS_RESULTS + 1 ||
+      value.some(
+        (row) =>
+          !Array.isArray(row) ||
+          row.length !== value[0].length ||
+          row.some((cell) => typeof cell !== 'string'),
+      ) ||
+      bytes(value) > METRICS_BYTES
+    )
+      invalid();
+    return value;
+  };
+  let preview = null;
+  if (raw.preview !== null) {
+    const { before, after } = exact(raw.preview, 'before,after');
+    preview = { before: grid(before), after: grid(after) };
+    if (!preview.before && !preview.after) invalid();
+  }
+  return {
+    metrics: {
+      parent,
+      topic,
+      created: raw.created,
+      siblings: etag(raw.siblings),
+      beforeTags,
+      afterTags,
+      preview,
+    },
+  };
+}
+
 function validateDetails(value: unknown, capability: string, libraryID: number): WriteDetails | null {
   const name = (value: unknown) => {
     const trimmed = operationName(value);
@@ -289,6 +417,8 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
     return identity;
   };
   switch (capability) {
+    case METRICS_WRITE:
+      return validateMetricsDetails(value, libraryID);
     case ADD_BY_IDENTIFIER: {
       const { identifier: input, preview, duplicateKey } = exact(value, 'identifier,preview,duplicateKey');
       const identifier = identifierInput(input);
@@ -376,7 +506,20 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
   const details = validateDetails(row.details, capability.id, target.libraryID);
   const missingName = details && 'previousName' in details && details.previousName === null;
   const inverse = row.reverses !== null;
-  const storesBefore = !inverse && capability.undo !== 'none' && capability.undo.storesBefore;
+  const noteEffect = itemNoteEffect(capability, details);
+  const metrics = details && 'metrics' in details ? details.metrics : null;
+  if (metrics) {
+    const writtenTags = new Set((inverse ? metrics.beforeTags : metrics.afterTags).map(([tag]) => tag));
+    if (
+      !writtenTags.has('metrics') ||
+      !writtenTags.has('topic/' + metrics.topic) ||
+      writtenTags.has(REVIEWED_TAG) === writtenTags.has(UNREVIEWED_TAG) ||
+      (metricsReviewChanged(metrics.beforeTags, metrics.afterTags) && row.tier !== 2)
+    )
+      invalid();
+  }
+  const storesBefore =
+    !inverse && capability.undo !== 'none' && capability.undo.storesBefore && !(metrics && metrics.created);
   const mayRetainBefore =
     storesBefore && (row.state === 'pending' || row.state === 'unknown' || row.undoState === 'available');
   if (
@@ -437,16 +580,20 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
   }
   const baseGuard = row.baseGuard === null ? null : etag(row.baseGuard);
   const creates =
-    capability.id === 'note.create' ||
-    capability.id === 'collection.create' ||
-    capability.id === ADD_BY_IDENTIFIER;
-  if ((inverse || capability.noteEffect === 'edit' || (details && !creates)) && baseGuard === null) invalid();
+    noteEffect === 'create' || capability.id === 'collection.create' || capability.id === ADD_BY_IDENTIFIER;
+  if ((inverse || noteEffect === 'edit' || (details && !creates)) && baseGuard === null) invalid();
   if (!inverse && creates && baseGuard !== null) invalid();
   if (isLibraryChangeDetails(details) && row.afterGuard !== null && row.afterGuard !== row.afterHash)
     invalid();
   if (details) {
-    const expected = !inverse && 'parent' in details && details.parent ? details.parent : target;
+    const expected =
+      !inverse && metrics
+        ? metrics.parent
+        : !inverse && 'parent' in details && details.parent
+          ? details.parent
+          : target;
     if (itemKey(subject) !== itemKey(expected)) invalid();
+    if (metrics?.parent.key === target.key) invalid();
     if ('parent' in details && details.parent?.key === target.key) invalid();
     if ('previousName' in details && details.previousName === details.name) invalid();
   }

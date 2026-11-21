@@ -15,6 +15,13 @@ import {
   type MetadataFields,
 } from './item-metadata.sys.mjs';
 import { ADD_BY_IDENTIFIER, identifierInput, type Identifier } from './item-identifier.sys.mjs';
+import {
+  METRICS_WRITE,
+  metricResultsInput,
+  metricTopic,
+  reservedMetricsTag,
+  type MetricResult,
+} from './metrics-codec.sys.mjs';
 
 export const NOTE_TEXT_BYTES = 64 * 1024;
 export const hashPattern = /^[a-f0-9]{64}$/;
@@ -52,7 +59,10 @@ type InputField =
   | 'etag'
   | 'metadataFields'
   | 'optionalCreators'
-  | 'identifier';
+  | 'identifier'
+  | 'metricsTopic'
+  | 'metricsResults'
+  | 'optionalMetricsNote';
 type FieldValue = {
   item: LibraryItem;
   optionalCollection: LibraryItem | undefined;
@@ -63,6 +73,9 @@ type FieldValue = {
   metadataFields: MetadataFields;
   optionalCreators: Creator[] | undefined;
   identifier: Identifier;
+  metricsTopic: string;
+  metricsResults: MetricResult[];
+  optionalMetricsNote: { item: LibraryItem; baseEtag: string } | undefined;
 };
 type Fields = Readonly<Record<string, InputField>>;
 type Input<F extends Fields> = { [K in keyof F]: FieldValue[F[K]] };
@@ -71,7 +84,7 @@ type WriteCapability = {
   id: string;
   tier: 1 | 2;
   autoAllowed: boolean;
-  noteEffect?: 'create' | 'edit';
+  noteEffect?: 'create' | 'edit' | 'metrics';
   inputSchema: Fields;
   objects: readonly string[];
   undo: UndoStrategy;
@@ -139,6 +152,22 @@ const identifierAdd = {
   objects: ['regular-item'],
   undo: { action: 'trash-created-item', storesBefore: false },
   targetField: 'library',
+} as const satisfies Capability;
+
+const metricsWrite = {
+  id: METRICS_WRITE,
+  tier: 1,
+  autoAllowed: true,
+  noteEffect: 'metrics',
+  inputSchema: {
+    parent: 'item',
+    topic: 'metricsTopic',
+    results: 'metricsResults',
+    note: 'optionalMetricsNote',
+  },
+  objects: ['regular-item', 'child-note', 'item-tag'],
+  undo: { action: 'restore-metrics-note-and-tags', storesBefore: true },
+  targetField: 'parent',
 } as const satisfies Capability;
 
 const libraryChanges = [
@@ -219,6 +248,7 @@ export const capabilityCatalog = [
   ...libraryChanges,
   metadataEdit,
   identifierAdd,
+  metricsWrite,
   {
     id: 'trash.empty',
     tier: 'reserved',
@@ -317,6 +347,11 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     // break the after-save guard. Removal keeps exact matching so existing decomposed tags stay removable.
     name: (value: unknown) => {
       const name = operationName(value);
+      if (
+        (capability.id === 'item.tag.add' || capability.id === 'item.tag.remove') &&
+        reservedMetricsTag(name)
+      )
+        throw new BridgeError('FORBIDDEN');
       if (!NEW_NAME_CAPABILITIES.has(capability.id) || name === name.normalize('NFC')) return name;
       throw new BridgeError('INVALID_INPUT');
     },
@@ -325,6 +360,15 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     metadataFields: metadataFieldsInput,
     optionalCreators: metadataCreatorsInput,
     identifier: identifierInput,
+    metricsTopic(value: unknown) {
+      if (!metricTopic(value)) throw new BridgeError('INVALID_INPUT');
+      return value;
+    },
+    metricsResults: metricResultsInput,
+    optionalMetricsNote(value: unknown) {
+      const raw = exact(value, 'item,baseEtag');
+      return { item: libraryItem(raw.item), baseEtag: etag(raw.baseEtag) };
+    },
   };
   const input: Record<string, unknown> & { capability: string } = {
     capability: capability.id,
@@ -363,6 +407,12 @@ export function metadataChange(value: unknown) {
 export function identifierChange(value: unknown) {
   return validateWrite(value, identifierAdd) as { capability: typeof ADD_BY_IDENTIFIER } & Input<
     typeof identifierAdd.inputSchema
+  >;
+}
+
+export function metricsChange(value: unknown) {
+  return validateWrite(value, metricsWrite) as { capability: typeof METRICS_WRITE } & Input<
+    typeof metricsWrite.inputSchema
   >;
 }
 
