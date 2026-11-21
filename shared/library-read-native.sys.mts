@@ -1,10 +1,11 @@
-/** Read-only Zotero JS API adapter. No DB/SQL, HTTP, sync, indexing or download
- * entry points. Only IDs are enumerated; content is loaded/projected per row.
+/** Read-only Zotero adapter. The notebook cache reconciles against local DB metadata.
  * Zotero's getAllIDs itself materializes its directory before our 10000-ID
  * guard: this upstream allocation is not a pre-allocation memory guarantee. */
 import { BridgeError } from './gateway-error.sys.mjs';
 import { editableMetadata } from './item-metadata-native.sys.mjs';
-import { NativeMetrics } from './metrics-native.sys.mjs';
+import { registerNotebookUI } from './notebook-ui.sys.mjs';
+import { NativeNotebook } from './notebook-native.sys.mjs';
+import type { IndexEnvironment, NotebookIndexIO } from './notebook-index-file.sys.mjs';
 import {
   metadataFields,
   noteEtag,
@@ -24,44 +25,87 @@ export type NativeLibraryIO = {
   stat(path: string): Promise<{ type: string; size: number; lastModified: number }>;
   read(path: string, options: { maxBytes: number }): Promise<Uint8Array>;
   yield(): Promise<void>;
+  schedule?(callback: () => void, ms: number): () => void;
+  notebookIndex?: NotebookIndexIO;
 };
 const MAX_IDS = 10000,
   MAX_CACHE = 1024 * 1024,
   MAX_PDF = 32 * 1024 * 1024;
 export class NativeLibraryReader implements LibraryReadAPI {
-  private readonly metrics: NativeMetrics;
+  private readonly notebook: NativeNotebook;
   private epoch = 0;
   private disposed = false;
   private observer: unknown;
+  private refreshNotebookUI?: () => void;
   private fileStamps = new Map<string, string>();
   constructor(
     private readonly zotero: NativeZotero,
     private readonly io: NativeLibraryIO,
   ) {
-    this.metrics = new NativeMetrics(zotero, io.hash, () => io.yield());
+    this.notebook = new NativeNotebook(
+      zotero,
+      io.hash,
+      () => io.yield(),
+      io.schedule,
+      (revisionChanged = true) => {
+        if (revisionChanged) this.epoch++;
+        this.refreshNotebookUI?.();
+      },
+      io.notebookIndex && {
+        io: io.notebookIndex,
+        environment: () => ({
+          profile: io.notebookIndex!.profile,
+          userID: this.zotero.Users.getCurrentUserID() || null,
+          libraries: this.directory()
+            .map(({ libraryID, identity }): IndexEnvironment['libraries'][number] => [
+              libraryID,
+              identity.groupID,
+            ])
+            .sort(([a], [b]) => a - b),
+        }),
+      },
+    );
     // Subscription reads no library contents, including when Library is off.
     this.observer = zotero.Notifier.registerObserver(
       {
-        notify: () => {
+        notify: (action: string, type: string, ids: number[], data: Record<number, object>) => {
           this.epoch++;
-          this.metrics.invalidate();
+          this.notebook.notify(action, type, ids, data);
         },
       },
       ['item', 'item-tag', 'tag', 'collection', 'collection-item', 'group', 'trash', 'file', 'setting'],
       'mcp-library-read',
     );
   }
+  startNotebook(markReviewed: Parameters<typeof registerNotebookUI>[2]) {
+    const ui = registerNotebookUI(this.zotero, this.notebook, markReviewed, this.io.schedule);
+    this.refreshNotebookUI = ui.refresh;
+    void this.notebook.start(this.directory().map(({ libraryID }) => libraryID)).then(() => {
+      if (!this.disposed)
+        this.zotero.debug?.('AI Notebook index: ' + JSON.stringify(this.notebook.diagnostics()));
+    });
+    return () => {
+      this.refreshNotebookUI = undefined;
+      ui.close();
+    };
+  }
+
+  notebookDiagnostics() {
+    return this.notebook.diagnostics();
+  }
+
   revision() {
     if (this.disposed) throw new BridgeError('PROVIDER_UNAVAILABLE');
     return this.epoch;
   }
-  close() {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.epoch++;
-    this.metrics.invalidate();
-    this.fileStamps.clear();
-    this.zotero.Notifier.unregisterObserver(this.observer);
+  close(): Promise<void> {
+    if (!this.disposed) {
+      this.disposed = true;
+      this.epoch++;
+      this.fileStamps.clear();
+      this.zotero.Notifier.unregisterObserver(this.observer);
+    }
+    return this.notebook.close();
   }
   /** Trusted settings directory only. Remote reads receive the approved subset. */
   identity(libraryID: number): LibraryIdentity | undefined {
@@ -275,11 +319,12 @@ export class NativeLibraryReader implements LibraryReadAPI {
     };
     check();
     if (
-      query.kind === 'metrics-list' ||
-      query.kind === 'metrics-definitions' ||
-      query.kind === 'metrics-validate'
+      query.kind === 'notebook-list' ||
+      query.kind === 'notebook-dictionary' ||
+      query.kind === 'notebook-queue' ||
+      query.kind === 'notebook-validate'
     )
-      return this.metrics.read(query, scope, check);
+      return this.notebook.read(query, scope, check);
     if (query.kind === 'libraries') {
       const rows: LibraryRow[] = scope.libraries
         .map((id) => this.zotero.Libraries.get(id))

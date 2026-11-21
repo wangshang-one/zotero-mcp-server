@@ -33,20 +33,15 @@ import {
   type LibraryBinding,
 } from './library-read-contract.sys.mjs';
 import {
-  METRICS_BYTES,
-  METRICS_FIELDS,
-  METRICS_MARKER,
-  METRICS_RESULTS,
-  METRICS_WRITE,
-  metricsReviewChanged,
-  metricsTopicTag,
-  metricTopic,
-  reservedMetricsTag,
-  REVIEWED_TAG,
-  UNREVIEWED_TAG,
-  type MetricsPreview,
-  type MetricTagState,
-} from './metrics-codec.sys.mjs';
+  NOTEBOOK_BYTES,
+  NOTEBOOK_BULLETS,
+  NOTEBOOK_FIELDS,
+  PARAMETER_HEADER,
+  NOTEBOOK_RESULTS,
+  NOTEBOOK_WRITE,
+  type NotebookPreview,
+  type NotebookBaseline,
+} from './notebook-codec.sys.mjs';
 
 export const BATCH_ITEMS = 50;
 export const HOURLY_ITEMS = 200;
@@ -60,6 +55,7 @@ export const CLIENT_LOG_BYTES = 2 * 1024 * 1024;
 export const BEFORE_BYTES = 1024 * 1024;
 export const PREVIOUS_NAME_BYTES = 4 * 1024;
 export const OPERATION_LOG_BYTES = CLIENT_LIMIT * (CLIENT_LOG_BYTES + 1) + 4096;
+export const NATIVE_NOTEBOOK_CLIENT = '00000000-0000-4000-8000-000000000001';
 export const OPERATIONS_CAPABILITY = 'library.operations.v1';
 export const operationFields = {
   'operation.prepare': 'items',
@@ -104,15 +100,13 @@ export type LibraryChangeDetails =
   | { collection: LibraryItem }
   | { name: string; parent: LibraryItem | null }
   | { name: string; previousName: string | null };
-export type MetricsWriteDetails = {
-  metrics: {
+export type NotebookWriteDetails = {
+  notebook: {
     parent: LibraryItem;
-    topic: string;
     created: boolean;
-    siblings: string;
-    beforeTags: MetricTagState;
-    afterTags: MetricTagState;
-    preview: MetricsPreview | null;
+    action: 'write' | 'review';
+    baseline: NotebookBaseline | null;
+    preview: NotebookPreview | null;
   };
 };
 export type DestructiveDetails =
@@ -128,7 +122,7 @@ export type WriteDetails =
   | LibraryChangeDetails
   | DestructiveDetails
   | IdentifierDetails
-  | MetricsWriteDetails
+  | NotebookWriteDetails
   | { metadata: (MetadataPreview | { field: string })[] }
   | { replacement: { beforeHTML: string | null; afterHTML: string } | null };
 export const BATCH_PREVIEW_BYTES = 64 * 1024;
@@ -136,14 +130,14 @@ export function isLibraryChangeDetails(details: WriteDetails | null): details is
   return (
     details !== null &&
     !isDestructiveDetails(details) &&
-    !('metadata' in details || 'replacement' in details || 'identifier' in details || 'metrics' in details)
+    !('metadata' in details || 'replacement' in details || 'identifier' in details || 'notebook' in details)
   );
 }
 
 export function itemNoteEffect(capability: Capability, details: WriteDetails | null) {
   if (!('noteEffect' in capability)) return undefined;
-  return capability.noteEffect === 'metrics'
-    ? details && 'metrics' in details && details.metrics.created
+  return capability.noteEffect === 'notebook'
+    ? details && 'notebook' in details && details.notebook.created
       ? 'create'
       : 'edit'
     : capability.noteEffect;
@@ -161,7 +155,7 @@ export function targetsItem(details: WriteDetails | null) {
 }
 export function copyDetails(details: WriteDetails): WriteDetails {
   if (isDestructiveDetails(details)) return structuredClone(details);
-  if ('metrics' in details) return { metrics: structuredClone(details.metrics) };
+  if ('notebook' in details) return { notebook: { ...structuredClone(details.notebook), baseline: null } };
   if ('identifier' in details)
     return {
       ...details,
@@ -282,7 +276,7 @@ export function independentTargets(items: readonly OperationItem[]) {
       return (
         destructiveKeys.has(itemKey(target)) ||
         destructiveKeys.has(itemKey(subject)) ||
-        (details && 'metrics' in details && destructiveKeys.has(itemKey(details.metrics.parent)))
+        (details && 'notebook' in details && destructiveKeys.has(itemKey(details.notebook.parent)))
       );
     })
   )
@@ -293,21 +287,11 @@ export function independentTargets(items: readonly OperationItem[]) {
       : [],
   );
   if (new Set(addedTags).size !== addedTags.length) return false;
-  const metricsParents = items.flatMap(({ details }) =>
-    details && 'metrics' in details ? [itemKey(details.metrics.parent)] : [],
+  const notebookParents = items.flatMap(({ details }) =>
+    details && 'notebook' in details ? [itemKey(details.notebook.parent)] : [],
   );
-  if (new Set(metricsParents).size !== metricsParents.length) return false;
-  const parents = new Set(metricsParents);
-  if (
-    items.some(
-      ({ details, target }) =>
-        details &&
-        'tag' in details &&
-        (reservedMetricsTag(details.tag) || metricsTopicTag(details.tag)) &&
-        parents.has(itemKey(target)),
-    )
-  )
-    return false;
+  if (new Set(notebookParents).size !== notebookParents.length) return false;
+
   const trashedCollections = new Set(
     items
       .filter(
@@ -323,7 +307,7 @@ export function independentTargets(items: readonly OperationItem[]) {
           row.reverses &&
           (row.capability === 'note.create' ||
             row.capability === ADD_BY_IDENTIFIER ||
-            (row.details && 'metrics' in row.details && row.details.metrics.created)),
+            (row.details && 'notebook' in row.details && row.details.notebook.created)),
       )
       .map((row) => itemKey(row.target)),
   );
@@ -341,8 +325,8 @@ export const batchBytes = (batch: Batch) => bytes(batch);
 export function withoutHistoryPreview(details: WriteDetails | null): WriteDetails | null {
   if (details && ('merge' in details || 'collectionTrash' in details) && details.preview)
     return { ...details, preview: null };
-  if (details && 'metrics' in details && details.metrics.preview)
-    return { metrics: { ...details.metrics, preview: null } };
+  if (details && 'notebook' in details && details.notebook.preview)
+    return { notebook: { ...details.notebook, preview: null } };
   if (details && 'metadata' in details && details.metadata.some((entry) => 'before' in entry))
     return { metadata: details.metadata.map(({ field }) => ({ field })) };
   if (details && 'replacement' in details && details.replacement) return { replacement: null };
@@ -470,67 +454,84 @@ function validPreview(value: unknown, limit: number): value is string | null {
   return value === null || (typeof value === 'string' && value.length <= limit);
 }
 
-function validateMetricsDetails(value: unknown, libraryID: number): MetricsWriteDetails {
-  const { metrics } = exact(value, 'metrics');
-  const raw = exact(metrics, 'parent,topic,created,siblings,beforeTags,afterTags,preview');
+function validateNotebookDetails(value: unknown, libraryID: number): NotebookWriteDetails {
+  const { notebook } = exact(value, 'notebook');
+  const raw = exact(notebook, 'parent,created,action,baseline,preview');
   const parent = libraryItem(raw.parent);
-  if (parent.libraryID !== libraryID || !metricTopic(raw.topic) || typeof raw.created !== 'boolean')
+  if (
+    parent.libraryID !== libraryID ||
+    typeof raw.created !== 'boolean' ||
+    (raw.action !== 'write' && raw.action !== 'review') ||
+    (raw.action === 'review' && (raw.created || raw.baseline !== null))
+  )
     invalid();
-  const topic = raw.topic;
-  const tags = (value: unknown): MetricTagState => {
-    if (!Array.isArray(value) || value.length > 4) invalid();
-    return value.map((entry, index) => {
-      if (!Array.isArray(entry) || entry.length !== 2) invalid();
-      const [tag, type] = entry;
-      if (
-        (tag !== 'metrics' && tag !== REVIEWED_TAG && tag !== UNREVIEWED_TAG && tag !== 'topic/' + topic) ||
-        (type !== 0 && type !== 1) ||
-        (index > 0 && value[index - 1][0] >= tag)
+  let baseline = null;
+  if (raw.baseline !== null) {
+    const { html, outside } = exact(raw.baseline, 'html,outside');
+    if (
+      typeof html !== 'string' ||
+      utf8Bytes(html) > NOTEBOOK_BYTES ||
+      !Array.isArray(outside) ||
+      outside.length > (NOTEBOOK_FIELDS + 1) * (NOTEBOOK_RESULTS + 1) + 3 * NOTEBOOK_BULLETS + 1 ||
+      outside.some(
+        (i, index) =>
+          !Number.isSafeInteger(i) ||
+          i < 0 ||
+          i >= (NOTEBOOK_FIELDS + 1) * (NOTEBOOK_RESULTS + 1) + 3 * NOTEBOOK_BULLETS + 1 ||
+          (index > 0 && outside[index - 1] >= i),
       )
-        invalid();
-      return [tag, type];
-    });
-  };
-  const beforeTags = tags(raw.beforeTags),
-    afterTags = tags(raw.afterTags);
-  const beforeReview = beforeTags.find(([tag]) => tag === REVIEWED_TAG);
-  const afterReview = afterTags.find(([tag]) => tag === REVIEWED_TAG);
-  if (beforeReview && afterReview && beforeReview[1] !== afterReview[1]) invalid();
+    )
+      invalid();
+    baseline = { html, outside };
+  }
   const grid = (value: unknown): string[][] | null => {
     if (value === null) return null;
     if (
       !Array.isArray(value) ||
       value.length < 1 ||
-      value.length > METRICS_FIELDS + 1 ||
+      value.length > NOTEBOOK_FIELDS + 1 ||
       !Array.isArray(value[0]) ||
-      value[0][0] !== METRICS_MARKER ||
+      value[0][0] !== PARAMETER_HEADER ||
       value[0].length < 2 ||
-      value[0].length > METRICS_RESULTS + 1 ||
+      value[0].length > NOTEBOOK_RESULTS + 1 ||
       value.some(
         (row) =>
           !Array.isArray(row) ||
           row.length !== value[0].length ||
           row.some((cell) => typeof cell !== 'string'),
       ) ||
-      bytes(value) > METRICS_BYTES
+      bytes(value) > NOTEBOOK_BYTES
     )
       invalid();
     return value;
   };
   let preview = null;
   if (raw.preview !== null) {
-    const { before, after } = exact(raw.preview, 'before,after');
-    preview = { before: grid(before), after: grid(after) };
-    if (!preview.before && !preview.after) invalid();
+    const { before, after, beforeText, afterText } = exact(raw.preview, 'before,after,beforeText,afterText');
+    const text = (value: unknown): string[] => {
+      if (
+        !Array.isArray(value) ||
+        value.length > 7 + 3 * NOTEBOOK_BULLETS ||
+        value.some((line) => typeof line !== 'string') ||
+        bytes(value) > NOTEBOOK_BYTES
+      )
+        invalid();
+      return value;
+    };
+    preview = {
+      before: grid(before),
+      after: grid(after),
+      beforeText: text(beforeText),
+      afterText: text(afterText),
+    };
+    if (!preview.beforeText.length && !preview.afterText.length) invalid();
   }
   return {
-    metrics: {
+    notebook: {
       parent,
-      topic,
       created: raw.created,
-      siblings: etag(raw.siblings),
-      beforeTags,
-      afterTags,
+      action: raw.action,
+      baseline,
       preview,
     },
   };
@@ -603,8 +604,8 @@ function validateDetails(value: unknown, capability: string, libraryID: number):
       });
       return { merge: others, preview: { titles, fields: values } };
     }
-    case METRICS_WRITE:
-      return validateMetricsDetails(value, libraryID);
+    case NOTEBOOK_WRITE:
+      return validateNotebookDetails(value, libraryID);
     case ADD_BY_IDENTIFIER: {
       const { identifier: input, preview, duplicateKey } = exact(value, 'identifier,preview,duplicateKey');
       const identifier = identifierInput(input);
@@ -693,19 +694,9 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
   const missingName = details && 'previousName' in details && details.previousName === null;
   const inverse = row.reverses !== null;
   const noteEffect = itemNoteEffect(capability, details);
-  const metrics = details && 'metrics' in details ? details.metrics : null;
-  if (metrics) {
-    const writtenTags = new Set((inverse ? metrics.beforeTags : metrics.afterTags).map(([tag]) => tag));
-    if (
-      !writtenTags.has('metrics') ||
-      !writtenTags.has('topic/' + metrics.topic) ||
-      writtenTags.has(REVIEWED_TAG) === writtenTags.has(UNREVIEWED_TAG) ||
-      (metricsReviewChanged(metrics.beforeTags, metrics.afterTags) && row.tier !== 2)
-    )
-      invalid();
-  }
+  const notebook = details && 'notebook' in details ? details.notebook : null;
   const storesBefore =
-    !inverse && capability.undo !== 'none' && capability.undo.storesBefore && !(metrics && metrics.created);
+    !inverse && capability.undo !== 'none' && capability.undo.storesBefore && !(notebook && notebook.created);
   const mayRetainBefore =
     storesBefore && (row.state === 'pending' || row.state === 'unknown' || row.undoState === 'available');
   if (
@@ -783,13 +774,13 @@ function validateItem(value: unknown, catalog: readonly Capability[]): Operation
     invalid();
   if (details) {
     const expected =
-      !inverse && metrics
-        ? metrics.parent
+      !inverse && notebook
+        ? notebook.parent
         : !inverse && 'parent' in details && details.parent
           ? details.parent
           : target;
     if (itemKey(subject) !== itemKey(expected)) invalid();
-    if (metrics?.parent.key === target.key) invalid();
+    if (notebook?.parent.key === target.key) invalid();
     if ('parent' in details && details.parent?.key === target.key) invalid();
     if ('previousName' in details && details.previousName === details.name) invalid();
   }
@@ -843,7 +834,14 @@ function validateBatch(value: unknown, client: string, catalog: readonly Capabil
       row.approval === null &&
       !items.every(identifierRefusal)) ||
     typeof row.operatorUndo !== 'boolean' ||
-    (row.operatorUndo && items.some((item) => item.reverses === null)) ||
+    (row.operatorUndo && client !== NATIVE_NOTEBOOK_CLIENT && items.some((item) => item.reverses === null)) ||
+    items.some(
+      ({ details }) =>
+        Boolean(details && 'notebook' in details && details.notebook.action === 'review') !==
+        (client === NATIVE_NOTEBOOK_CLIENT),
+    ) ||
+    (client === NATIVE_NOTEBOOK_CLIENT &&
+      (!row.operatorUndo || items.length !== 1 || row.approval === 'automatic')) ||
     (row.approval === 'automatic' &&
       items.some((item) => !identifierRefusal(item) && (item.tier !== 1 || item.reverses !== null))) ||
     !timestamp(row.createdAt) ||
@@ -915,6 +913,7 @@ export function validateLog(
       const client = row.client;
       unique(client);
       let grant = null;
+      if (client === NATIVE_NOTEBOOK_CLIENT && (row.grant !== null || row.rate.length)) invalid();
       if (row.grant !== null) {
         const raw = exact(row.grant, 'binding,enabled,automaticCapabilities,tier2Allowed');
         const binding = validateLibraryBinding(raw.binding);

@@ -35,6 +35,7 @@ import {
   historyPreviewBytes,
   reservedBytes,
   validateLog,
+  NATIVE_NOTEBOOK_CLIENT,
   type OperationLog,
 } from '../shared/operation-log.sys.mjs';
 import { libraryBinding, noteEtag } from '../shared/library-read-contract.sys.mjs';
@@ -48,13 +49,13 @@ import {
 } from '../shared/item-identifier.sys.mjs';
 import { MAX_CREATORS, METADATA_PREVIEW_LENGTH } from '../shared/item-metadata.sys.mjs';
 import {
-  METRICS_WRITE,
+  NOTEBOOK_WRITE,
   metricGrid,
-  parseMetrics,
-  renderMetrics,
+  parseNotebook,
+  renderNotebook,
   type MetricResult,
-} from '../shared/metrics-codec.sys.mjs';
-import { definitionsHTML, definitionsTag, grid, result, topic, topicTag } from './metrics-fixture.js';
+} from '../shared/notebook-codec.sys.mjs';
+import { dictionaryHTML, grid, notebookHTML, result, sectionPreview } from './notebook-fixture.js';
 import { NativeNoteAdapter } from '../shared/note-native.sys.mjs';
 import { createNoteReadHost } from '../shared/note-read-host.sys.mjs';
 import { hostFixture, libraryFixture, pairingRuntime } from './library-fixture.js';
@@ -830,7 +831,7 @@ test('capabilities declare a tier, object set, input schema and reversible strat
       ...destructiveChangeIds,
       'metadata.edit',
       ADD_BY_IDENTIFIER,
-      METRICS_WRITE,
+      NOTEBOOK_WRITE,
     ],
   );
   assert.equal(capabilityCatalog.find((entry) => entry.id === 'metadata.edit')?.autoAllowed, false);
@@ -841,46 +842,45 @@ test('capabilities declare a tier, object set, input schema and reversible strat
   assert.equal(allowsAutomatic(futureMetadata), false);
 });
 
-function metricsFixture(allowTier2 = true) {
+function notebookFixture(allowTier2 = true) {
   const f = nativeFixture(allowTier2);
   for (const item of [f.parent, f.first, f.second, f.read.items.get(14)]) f.enableItem(item);
   const definitions = f.read.add(725, 'note');
-  definitions.tags = [definitionsTag, topicTag];
-  definitions.getNote = () => definitionsHTML;
+  definitions.getNote = () => dictionaryHTML;
   f.enableItem(definitions);
   const write = (results: MetricResult[] = [result()], note?: any, parent = f.parent) => ({
-    capability: METRICS_WRITE,
+    capability: NOTEBOOK_WRITE,
     parent: f.identity(parent),
-    topic,
     results,
+    sections: {},
     ...(note ? { note: { item: f.identity(note), baseEtag: f.append(note).baseEtag } } : {}),
   });
   const tags = () => [...f.parent.manualTags].sort();
   return { ...f, definitions, write, tags };
 }
 
-test('metrics create and replace use opt-in automation and support guarded undo with exact HTML and tags', async (t) => {
-  const f = metricsFixture(false);
+test('notebook create and replace use opt-in automation and support guarded undo with exact HTML', async (t) => {
+  const f = notebookFixture(false);
   t.after(() => f.engine.close());
   await f.ready();
   const tags = f.tags();
   const creation = await f.prepare([f.write()]);
   assert.equal(creation.state, 'pending');
   assert.equal(creation.items[0]?.tier, 1);
-  assert.deepEqual(f.engine.pending()[0]?.items[0]?.metrics, { before: null, after: grid() });
+  assert.deepEqual(f.engine.pending()[0]?.items[0]?.notebook, {
+    before: null,
+    after: grid(),
+    beforeText: [],
+    afterText: sectionPreview,
+  });
   const created = await f.confirm(creation);
   assert.equal(created.approval, 'user');
   assert.equal(created.items[0]?.undoState, 'available');
   const note = f.durable.get(created.items[0]!.target!.key)!.item;
   const before = note.getNote();
-  assert.deepEqual(f.tags(), [
-    ['metrics', 0],
-    ['metrics/unreviewed', 0],
-    ['public', 0],
-    [topicTag, 0],
-  ]);
+  assert.deepEqual(f.tags(), tags);
 
-  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
   const replacement = await f.prepare([f.write([result('R2')], note)]);
   const saved = await f.engine.status(f.client, replacement.batchId);
   assert.equal(saved.state, 'committed');
@@ -889,9 +889,14 @@ test('metrics create and replace use opt-in automation and support guarded undo 
   const details = (await f.engine.describeBatch(f.client, saved.batchId)).get(
     saved.items[0]!.itemId,
   )?.details;
-  assert.ok(details && 'metrics' in details);
-  assert.deepEqual(details.metrics.preview, { before: grid(), after: grid('R2') });
-  assert.deepEqual(metricGrid(parseMetrics(note.getNote()).table!), grid('R2'));
+  assert.ok(details && 'notebook' in details);
+  assert.deepEqual(details.notebook.preview, {
+    before: grid(),
+    after: grid('R2'),
+    beforeText: sectionPreview,
+    afterText: sectionPreview,
+  });
+  assert.deepEqual(metricGrid(parseNotebook(note.getNote()).note!.table!), grid('R2'));
   assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
   const undo = await f.undo({ batchId: replacement.batchId });
   assert.equal((await f.confirm(undo)).state, 'committed');
@@ -903,69 +908,203 @@ test('metrics create and replace use opt-in automation and support guarded undo 
   assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
 });
 
-test('metrics preserve reviewed cells and protect notes and tags from model review', async (t) => {
-  const f = metricsFixture(false);
+test('notebook appends preserve externally edited cells and bullets and only changes to them need tier 2', async (t) => {
+  const f = notebookFixture(false);
   t.after(() => f.engine.close());
   await f.ready();
-  const created = await f.confirm(await f.prepare([f.write([result(), result('R2')])]));
+  const created = await f.confirm(
+    await f.prepare([{ ...f.write([result(), result('R2')]), sections: { innovations: ['AI bullet'] } }]),
+  );
   const note = f.durable.get(created.items[0]!.target!.key)!.item;
-  const baseline = grid('R1', 'corrected').map((row, i) => [...row, grid('R2')[i]![1]!]);
-  baseline[5]![1] = '12.50';
-  const prefix = '<div data-schema-version="9"><p>User heading</p>';
-  const suffix = '<p>User footer</p></div>';
-  const userHTML = prefix + renderMetrics(baseline) + suffix;
-  f.update(note, userHTML);
-  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
-  await assert.rejects(f.prepare([f.write([result('R3')], note)]), { code: 'FORBIDDEN' });
+  const outsideCell = '<td class="outside"><p><strong>13.5</strong></p></td>';
+  const outsideBullet = '<li><p><em>Native bullet</em></p></li>';
+  const myNotes = '<p><b>Private note</b></p>';
+  const edited = note
+    .getNote()
+    .replace('<td><p>12.5</p></td>', outsideCell)
+    .replace('<li><p>AI bullet</p></li>', outsideBullet)
+    .replace('<h2>My notes</h2>', '<h2>My notes</h2>' + myNotes);
+  f.update(note, edited);
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+  const add = await f.prepare([
+    { ...f.write([result('R3')], note), append: true, sections: { innovations: ['New bullet'] } },
+  ]);
+  const saved = await f.engine.status(f.client, add.batchId);
+  assert.equal(saved.state, 'committed');
+  assert.equal(saved.approval, 'automatic');
+  assert.equal(saved.items[0]?.tier, 1);
+  assert.match(note.getNote(), new RegExp(outsideCell));
+  assert.ok(note.getNote().includes(outsideBullet + '<li><p>New bullet</p></li>'));
+  assert.equal(parseNotebook(note.getNote()).note!.myNotes, '<h2>My notes</h2>' + myNotes);
+
+  const unchanged = result('R1', 'unreviewed', 13.5);
+  const replace = (power: number, sections = {}) => ({
+    ...f.write([{ ...unchanged, fields: { ...unchanged.fields, power } }, result('R2'), result('R3')], note),
+    sections,
+  });
+  // A write to a separate, still AI-authored cell stays tier 1 after the outside edit.
+  const update = replace(13.5);
+  update.results[1]!.fields.power = 77;
+  const unrelated = await f.prepare([update]);
+  assert.equal((await f.engine.status(f.client, unrelated.batchId)).approval, 'automatic');
+  assert.ok(note.getNote().includes(outsideCell));
+  assert.ok(note.getNote().includes(outsideBullet));
+  const change = replace(4);
+  change.results[1]!.fields.power = 77;
+  await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
   await f.engine.setClientTier2(f.client, true);
-  for (const results of [[result('R1', 'corrected', 15)], [result('R1')], [result('R4', 'reviewed')]]) {
-    await assert.rejects(f.prepare([f.write(results, note)]), { code: 'FORBIDDEN' });
+  const pending = await f.prepare([change]);
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.items[0]?.tier, 2);
+  assert.equal((await f.confirm(pending)).state, 'committed');
+  const replaceBullet = replace(4, { innovations: ['Replacement'] });
+  const bullet = await f.prepare([replaceBullet]);
+  assert.equal(bullet.items[0]?.tier, 2);
+  await f.engine.confirm(bullet.batchId, f.client, []);
+  f.update(note, note.getNote().replace('<td><p>unreviewed</p></td>', '<td><p>✓</p></td>'));
+  await assert.rejects(f.prepare([replace(5)]), { code: 'FORBIDDEN' });
+  const alias = await f.prepare([{ ...f.write([result('R4')], note), append: true }]);
+  assert.equal((await f.engine.status(f.client, alias.batchId)).approval, 'automatic');
+  assert.ok(note.getNote().includes('<td><p>reviewed</p></td>'));
+  assert.deepEqual(f.tags(), [['public', 0]]);
+});
+
+test('notebook appends keep editor paragraphs and nested lists byte for byte', async (t) => {
+  const f = notebookFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(
+    await f.prepare([{ ...f.write(), sections: { innovations: ['First', 'Second'] } }]),
+  );
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const before = '<p dir="auto"><br></p><blockquote><ul><li><p>Before</p></li></ul></blockquote>';
+  const between = '<p dir="auto">Between the bullets</p>';
+  const nested = '<p></p><ul class="user-list"><li><p><em>Nested item</em></p></li></ul>';
+  const after = '<p dir="auto"><strong>After the list</strong></p>';
+  const edited = note
+    .getNote()
+    .replace(
+      '<ul><li><p>First</p></li>',
+      before + '<ul><li><p>First</p>' + nested + '</li></ul>' + between + '<ul>',
+    )
+    .replace('</ul><h2>Breakthroughs</h2>', '</ul>' + after + '<h2>Breakthroughs</h2>');
+  f.update(note, edited);
+  assert.deepEqual(parseNotebook(edited).note?.sections.innovations.bullets, ['First', 'Second']);
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+  const append = await f.prepare([
+    { ...f.write([], note), append: true, sections: { innovations: ['Third'] } },
+  ]);
+  assert.equal(append.items[0]?.tier, 1);
+  assert.equal((await f.engine.status(f.client, append.batchId)).approval, 'automatic');
+  assert.equal(
+    note.getNote(),
+    edited.replace('<li><p>Second</p></li></ul>', '<li><p>Second</p></li><li><p>Third</p></li></ul>'),
+  );
+
+  const replacement = await f.prepare([{ ...f.write([result()], note), sections: { innovations: [] } }]);
+  assert.equal(replacement.items[0]?.tier, 1);
+  const replaced = await f.engine.status(f.client, replacement.batchId);
+  assert.equal(replaced.state, 'committed', JSON.stringify(replaced));
+  assert.deepEqual(parseNotebook(note.getNote()).note?.sections.innovations.bullets, []);
+  for (const userHTML of [before, between, nested, after]) assert.ok(note.getNote().includes(userHTML));
+});
+
+test('notebook editor normalization preserves authorship across a tier 1 append and replacement', async (t) => {
+  const f = notebookFixture(false);
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(
+    await f.prepare([{ ...f.write(), sections: { innovations: ['First bullet'] } }]),
+  );
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  const edited = note
+    .getNote()
+    .replace('<div data-schema-version="9">', '<div class="zotero-note" data-schema-version="9">')
+    .replace('<p>AI Notebook · v1</p>', '<p dir="auto"><span>AI Notebook · v1</span></p>')
+    .replace(
+      '<td><p>Generated result</p></td>',
+      '<td rowspan="1" colspan="1"><div><span>Generated result</span></div></td>',
+    )
+    .replace('<li><p>First bullet</p></li>', '<li><p dir="auto"><span>First&nbsp; bullet</span></p></li>');
+  f.update(note, edited);
+  assert.ok(parseNotebook(edited).note);
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
+  const append = await f.prepare([
+    { ...f.write([], note), append: true, sections: { innovations: ['Second bullet'] } },
+  ]);
+  assert.equal(append.items[0]?.tier, 1);
+  assert.equal((await f.engine.status(f.client, append.batchId)).state, 'committed');
+  assert.ok(note.getNote().includes('<span>First&nbsp; bullet</span>'));
+  assert.ok(note.getNote().includes('<div><span>Generated result</span></div>'));
+
+  const original = result();
+  const changed = { ...original, fields: { ...original.fields, quote: 'Updated result' } };
+  const replace = await f.prepare([
+    { ...f.write([changed], note), sections: { innovations: ['Updated bullet'] } },
+  ]);
+  assert.equal(replace.items[0]?.tier, 1);
+  assert.equal((await f.engine.status(f.client, replace.batchId)).approval, 'automatic');
+
+  f.update(
+    note,
+    note.getNote().replace('Updated bullet', '<span style="background-color: yellow">Updated bullet</span>'),
+  );
+  await assert.rejects(
+    f.prepare([{ ...f.write([changed], note), sections: { innovations: ['Another edit'] } }]),
+    { code: 'FORBIDDEN' },
+  );
+});
+
+test('notebook.write refuses protected result and section statuses and their aliases', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  for (const status of ['reviewed', 'corrected', 'ok', '✓', '√', '已审核']) {
+    await assert.rejects(f.prepare([f.write([result('R1', status)])]), { code: 'FORBIDDEN' });
+    for (const section of ['innovations', 'breakthroughs', 'limitations']) {
+      const sections = { [section]: { status, bullets: [] } };
+      await assert.rejects(f.prepare([{ ...f.write(), sections }]), { code: 'INVALID_INPUT' });
+    }
   }
-  for (const capability of ['item.tag.add', 'item.tag.remove']) {
-    for (const tag of [definitionsTag, 'metrics/reviewed'])
-      await assert.rejects(f.prepare([{ capability, item: f.identity(f.parent), tag }]), {
-        code: 'FORBIDDEN',
-      });
-  }
+});
+
+test('notebook writes require tier 2 after the baseline is evicted', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.write()]));
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
+  await f.advance(RETENTION_MS + 1);
+  assert.ok(!f.log().batches.some(({ id }) => id === created.batchId));
+  const pending = await f.prepare([{ ...f.write([result('R2')], note), append: true }]);
+  assert.equal(pending.state, 'pending');
+  assert.equal(pending.items[0]?.tier, 2);
+});
+
+test('generic note operations protect either reserved first line and allow ordinary tags', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const created = await f.confirm(await f.prepare([f.write()]));
+  const note = f.durable.get(created.items[0]!.target!.key)!.item;
   for (const target of [note, f.definitions]) {
     for (const capability of ['note.append', 'note.replace'])
       await assert.rejects(f.prepare([{ ...f.append(target), capability }]), { code: 'FORBIDDEN' });
   }
-  await assert.rejects(
-    f.prepare([{ capability: 'item.tag.remove', item: f.identity(f.definitions), tag: topicTag }]),
-    { code: 'FORBIDDEN' },
-  );
-  await assert.rejects(f.prepare([f.write([result()], f.definitions)]), { code: 'FORBIDDEN' });
-  await assert.rejects(f.prepare([{ ...f.write(), tags: ['metrics/reviewed'] }]), { code: 'INVALID_INPUT' });
-  f.parent.manualTags.set('metrics/unreviewed', 1);
-  f.parent.commitOutside();
-  const replacement = await f.prepare([f.write([], note)]);
-  assert.equal(replacement.state, 'pending');
-  assert.equal(replacement.items[0]?.tier, 2);
-  assert.equal((await f.confirm(replacement)).approval, 'user');
-  const expected = grid('R1', 'corrected');
-  expected[5]![1] = '12.50';
-  assert.equal(note.getNote(), prefix + renderMetrics(expected) + suffix);
-  assert.deepEqual(f.tags(), [
-    ['metrics', 0],
-    ['metrics/reviewed', 0],
-    ['public', 0],
-    [topicTag, 0],
-  ]);
-  f.parent.manualTags.set('metrics/reviewed', 1);
-  f.parent.commitOutside();
-  const stale = await f.undo({ batchId: replacement.batchId });
-  assert.equal((await f.confirm(stale)).state, 'conflict');
-  f.parent.manualTags.set('metrics/reviewed', 0);
-  f.parent.commitOutside();
-  const undo = await f.undo({ batchId: replacement.batchId });
-  assert.equal((await f.confirm(undo)).state, 'committed');
-  assert.equal(note.getNote(), userHTML);
-  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 1);
+  for (const text of ['AI Notebook · v1', 'AI Notebook dictionary · v1']) {
+    await assert.rejects(f.prepare([{ ...f.create, text }]), { code: 'FORBIDDEN' });
+    await assert.rejects(f.prepare([{ ...f.append(f.first, text), capability: 'note.replace' }]), {
+      code: 'FORBIDDEN',
+    });
+  }
+  const tag = { capability: 'item.tag.add', item: f.identity(f.parent), tag: 'metrics/dictionary' };
+  const batch = await f.confirm(await f.prepare([tag]));
+  assert.equal(batch.state, 'committed');
+  assert.equal((await f.confirm(await f.undo({ batchId: batch.batchId }))).state, 'committed');
 });
 
-test('metrics writes preserve exact reviewed cell HTML and reject changes made by native save', async (t) => {
-  const f = metricsFixture();
+test('notebook writes preserve exact reviewed cell HTML and reject changes made by native save', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
   const created = await f.confirm(await f.prepare([f.write()]));
@@ -973,7 +1112,7 @@ test('metrics writes preserve exact reviewed cell HTML and reject changes made b
   const citation =
     '<span class="citation" data-citation="{}"><span class="citation-item">(Author, 2026)</span></span>';
   const annotation = '<a data-annotation="{}" href="zotero://open-pdf/library/items/ABCDEFGH">Fig. 1</a>';
-  const original = renderMetrics(grid('R1', 'reviewed'))
+  const original = notebookHTML(renderNotebook(grid('R1', 'reviewed')))
     .replace('<p>R1</p>', '<p><strong>R1</strong></p>')
     .replace('p. 2, Fig. 1', citation + ' ' + annotation)
     .replace('Generated result', 'first line\nsecond line')
@@ -986,8 +1125,8 @@ test('metrics writes preserve exact reviewed cell HTML and reject changes made b
   assert.equal((await f.confirm(replacement)).state, 'committed');
   const saved = note.getNote();
   assert.match(saved, /&lt;sup&gt;literal&lt;\/sup&gt;/);
-  const before = parseMetrics(original).table!;
-  const after = parseMetrics(saved).table!;
+  const before = parseNotebook(original).note!.table!;
+  const after = parseNotebook(saved).note!.table!;
   assert.deepEqual(after.ids, ['R1', 'R2']);
   assert.deepEqual(
     after.cellHTML.map((row) => row[1]),
@@ -1002,110 +1141,40 @@ test('metrics writes preserve exact reviewed cell HTML and reject changes made b
   assert.equal(note.getNote(), saved);
 });
 
-test('adding unreviewed metrics removes the review tag only after tier 2 approval and undo restores its type', async (t) => {
-  const f = metricsFixture(false);
+test('native Mark all reviewed is a user operation with guarded undo and no extra confirmation', async (t) => {
+  const f = notebookFixture(false);
   t.after(() => f.engine.close());
   await f.ready();
-  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
-  f.parent.addTag('metrics/reviewed', 1);
-  f.parent.commitOutside();
-  await assert.rejects(f.prepare([f.write()]), { code: 'FORBIDDEN' });
-  await f.engine.setClientTier2(f.client, true);
-  const prepared = await f.prepare([f.write()]);
-  assert.equal(prepared.state, 'pending');
-  assert.equal(prepared.items[0]?.tier, 2);
-  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 1);
-  const preview = f.engine.pending()[0]!.items[0]!;
-  assert.ok(preview.details);
-  const changes = describeChange(preview.target, preview.capability, preview.reverses, preview.details);
-  assert.ok(
-    changes.fields.some(
-      ({ label, text }) => label === 'zmp-change-tags-removed' && text === 'metrics/reviewed',
-    ),
-  );
-  const committed = await f.confirm(prepared);
-  assert.equal(committed.state, 'committed');
-  assert.equal(committed.approval, 'user');
-  assert.equal(f.parent.manualTags.has('metrics/reviewed'), false);
-  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 0);
-  const valid = f.snapshot();
-  assert.deepEqual(validateLog(valid, f.ports.instanceId, capabilityCatalog), valid);
-  for (const corrupt of [
-    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
-      row.tier = 1;
-    },
-    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
-      assert.ok(row.details && 'metrics' in row.details);
-      row.details.metrics.afterTags.push(['topic/another', 0]);
-    },
-    (row: (typeof valid.clients)[number]['batches'][number]['items'][number]) => {
-      assert.ok(row.details && 'metrics' in row.details);
-      row.details.metrics.beforeTags = Array(5).fill(['metrics/reviewed', 1]);
-    },
-  ]) {
-    const invalid = structuredClone(valid);
-    corrupt(invalid.clients[0]!.batches[0]!.items[0]!);
-    assert.throws(() => validateLog(invalid, f.ports.instanceId, capabilityCatalog), {
-      code: 'STATE_STORE_UNAVAILABLE',
-    });
-  }
-  const undo = await f.undo({ batchId: committed.batchId });
-  assert.equal((await f.confirm(undo)).state, 'committed');
-  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 1);
-  assert.equal(f.parent.manualTags.has('metrics/unreviewed'), false);
+  const original =
+    '<div data-schema-version="9">' +
+    notebookHTML(
+      renderNotebook(grid()).replace('<table>', '<table style="width: 90%">'),
+      '<p>My own notes</p>',
+    ).replace('Status: unreviewed</p>', 'Status: <b>ok</b></p>') +
+    '</div>';
+  f.update(f.first, original);
+  const before = f.saves();
+  const marked = await f.engine.markNotebookReviewed(f.identity(f.parent), f.identity(f.first));
+  assert.equal(marked?.state, 'committed');
+  assert.equal(marked?.approval, 'user');
+  assert.equal(marked?.items[0]?.undoState, 'available');
+  assert.equal(f.saves(), before + 1);
+  assert.deepEqual(f.engine.pending(), []);
+  const saved = f.first.getNote();
+  assert.match(saved, /<table style="width: 90%">/);
+  assert.equal(parseNotebook(saved).note!.myNotes, '<h2>My notes</h2><p>My own notes</p>');
+  assert.ok(!saved.includes('unreviewed'));
+  assert.equal(f.engine.history(NATIVE_NOTEBOOK_CLIENT)[0]?.batchId, marked!.batchId);
+  assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
+  const undo = await f.engine.undoFromSettings(NATIVE_NOTEBOOK_CLIENT, { batchId: marked!.batchId });
+  const restored = await f.engine.confirm(undo.batchId, NATIVE_NOTEBOOK_CLIENT, [undo.items[0]!.itemId]);
+  assert.equal(restored.state, 'committed');
+  assert.equal(f.first.getNote(), original);
   assert.deepEqual(validateLog(f.snapshot(), f.ports.instanceId, capabilityCatalog), f.snapshot());
 });
 
-test('generic tag operations and inverses protect metrics tags and normalized topics', async (t) => {
-  const f = metricsFixture();
-  t.after(() => f.engine.close());
-  await f.ready();
-  const tag = (tag: string, action = 'add') => ({
-    capability: 'item.tag.' + action,
-    item: f.identity(f.parent),
-    tag,
-  });
-  for (const spelling of [
-    'metrics',
-    'METRICS',
-    'met\u00adrics',
-    'metr\u200cics/Future',
-    'Me\u200Dtrics/reviewed',
-    'me\u034ftrics',
-    'me\ufe0ftrics',
-    'me\u{e0100}trics/custom',
-    'me\u115ftrics',
-    'me\u0301trics',
-    'm\u00e9trics',
-    'ＭＥＴＲＩＣＳ／custom',
-    'metrics/custom',
-  ]) {
-    for (const action of ['add', 'remove'])
-      await assert.rejects(f.prepare([tag(spelling, action)]), { code: 'FORBIDDEN' });
-  }
-  const seed = await f.confirm(await f.prepare([tag(topicTag)]));
-  await assert.rejects(f.prepare([f.write(), tag('To\u200dpic/other')]), { code: 'INVALID_INPUT' });
-  assert.equal((await f.confirm(await f.prepare([f.write()]))).state, 'committed');
-  for (const change of [
-    tag('metrics/unreviewed', 'remove'),
-    tag('topic/other'),
-    tag('TO\u200cPIC/other'),
-    tag('ＴＯＰＩＣ／other'),
-    tag('t\u034fopic/other'),
-    tag(topicTag, 'remove'),
-  ])
-    await assert.rejects(f.prepare([change]), { code: 'FORBIDDEN' });
-  const crossScript = 't\u043epic/example';
-  assert.equal((await f.confirm(await f.prepare([tag(crossScript)]))).state, 'committed');
-  assert.equal(f.parent.manualTags.has(crossScript), true);
-  await assert.rejects(f.undo({ batchId: seed.batchId }), { code: 'FORBIDDEN' });
-  f.parent.addTag('topic/other', 0);
-  f.parent.commitOutside();
-  await assert.rejects(f.prepare([f.write()]), { code: 'INVALID_INPUT' });
-});
-
-test('definitions changes preserve protected rows and list dropped unreviewed rows in native review', async (t) => {
-  const f = metricsFixture();
+test('dictionary changes preserve historical cells and list dropped unreviewed results in native review', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
   const created = await f.confirm(await f.prepare([f.write([result('R1'), result('R2'), result('R3')])]));
@@ -1115,27 +1184,23 @@ test('definitions changes preserve protected rows and list dropped unreviewed ro
     grid('R2')[i]![1]!,
     grid('R3', 'rejected')[i]![1]!,
   ]);
-  prior[2]![3] = '';
-  prior[3]![1] = 'quoted first line\nquoted second line';
-  prior[3]![3] = '';
-  prior[4]![3] = '';
-  prior[5]![1] = '12.50 original';
-  prior[5]![3] = '';
+  prior.find(([field]) => field === 'source')![3] = '';
+  prior.find(([field]) => field === 'quote')![1] = 'quoted first line\nquoted second line';
+  prior.find(([field]) => field === 'quote')![3] = '';
+  prior.at(-1)![1] = '12.50 original';
+  prior.at(-1)![3] = '';
   prior.push(['historical', 'legacy text', '', '']);
   prior.push(['obsolete one', '', 'old draft', ''], ['obsolete two', '', 'old draft', '']);
   prior.push(['annotated historical row', '', 'old draft', '']);
   const emptyAnnotation = '<td><p><span data-annotation="{}"></span></p></td>';
   f.update(
     note,
-    renderMetrics(prior).replace(
+    notebookHTML(renderNotebook(prior)).replace(
       '<td><p>annotated historical row</p></td><td><p></p></td>',
       '<td><p>annotated historical row</p></td>' + emptyAnnotation,
     ),
   );
-  f.definitions.getNote = () =>
-    definitionsHTML
-      .replace('<td>W</td>', '<td>mW</td>')
-      .replace('<td>no</td><td>Context', '<td>yes</td><td>Context');
+  f.definitions.getNote = () => dictionaryHTML.replace('<td>W</td>', '<td>mW</td>');
   const next = result('R4');
   const offered = { ...next, fields: { ...next.fields, comment: 'new requirement' } };
   await assert.rejects(
@@ -1147,14 +1212,11 @@ test('definitions changes preserve protected rows and list dropped unreviewed ro
   assert.ok(preview.details);
   const changes = describeChange(preview.target, preview.capability, preview.reverses, preview.details);
   assert.ok(
-    changes.fields.some(
-      ({ label, text }) =>
-        label === 'zmp-change-metrics-rows-removed' && text === 'obsolete one, obsolete two, R2',
-    ),
+    changes.fields.some(({ label, text }) => label === 'zmp-change-notebook-rows-removed' && text === 'R2'),
   );
   assert.equal((await f.confirm(replacement)).state, 'committed');
-  const saved = metricGrid(parseMetrics(note.getNote()).table!);
-  assert.deepEqual(saved[0], ['Metrics v1', 'R1', 'R3', 'R4']);
+  const saved = metricGrid(parseNotebook(note.getNote()).note!.table!);
+  assert.deepEqual(saved[0], ['Field', 'R1', 'R3', 'R4']);
   assert.deepEqual(
     saved.find(([label]) => label === 'power (W)'),
     ['power (W)', '12.50 original', '', ''],
@@ -1172,44 +1234,42 @@ test('definitions changes preserve protected rows and list dropped unreviewed ro
   assert.ok(note.getNote().includes(emptyAnnotation));
 });
 
-test('metrics writes use sibling statuses and refuse conflicting parent mutations in a batch', async (t) => {
-  const f = metricsFixture();
+test('notebook writes enforce one note per parent during preparation and native approval', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
-  const create = async () => {
-    const committed = await f.confirm(await f.prepare([f.write()]));
-    return f.durable.get(committed.items[0]!.target!.key)!.item;
-  };
-  const first = await create();
-  const sibling = await create();
-  f.update(first, renderMetrics(grid('R1', 'reviewed')));
-  const removePending = f.write([], first);
-  await assert.rejects(f.prepare([removePending, f.write()]), { code: 'INVALID_INPUT' });
-  await assert.rejects(
-    f.prepare([
-      removePending,
-      {
-        capability: 'item.tag.remove',
-        item: f.identity(f.parent),
-        tag: 'topic/other',
-      },
-    ]),
-    { code: 'FORBIDDEN' },
-  );
-  const committed = await f.confirm(await f.prepare([removePending]));
-  assert.equal(committed.state, 'committed');
-  assert.equal(f.parent.manualTags.get('metrics/unreviewed'), 0);
-  const stale = await f.prepare([f.write([], first)]);
-  f.update(sibling, renderMetrics(grid('R1', 'rejected')));
-  assert.equal((await f.confirm(stale)).state, 'conflict');
-  const replace = await f.confirm(await f.prepare([f.write([], first)]));
-  assert.equal(replace.state, 'committed');
-  assert.equal(f.parent.manualTags.has('metrics/unreviewed'), false);
-  assert.equal(f.parent.manualTags.get('metrics/reviewed'), 0);
+  const batch = await f.prepare([f.write()]);
+  f.update(f.first, notebookHTML());
+  assert.equal((await f.confirm(batch)).state, 'conflict');
+  await assert.rejects(f.prepare([f.write()]), { code: 'STATE_CHANGED' });
+  const replace = await f.prepare([f.write([result('R2')], f.first)]);
+  f.update(f.second, notebookHTML());
+  assert.equal((await f.confirm(replace)).state, 'conflict');
+  f.update(f.second, '<p>Ordinary note</p>');
+  await assert.rejects(f.prepare([f.write([result('R2')], f.first), f.write([result('R3')], f.first)]), {
+    code: 'INVALID_INPUT',
+  });
+  assert.equal((await f.confirm(await f.prepare([f.write([result('R2')], f.first)]))).state, 'committed');
 });
 
-test('metrics group writes remain individually confirmed and approval rechecks definitions', async (t) => {
-  const f = metricsFixture();
+test('notebook writes upgrade markers in place and undo restores the exact marker note', async (t) => {
+  const f = notebookFixture();
+  t.after(() => f.engine.close());
+  await f.ready();
+  const creation = await f.confirm(await f.prepare([{ ...f.write([]), marker: 'No source available' }]));
+  assert.equal(creation.state, 'committed');
+  const note = f.durable.get(creation.items[0]!.target!.key)!.item;
+  const before = note.getNote();
+  assert.equal(parseNotebook(before).note?.marker, 'No source available');
+  const saved = await f.confirm(await f.prepare([f.write([result()], note)]));
+  assert.equal(saved.state, 'committed');
+  assert.ok(parseNotebook(note.getNote()).note?.table);
+  assert.equal((await f.confirm(await f.undo({ batchId: saved.batchId }))).state, 'committed');
+  assert.equal(note.getNote(), before);
+});
+
+test('notebook group writes remain individually confirmed and approval rechecks definitions', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
   const both = libraryBinding({ ...binding.scope, libraries: [1, 2] }, [
@@ -1219,21 +1279,22 @@ test('metrics group writes remain individually confirmed and approval rechecks d
   f.setAccess(both);
   await f.engine.setClientWrite(f.client, true, both);
   await f.engine.setClientTier2(f.client, true);
-  await f.engine.setClientAutomatic(f.client, METRICS_WRITE, true);
+  await f.engine.setClientAutomatic(f.client, NOTEBOOK_WRITE, true);
   f.read.z.Libraries.get(2).editable = true;
   const group = f.enableItem(f.read.add(726, 'journalArticle', 2));
-  const tagLookup = f.read.z.Tags.getTagItems;
+  const Search = f.read.z.Search;
   const lookups: number[] = [];
-  f.read.z.Tags.getTagItems = (...args: [number, string]) => {
-    lookups.push(args[0]);
-    return tagLookup(...args);
+  f.read.z.Search = class extends Search {
+    async search() {
+      lookups.push(this.libraryID);
+      return super.search();
+    }
   };
   const writeGroup = () => f.write([result()], undefined, group);
   await assert.rejects(f.prepare([writeGroup()]), { code: 'INVALID_INPUT' });
   const groupDefinition = (id: number) => {
     const note = f.read.add(id, 'note', 2);
-    note.tags = [definitionsTag, topicTag];
-    note.getNote = () => definitionsHTML;
+    note.getNote = () => dictionaryHTML;
     return f.enableItem(note);
   };
   const definitions = groupDefinition(727);
@@ -1241,7 +1302,7 @@ test('metrics group writes remain individually confirmed and approval rechecks d
   assert.equal(batch.state, 'pending');
   assert.equal(batch.items[0]?.tier, 2);
   const original = definitions.getNote;
-  definitions.getNote = () => definitionsHTML.replace('Output power', 'Updated definition');
+  definitions.getNote = () => dictionaryHTML.replace('Output power', 'Updated definition');
   assert.equal((await f.confirm(batch)).state, 'conflict');
   definitions.getNote = original;
   const next = await f.prepare([writeGroup()]);
@@ -1249,23 +1310,26 @@ test('metrics group writes remain individually confirmed and approval rechecks d
   assert.equal((await f.confirm(next)).approval, 'user');
   assert.ok(lookups.length > preparedLookups);
   assert.deepEqual([...new Set(lookups)], [2]);
-  assert.equal(group.manualTags.has('metrics/unreviewed'), true);
-  const duplicate = await f.prepare([writeGroup()]);
-  groupDefinition(728).getNote = () => assert.fail('approval must not read duplicate definitions content');
+  assert.deepEqual([...group.manualTags], [['public', 0]]);
+  const groupNote = f.durable.get(next.items[0]!.target!.key)!.item;
+  const replaceGroup = () => f.write([result('R2')], groupNote, group);
+  const duplicate = await f.prepare([replaceGroup()]);
+  groupDefinition(728);
   const refused = await f.confirm(duplicate);
   assert.equal(refused.state, 'conflict');
   assert.equal(refused.items[0]?.failureCode, 'STATE_CHANGED');
-  await assert.rejects(f.prepare([writeGroup()]), { code: 'INVALID_INPUT' });
+  await assert.rejects(f.prepare([replaceGroup()]), { code: 'INVALID_INPUT' });
   const personal = await f.prepare([f.write()]);
   assert.equal((await f.engine.status(f.client, personal.batchId)).state, 'committed');
 });
 
-test('metrics reconcile a committed transaction and roll back a partial note and tags write', async (t) => {
-  const f = metricsFixture();
+test('notebook reconcile a committed transaction and roll back a partial batch', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
   const tags = f.tags();
-  const first = await f.prepare([f.write()]);
+  const other = f.enableItem(f.read.add(729));
+  const first = await f.prepare([f.write(), f.write([result()], undefined, other)]);
   f.mode('second-save-fails');
   assert.equal((await f.confirm(first)).state, 'unknown');
   assert.deepEqual(f.tags(), tags);
@@ -1276,10 +1340,7 @@ test('metrics reconcile a committed transaction and roll back a partial note and
   assert.equal((await f.confirm(second)).state, 'unknown');
   f.mode('normal');
   assert.equal((await f.engine.status(f.client, second.batchId)).state, 'committed');
-  assert.equal(
-    f.tags().some(([tag]) => tag === 'metrics/unreviewed'),
-    true,
-  );
+  assert.deepEqual(f.tags(), tags);
 });
 
 const identifierAdd = (type: string, value: string, library = 1) => ({
@@ -2046,7 +2107,7 @@ const z3aScenarios = {
     noOp: 'COLLECTION_ITEM_ABSENT',
   },
   'collection.create': {
-    input: (f) => ({ library: 1, parent: f.identity(f.nested), name: ' Metrics ' }),
+    input: (f) => ({ library: 1, parent: f.identity(f.nested), name: ' Notebook ' }),
     setup: () => {},
     state: (f) => [...f.read.collections.values()].find((entry) => entry.key === 'NOTE0001')?.deleted ?? null,
     outside: (f) => {
@@ -2060,7 +2121,7 @@ const z3aScenarios = {
     noOp: null,
   },
   'collection.rename': {
-    input: (f) => ({ collection: f.identity(f.nested), name: ' Metrics ' }),
+    input: (f) => ({ collection: f.identity(f.nested), name: ' Notebook ' }),
     setup: () => {},
     state: (f) => f.nested.name,
     outside: (f) => {
@@ -2068,7 +2129,7 @@ const z3aScenarios = {
       f.nested.commitOutside();
     },
     before: 'Nested',
-    after: 'Metrics',
+    after: 'Notebook',
     noOp: 'COLLECTION_NAME_UNCHANGED',
   },
 } satisfies Record<
@@ -2320,13 +2381,13 @@ test('item.trash supports standalone notes, child notes and attachments while pr
   }
 });
 
-test('item.trash preserves definitions and protected metrics, including through a parent', async (t) => {
-  const f = metricsFixture();
+test('item.trash preserves definitions and protected notebook, including through a parent', async (t) => {
+  const f = notebookFixture();
   t.after(() => f.engine.close());
   await f.ready();
   const note = f.first;
   for (const status of ['reviewed', 'corrected', 'rejected']) {
-    f.update(note, renderMetrics(grid('R1', status)));
+    f.update(note, notebookHTML(renderNotebook(grid('R1', status))));
     for (const item of [note, f.parent])
       await assert.rejects(f.prepare([{ capability: 'item.trash', item: f.identity(item) }]), {
         code: 'FORBIDDEN',
@@ -2335,7 +2396,7 @@ test('item.trash preserves definitions and protected metrics, including through 
   await assert.rejects(f.prepare([{ capability: 'item.trash', item: f.identity(f.definitions) }]), {
     code: 'FORBIDDEN',
   });
-  f.update(note, renderMetrics(grid()));
+  f.update(note, notebookHTML());
   const batch = await f.prepare([{ capability: 'item.trash', item: f.identity(note) }]);
   assert.equal((await f.confirm(batch)).state, 'committed');
 });
@@ -2865,7 +2926,7 @@ test('created collection undo conflicts after a rename, move or membership chang
     const f = nativeFixture(false);
     t.after(() => f.engine.close());
     await f.ready();
-    const batch = await f.prepare([{ capability: 'collection.create', library: 1, name: 'Metrics' }]);
+    const batch = await f.prepare([{ capability: 'collection.create', library: 1, name: 'Notebook' }]);
     assert.equal((await f.confirm(batch)).state, 'committed');
     const created = [...f.read.collections.values()].find(
       (entry) => entry.key === batch.items[0]!.target!.key,
@@ -2913,7 +2974,7 @@ test('a collection create refuses an occupied key and reconciliation can identif
   t.after(() => f.engine.close());
   await f.ready();
   f.read.z.Utilities.generateObjectKey = () => f.nested.key;
-  const change = { capability: 'collection.create', library: 1, name: 'Metrics' };
+  const change = { capability: 'collection.create', library: 1, name: 'Notebook' };
   await assert.rejects(f.prepare([change]), { code: 'STATE_CHANGED' });
   assert.equal(f.saves(), 0);
   f.read.z.Utilities.generateObjectKey = () => 'COLL0004';

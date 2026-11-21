@@ -2,7 +2,11 @@ import { z } from 'zod';
 import type { McpServer } from '@modelcontextprotocol/server';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { publicErrorCode } from '../shared/bridge-protocol.sys.mjs';
-import { metricsClientResultsSchema, metricsTopicSchema } from './metrics-schema.js';
+import {
+  notebookBulletsSchema,
+  notebookClientResultsSchema,
+  notebookMarkerSchema,
+} from './notebook-schema.js';
 import {
   ADD_BY_IDENTIFIER,
   IDENTIFIER_BATCH_ITEMS,
@@ -100,9 +104,11 @@ const inputFields = {
       ),
   ),
   optionalCreators: z.array(creator).max(MAX_CREATORS).optional(),
-  metricsTopic: metricsTopicSchema,
-  metricsResults: metricsClientResultsSchema,
-  optionalMetricsNote: z.strictObject({ item, baseEtag: z.string().regex(hashPattern) }).optional(),
+  notebookResults: notebookClientResultsSchema,
+  notebookSections: notebookBulletsSchema,
+  optionalNotebookMarker: notebookMarkerSchema.optional(),
+  optionalNotebookAppend: z.literal(true).optional(),
+  optionalNotebookNote: z.strictObject({ item, baseEtag: z.string().regex(hashPattern) }).optional(),
 };
 const writeCapabilities = (capabilityCatalog as readonly Capability[]).filter(isWriteCapability);
 const changeSchemas = writeCapabilities.map((capability) =>
@@ -253,7 +259,7 @@ export function registerOperationTools(server: McpServer, call: OperationCaller)
     'library_prepare',
     {
       description:
-        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse DOI or ISBN duplicates. Use metrics_definitions and metrics_list for metrics.write. Get collection identities from library_collections and edit etags from library_details (editable: true for metadata). Metadata edits always open review. Eligible tier 1 writes can run automatically with opt-in and undo. Group writes, edits to user notes, item trash, collection deletion and duplicate merge require Tier 2 allowed and an individual tick in Zotero. Poll library_result for the outcome.',
+        'Prepare 1 to 50 Library changes, including up to 10 metadata-only adds by DOI, ISBN, PMID or arXiv ID. Identifier adds look up metadata online and refuse DOI or ISBN duplicates. Use notebook_dictionary and notebook_list for notebook.write. Get collection identities from library_collections and edit etags from library_details (editable: true for metadata). Metadata edits always open review. Eligible tier 1 writes can run automatically with opt-in and undo. Group writes, edits to user notes, item trash, collection deletion and duplicate merge require Tier 2 allowed and an individual tick in Zotero. Poll library_result for the outcome.',
       inputSchema: z.strictObject({
         items: z
           .array(changeInput)

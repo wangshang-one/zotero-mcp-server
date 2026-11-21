@@ -3,14 +3,7 @@ import { destructiveChange } from './capability-catalog.sys.mjs';
 import { BridgeError } from './gateway-error.sys.mjs';
 import { METADATA_PREVIEW_LENGTH, previewExcerpt, type MetadataPreview } from './item-metadata.sys.mjs';
 import type { LibraryItem } from './library-read-contract.sys.mjs';
-import {
-  DEFINITIONS_MARKER,
-  DEFINITIONS_TAG,
-  METRICS_MARKER,
-  metricsTag,
-  parseMetrics,
-  tableMarkers,
-} from './metrics-codec.sys.mjs';
+import { isDictionaryNote, isNotebookNote, parseNotebook } from './notebook-codec.sys.mjs';
 import type {
   AppliedChange,
   ChangePreview,
@@ -142,24 +135,19 @@ function proposedMaster([master, ...others]: Record<string, unknown>[]) {
 }
 
 function protectNote(item: any, merge: boolean) {
-  if (merge && item.getTags().some(({ tag }: { tag: string }) => metricsTag(tag)))
-    throw new BridgeError('FORBIDDEN');
   if (!item.isNote()) return;
   const html = item.getNote();
-  const markers = tableMarkers(html);
-  if (
-    markers.includes(DEFINITIONS_MARKER) ||
-    item.getTags().some(({ tag }: { tag: string }) => tag === DEFINITIONS_TAG)
-  )
-    throw new BridgeError('FORBIDDEN');
-  if (!markers.includes(METRICS_MARKER)) return;
-  const { table } = parseMetrics(html);
+  if (isDictionaryNote(html)) throw new BridgeError('FORBIDDEN');
+  if (!isNotebookNote(html)) return;
+  const { note } = parseNotebook(html);
   if (
     merge ||
-    !table ||
-    table.rows
-      .find(([field]) => field === 'status')!
-      .slice(1)
+    !note ||
+    note.hasUserContent ||
+    Object.values(note.sections).some(({ status }) => status === 'reviewed') ||
+    note.table?.rows
+      .find(([field]) => field === 'status')
+      ?.slice(1)
       .some((status) => status !== 'unreviewed')
   )
     throw new BridgeError('FORBIDDEN');

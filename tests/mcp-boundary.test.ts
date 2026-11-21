@@ -6,7 +6,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 import { createLibraryReadServer } from '../src/library-read-mcp.js';
 import { registerOperationTools } from '../src/note-mcp.js';
-import { result, topic } from './metrics-fixture.js';
+import { emptySections, result } from './notebook-fixture.js';
 
 const stamp = { runtimeEpoch: 'd'.repeat(32), stateRevision: 1, monitoringRevision: 1, cacheRevision: 1 };
 const trackerPage = () => ({
@@ -136,10 +136,10 @@ test('operation tools validate the discriminated batch and send only their fixed
     collection,
     identifier: { type: 'doi', value: 'https://doi.org/10.1234/Generated' },
   };
-  const metrics = {
-    capability: 'metrics.write',
+  const notebook = {
+    capability: 'notebook.write',
     parent: target,
-    topic,
+    sections: {},
     results: [result()],
     note: { item: { ...target, key: 'NOTE0001' }, baseEtag: 'c'.repeat(64) },
   };
@@ -165,7 +165,7 @@ test('operation tools validate the discriminated batch and send only their fixed
     { capability: 'collection.rename', collection, name: 'Renamed' },
     identifier,
     { ...identifier, identifier: { type: 'isbn', value: '0-306-40615-2' } },
-    metrics,
+    notebook,
     trash,
     deleteCollection,
     merge,
@@ -204,7 +204,7 @@ test('operation tools validate the discriminated batch and send only their fixed
       failureCode: 'DUPLICATE',
       details: { identifier: { type: 'isbn', value: '9780306406157' }, duplicateKey: target.key },
     },
-    { capability: metrics.capability, target },
+    { capability: notebook.capability, target },
     { capability: trash.capability, target, tier: 2, details: { trash: true } },
     {
       capability: deleteCollection.capability,
@@ -273,17 +273,17 @@ test('operation tools validate the discriminated batch and send only their fixed
       ['library_prepare', { items: [{ ...merge, others: [{ ...duplicate, libraryID: 2 }] }] }],
       ['library_prepare', { items: [{ ...merge, chosenFields: { title: 'untrusted' } }] }],
       ['library_prepare', { items: [{ capability: 'metadata.edit' }] }],
-      ['library_prepare', { items: [{ ...metrics, html: '<table></table>' }] }],
-      ['library_prepare', { items: [{ ...metrics, tags: ['metrics/reviewed'] }] }],
-      ['library_prepare', { items: [{ ...metrics, note: { ...metrics.note, baseEtag: 'bad' } }] }],
-      ['library_prepare', { items: [{ ...metrics, results: [{ ...result(), html: 'private' }] }] }],
+      ['library_prepare', { items: [{ ...notebook, html: '<table></table>' }] }],
+      ['library_prepare', { items: [{ ...notebook, tags: ['notebook/reviewed'] }] }],
+      ['library_prepare', { items: [{ ...notebook, note: { ...notebook.note, baseEtag: 'bad' } }] }],
+      ['library_prepare', { items: [{ ...notebook, results: [{ ...result(), html: 'private' }] }] }],
       [
         'library_prepare',
-        { items: [{ ...metrics, results: [{ id: 'R1', fields: { power: { value: 1, unit: 'W' } } }] }] },
+        { items: [{ ...notebook, results: [{ id: 'R1', fields: { power: { value: 1, unit: 'W' } } }] }] },
       ],
       [
         'library_prepare',
-        { items: [{ ...metrics, results: [{ id: 'R1', fields: JSON.parse('{"__proto__":"x"}') }] }] },
+        { items: [{ ...notebook, results: [{ id: 'R1', fields: JSON.parse('{"__proto__":"x"}') }] }] },
       ],
       ['library_prepare', { items: [{ ...identifier, saveAttachments: true }] }],
       [
@@ -343,12 +343,12 @@ test('operation tools validate the discriminated batch and send only their fixed
       ['library_prepare', { items: [{ ...item, baseEtag: 'a'.repeat(64) }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: ' ' }] }],
       ['library_prepare', { items: [{ capability: 'item.tag.remove', item: target, tag: 'x'.repeat(256) }] }],
-      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: '\tmetrics' }] }],
-      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: 'metrics\u202E' }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: '\tnotebook' }] }],
+      ['library_prepare', { items: [{ capability: 'item.tag.add', item: target, tag: 'notebook\u202E' }] }],
       ['library_prepare', { items: [{ capability: 'collection.create', library: 1, name: 'A\u2060B' }] }],
       [
         'library_prepare',
-        { items: [{ capability: 'item.tag.remove', item: target, tag: 'metrics', type: 0 }] },
+        { items: [{ capability: 'item.tag.remove', item: target, tag: 'notebook', type: 0 }] },
       ],
       ['library_prepare', { items: [{ capability: 'collection.item.add', item: target }] }],
       [
@@ -382,7 +382,7 @@ test('operation tools validate the discriminated batch and send only their fixed
   }
 });
 
-test('metrics read tools map strict model arguments and project typed responses', async () => {
+test('notebook read tools map strict model arguments and project typed responses', async () => {
   const seen: unknown[] = [];
   const parent = { libraryID: 1, key: 'ABCDEFGH' };
   const note = { libraryID: 1, key: 'NOTE0001' };
@@ -396,23 +396,38 @@ test('metrics read tools map strict model arguments and project typed responses'
   };
   const outputs = [
     {
-      state: 'metrics-definitions',
-      topic,
+      state: 'notebook-dictionary',
+      libraryID: 1,
       notes: [],
       definitions: [],
-      issues: [{ code: 'missing-definitions' }],
+      issues: [{ code: 'missing-dictionary' }],
     },
     {
       state: 'page',
       total: 1,
       hasMore: false,
       rows: [
-        { type: 'metrics', item: parent, note, etag: 'a'.repeat(64), topic, results: [result()], issues: [] },
+        {
+          type: 'notebook',
+          item: parent,
+          note,
+          etag: 'a'.repeat(64),
+          marker: null,
+          sections: emptySections,
+          results: [result()],
+          issues: [],
+        },
       ],
     },
-    { state: 'metrics-validation', issues: [] },
-    { state: 'metrics-validation', issues: [] },
-    { state: 'metrics-validation', issues: [{ code: 'unknown-field', leaked: 'private' }] },
+    {
+      state: 'page',
+      total: 1,
+      hasMore: false,
+      rows: [{ type: 'notebook-queue', item: parent }],
+    },
+    { state: 'notebook-validation', issues: [] },
+    { state: 'notebook-validation', issues: [] },
+    { state: 'notebook-validation', issues: [{ code: 'unknown-field', leaked: 'private' }] },
   ];
   const server = createLibraryReadServer({
     async read(query) {
@@ -420,41 +435,43 @@ test('metrics read tools map strict model arguments and project typed responses'
       return { ...envelope, data: outputs[seen.length - 1] };
     },
   });
-  const client = new Client({ name: 'generated-metrics', version: '0.0.0' });
+  const client = new Client({ name: 'generated-notebook', version: '0.0.0' });
   const [host, remote] = InMemoryTransport.createLinkedPair();
   await server.connect(host);
   await client.connect(remote);
   try {
     for (const [index, [name, args]] of (
       [
-        ['metrics_definitions', { topic }],
-        ['metrics_list', { topic, collection: parent }],
-        ['metrics_validate', { note }],
-        ['metrics_validate', { topic, results: [result()] }],
+        ['notebook_dictionary', { libraryID: 1 }],
+        ['notebook_list', { category: 'performance', collection: parent }],
+        ['notebook_queue', { collection: parent }],
+        ['notebook_validate', { note }],
+        ['notebook_validate', { libraryID: 1, results: [result()], sections: {} }],
       ] as const
     ).entries()) {
       const response = await client.callTool({ name, arguments: args });
       assert.deepEqual(response.structuredContent, { ...envelope, data: outputs[index] }, name);
     }
-    const badOutput = await client.callTool({ name: 'metrics_validate', arguments: { note } });
+    const badOutput = await client.callTool({ name: 'notebook_validate', arguments: { note } });
     assert.deepEqual(badOutput.content, [{ type: 'text', text: 'INVALID_OUTPUT' }]);
     for (const [name, args] of [
-      ['metrics_definitions', { topic, libraries: [1] }],
-      ['metrics_list', { topic, collection: 'ABCDEFGH' }],
-      ['metrics_list', { topic: '', limit: 51 }],
-      ['metrics_validate', { note, topic, results: [result()] }],
-      ['metrics_validate', { topic, html: '<table></table>' }],
-      ['metrics_validate', { note: { ...note, path: 'private' } }],
+      ['notebook_dictionary', { libraryID: 1, libraries: [1] }],
+      ['notebook_list', { category: 'performance', collection: 'ABCDEFGH' }],
+      ['notebook_list', { category: '', limit: 51 }],
+      ['notebook_validate', { note, libraryID: 1, results: [result()], sections: {} }],
+      ['notebook_validate', { libraryID: 1, html: '<table></table>' }],
+      ['notebook_validate', { note: { ...note, path: 'private' } }],
     ] as const) {
       const response = await client.callTool({ name, arguments: args }).catch(() => ({ isError: true }));
       assert.equal(response.isError, true, name);
     }
     assert.deepEqual(seen, [
-      { kind: 'metrics-definitions', topic },
-      { kind: 'metrics-list', topic, collection: parent, limit: 50 },
-      { kind: 'metrics-validate', item: note },
-      { kind: 'metrics-validate', topic, results: [result()] },
-      { kind: 'metrics-validate', item: note },
+      { kind: 'notebook-dictionary', libraryID: 1 },
+      { kind: 'notebook-list', category: 'performance', collection: parent, limit: 50 },
+      { kind: 'notebook-queue', collection: parent, limit: 50 },
+      { kind: 'notebook-validate', item: note },
+      { kind: 'notebook-validate', libraryID: 1, results: [result()], sections: {} },
+      { kind: 'notebook-validate', item: note },
     ]);
   } finally {
     await client.close();

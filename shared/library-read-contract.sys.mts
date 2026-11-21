@@ -3,18 +3,28 @@
 import { BridgeError } from './gateway-error.sys.mjs';
 import { isMetadataField, metadataNamePattern, type MetadataFields } from './item-metadata.sys.mjs';
 import {
-  METRICS_LABEL,
-  METRICS_CELL,
-  METRICS_FIELDS,
+  NOTEBOOK_LABEL,
+  NOTEBOOK_CELL,
+  NOTEBOOK_FIELDS,
+  NOTEBOOK_DICTIONARY_FIELDS,
   metricIssueCodes,
   metricResultsInput,
   metricResultsOutput,
-  metricTopic,
+  metricCategories,
+  metricLabel,
+  notebookBulletsInput,
+  notebookMarkers,
+  metricStatuses,
+  sectionStatuses,
+  sourceTypes,
   metricTypes,
   type MetricDefinition,
   type MetricIssue,
   type MetricResult,
-} from './metrics-codec.sys.mjs';
+  type NotebookDraft,
+  type NotebookMarker,
+  type NotebookSections,
+} from './notebook-codec.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };
 export function noteEtag(
   item: LibraryItem & { dateModified: string },
@@ -134,51 +144,110 @@ export type LibraryQuery =
   | ({ kind: 'collections'; libraryID: number } & Page)
   | { kind: 'detail'; item: LibraryItem; editable?: boolean }
   | ({ kind: 'children'; item: LibraryItem; content: 'attachments' | 'notes' | 'annotations' } & Page)
-  | ({ kind: 'metrics-list'; topic?: string; collection?: LibraryItem } & Page)
-  | { kind: 'metrics-definitions'; topic: string }
-  | { kind: 'metrics-validate'; item: LibraryItem }
-  | { kind: 'metrics-validate'; topic: string; results: MetricResult[] }
+  | ({ kind: 'notebook-list'; collection?: LibraryItem } & NotebookFilters & Page)
+  | ({ kind: 'notebook-queue'; collection: LibraryItem } & Page)
+  | { kind: 'notebook-dictionary'; libraryID: number }
+  | { kind: 'notebook-validate'; item: LibraryItem }
+  | ({ kind: 'notebook-validate'; libraryID: number } & NotebookDraft)
   | { kind: 'text'; item: LibraryItem; mode: 'indexed' | 'pdf-page'; pageIndex?: number; cursor?: string };
 export type LibrarySourceQuery = LibraryQuery & { offset: number };
-export const isMetricsQuery = (query: LibraryQuery) => query.kind.startsWith('metrics-');
+export const isNotebookQuery = (query: LibraryQuery) => query.kind.startsWith('notebook-');
+type NotebookFilters = {
+  status?: (typeof metricStatuses)[number];
+  sourceType?: (typeof sourceTypes)[number];
+  category?: string;
+  fieldPresent?: string;
+  marker?: NotebookMarker;
+};
+
+export function matchesNotebookFilter({ fields }: MetricResult, query: NotebookFilters) {
+  const source = fields['source type'] === 'abstract only' ? 'abstract' : fields['source type'];
+  return (
+    (!query.status || fields.status === query.status) &&
+    (!query.sourceType || source === query.sourceType) &&
+    (!query.category || metricCategories(fields.categories).includes(query.category)) &&
+    (!query.fieldPresent ||
+      (Object.hasOwn(fields, query.fieldPresent) &&
+        fields[query.fieldPresent] !== null &&
+        fields[query.fieldPresent] !== ''))
+  );
+}
 export function validateLibraryQuery(value: unknown): LibraryQuery {
   try {
     const raw = exact(
       value,
       'kind',
-      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable,topic,results',
+      'libraryID,item,limit,cursor,search,collection,itemType,content,mode,pageIndex,editable,results,sections,append,marker,status,sourceType,category,fieldPresent',
     );
     if (
-      raw.kind === 'metrics-definitions' ||
-      raw.kind === 'metrics-validate' ||
-      raw.kind === 'metrics-list'
+      raw.kind === 'notebook-dictionary' ||
+      raw.kind === 'notebook-validate' ||
+      raw.kind === 'notebook-list' ||
+      raw.kind === 'notebook-queue'
     ) {
-      if ('topic' in raw && !metricTopic(raw.topic)) throw new Error();
-      if (raw.kind === 'metrics-definitions') {
-        exact(raw, 'kind,topic');
-        return { kind: raw.kind, topic: raw.topic as string };
+      if (raw.kind === 'notebook-dictionary') {
+        exact(raw, 'kind,libraryID');
+        if (!positive(raw.libraryID)) throw new Error();
+        return { kind: raw.kind, libraryID: raw.libraryID };
       }
-      if (raw.kind === 'metrics-validate') {
+      if (raw.kind === 'notebook-validate') {
         if ('item' in raw) {
           exact(raw, 'kind,item');
           return { kind: raw.kind, item: libraryItem(raw.item) };
         }
-        exact(raw, 'kind,topic,results');
-        return { kind: raw.kind, topic: raw.topic as string, results: metricResultsInput(raw.results) };
+        exact(raw, 'kind,libraryID,results,sections', 'append,marker');
+        if (
+          !positive(raw.libraryID) ||
+          ('append' in raw && raw.append !== true) ||
+          ('marker' in raw && !notebookMarkers.includes(raw.marker as NotebookMarker))
+        )
+          throw new Error();
+        return {
+          kind: raw.kind,
+          libraryID: raw.libraryID,
+          results: metricResultsInput(raw.results),
+          sections: notebookBulletsInput(raw.sections),
+          ...(raw.append === true ? { append: true } : {}),
+          ...('marker' in raw ? { marker: raw.marker as NotebookMarker } : {}),
+        };
       }
-      exact(raw, 'kind,limit', 'topic,collection,cursor');
+      if (raw.kind === 'notebook-queue') exact(raw, 'kind,limit,collection', 'cursor');
+      else exact(raw, 'kind,limit', 'collection,cursor,status,sourceType,category,fieldPresent,marker');
       if (
         !positive(raw.limit) ||
         raw.limit > 50 ||
         ('cursor' in raw && (typeof raw.cursor !== 'string' || !/^[a-f0-9-]{36}$/.test(raw.cursor)))
       )
         throw new Error();
+      const page = {
+        limit: raw.limit,
+        ...('cursor' in raw ? { cursor: raw.cursor as string } : {}),
+      };
+      if (raw.kind === 'notebook-queue')
+        return { kind: raw.kind, ...page, collection: libraryItem(raw.collection) };
+      const filters: NotebookFilters = {};
+      for (const [key, allowed] of [
+        ['status', metricStatuses],
+        ['sourceType', sourceTypes],
+        ['marker', notebookMarkers],
+      ] as const) {
+        if (key in raw && !(allowed as readonly unknown[]).includes(raw[key])) throw new Error();
+      }
+      for (const key of ['category', 'fieldPresent'] as const) {
+        if (!(key in raw)) continue;
+        const value = raw[key];
+        if (typeof value !== 'string' || !metricLabel(value) || (key === 'category' && value.includes('|')))
+          throw new Error();
+        filters[key] = value;
+      }
+      if ('status' in raw) filters.status = raw.status as NotebookFilters['status'];
+      if ('sourceType' in raw) filters.sourceType = raw.sourceType as NotebookFilters['sourceType'];
+      if ('marker' in raw) filters.marker = raw.marker as NotebookMarker;
       return {
         kind: raw.kind,
-        limit: raw.limit,
-        ...('topic' in raw ? { topic: raw.topic as string } : {}),
+        ...page,
+        ...filters,
         ...('collection' in raw ? { collection: libraryItem(raw.collection) } : {}),
-        ...('cursor' in raw ? { cursor: raw.cursor as string } : {}),
       };
     }
     const required =
@@ -289,14 +358,16 @@ export type LibraryRow =
   | { type: 'attachment'; item: LibraryItem; parent: LibraryItem | null; title: string; contentType: string }
   | { type: 'note'; item: LibraryItem; parent: LibraryItem | null; note: string | null; etag: string }
   | {
-      type: 'metrics';
+      type: 'notebook';
       item: LibraryItem;
       note: LibraryItem | null;
       etag: string | null;
-      topic: string | null;
+      marker: NotebookMarker | null;
+      sections: NotebookSections | null;
       results: MetricResult[];
       issues: MetricIssue[];
     }
+  | { type: 'notebook-queue'; item: LibraryItem }
   | {
       type: 'annotation';
       item: LibraryItem;
@@ -313,13 +384,13 @@ export type LibraryResult =
   | { state: 'present'; row: LibraryRow }
   | { state: 'not-found' }
   | {
-      state: 'metrics-definitions';
-      topic: string;
+      state: 'notebook-dictionary';
+      libraryID: number;
       notes: LibraryItem[];
       definitions: MetricDefinition[];
       issues: MetricIssue[];
     }
-  | { state: 'metrics-validation'; issues: MetricIssue[] }
+  | { state: 'notebook-validation'; issues: MetricIssue[] }
   | {
       state: 'text';
       mode: 'indexed' | 'pdf-page';
@@ -347,27 +418,41 @@ function boundedString(value: unknown, max = 65536): asserts value is string {
 }
 export function projectLibraryRow(value: unknown, scope: LibraryScope, editable = false): LibraryRow {
   const raw = value as Record<string, unknown>;
-  if (raw?.type === 'metrics') {
-    exact(raw, 'type,item,note,etag,topic,results,issues');
+  if (raw?.type === 'notebook-queue') {
+    exact(raw, 'type,item');
+    const item = libraryItem(raw.item);
+    if (!scope.notes || !scope.libraries.includes(item.libraryID)) throw new BridgeError('INVALID_OUTPUT');
+    return { type: raw.type, item };
+  }
+  if (raw?.type === 'notebook') {
+    exact(raw, 'type,item,note,etag,marker,sections,results,issues');
     const item = libraryItem(raw.item);
     const note = raw.note === null ? null : libraryItem(raw.note);
     if (
       !scope.notes ||
       !scope.libraries.includes(item.libraryID) ||
       (note !== null && (note.libraryID !== item.libraryID || note.key === item.key)) ||
-      (note === null
-        ? raw.etag !== null
-        : typeof raw.etag !== 'string' || !/^[a-f0-9]{64}$/.test(raw.etag)) ||
-      (raw.topic !== null && !metricTopic(raw.topic))
+      (note === null ? raw.etag !== null : typeof raw.etag !== 'string' || !/^[a-f0-9]{64}$/.test(raw.etag))
     )
       throw new BridgeError('INVALID_OUTPUT');
+    const etag = raw.etag as string | null;
+    const results = metricResultsOutput(raw.results);
+    const marker = raw.marker as NotebookMarker | null;
+    if (
+      (marker !== null && (!notebookMarkers.includes(marker) || results.length)) ||
+      (raw.sections === null && (marker || results.length)) ||
+      (!note && raw.sections !== null)
+    )
+      throw new BridgeError('INVALID_OUTPUT');
+    const sections = raw.sections === null ? null : projectMetricSections(raw.sections);
     return {
-      type: 'metrics',
+      type: 'notebook',
       item,
       note,
-      etag: raw.etag as string | null,
-      topic: raw.topic as string | null,
-      results: metricResultsOutput(raw.results),
+      etag,
+      marker,
+      sections,
+      results,
       issues: projectMetricIssues(raw.issues),
     };
   }
@@ -520,17 +605,25 @@ export function projectLibraryResult(
                   ? ({ attachments: 'attachment', notes: 'note', annotations: 'annotation' } as const)[
                       query.content
                     ]
-                  : query.kind === 'metrics-list'
-                    ? 'metrics'
-                    : '';
+                  : query.kind === 'notebook-list'
+                    ? 'notebook'
+                    : query.kind === 'notebook-queue'
+                      ? 'notebook-queue'
+                      : '';
       if (
         rows.some(
           (row) =>
             row.type !== expected ||
-            (row.type === 'metrics' &&
-              query.kind === 'metrics-list' &&
+            (row.type === 'notebook-queue' &&
+              query.kind === 'notebook-queue' &&
+              row.item.libraryID !== query.collection.libraryID) ||
+            (row.type === 'notebook' &&
+              query.kind === 'notebook-list' &&
               ((query.collection && row.item.libraryID !== query.collection.libraryID) ||
-                (query.topic !== undefined && row.topic !== null && row.topic !== query.topic))),
+                (query.marker !== undefined && row.marker !== query.marker) ||
+                ((query.status || query.sourceType || query.category || query.fieldPresent) &&
+                  (!row.results.length ||
+                    row.results.some((result) => !matchesNotebookFilter(result, query)))))),
         )
       )
         throw new Error();
@@ -542,25 +635,26 @@ export function projectLibraryResult(
         query.kind !== 'detail' &&
         query.kind !== 'children' &&
         query.kind !== 'text' &&
-        !(query.kind === 'metrics-validate' && 'item' in query)
+        !(query.kind === 'notebook-validate' && 'item' in query)
       )
         throw new Error();
       return { state: 'not-found' };
     }
-    if (query.kind === 'metrics-definitions' && scope.notes) {
-      exact(raw, 'state,topic,notes,definitions,issues');
+    if (query.kind === 'notebook-dictionary' && scope.notes) {
+      exact(raw, 'state,libraryID,notes,definitions,issues');
       if (
-        raw.state !== 'metrics-definitions' ||
-        raw.topic !== query.topic ||
+        raw.state !== 'notebook-dictionary' ||
+        raw.libraryID !== query.libraryID ||
+        !scope.libraries.includes(query.libraryID) ||
         !Array.isArray(raw.notes) ||
         raw.notes.length > 2 ||
         !Array.isArray(raw.definitions) ||
-        raw.definitions.length > METRICS_FIELDS
+        raw.definitions.length > NOTEBOOK_DICTIONARY_FIELDS
       )
         throw new Error();
       const notes = raw.notes.map(libraryItem);
       if (
-        notes.some(({ libraryID }) => !scope.libraries.includes(libraryID)) ||
+        notes.some(({ libraryID }) => libraryID !== query.libraryID) ||
         new Set(notes.map((item) => JSON.stringify(item))).size !== notes.length
       )
         throw new Error();
@@ -569,15 +663,15 @@ export function projectLibraryResult(
         throw new Error();
       return {
         state: raw.state,
-        topic: query.topic,
+        libraryID: query.libraryID,
         notes,
         definitions: raw.definitions.map(projectDefinition),
         issues,
       };
     }
-    if (query.kind === 'metrics-validate' && scope.notes) {
+    if (query.kind === 'notebook-validate' && scope.notes) {
       exact(raw, 'state,issues');
-      if (raw.state !== 'metrics-validation') throw new Error();
+      if (raw.state !== 'notebook-validation') throw new Error();
       return { state: raw.state, issues: projectMetricIssues(raw.issues) };
     }
     if (raw?.state === 'present') {
@@ -633,30 +727,49 @@ export function projectLibraryResult(
 }
 
 function projectMetricIssues(value: unknown): MetricIssue[] {
-  if (!Array.isArray(value) || value.length > 2 * METRICS_FIELDS * 50) throw new Error();
+  if (!Array.isArray(value) || value.length > 2 * NOTEBOOK_FIELDS * 50) throw new Error();
   return value.map((entry) => {
     const raw = exact(entry, 'code', 'field,result');
     if (!metricIssueCodes.includes(raw.code as MetricIssue['code'])) throw new Error();
     for (const key of ['field', 'result'])
-      if (key in raw && (typeof raw[key] !== 'string' || raw[key].length > METRICS_LABEL)) throw new Error();
+      if (key in raw && (typeof raw[key] !== 'string' || raw[key].length > NOTEBOOK_LABEL)) throw new Error();
     return raw as MetricIssue;
   });
 }
 
+function projectMetricSections(value: unknown): NotebookSections {
+  const raw = exact(value, 'innovations,breakthroughs,limitations');
+  const keys = ['innovations', 'breakthroughs', 'limitations'] as const;
+  const entries = keys.map((key) => {
+    const { status, bullets } = exact(raw[key], 'status,bullets');
+    if (!sectionStatuses.includes(status as (typeof sectionStatuses)[number])) throw new Error();
+    return { key, status, bullets };
+  });
+  const bullets = notebookBulletsInput(
+    Object.fromEntries(entries.map(({ key, bullets }) => [key, bullets])),
+    false,
+  );
+  return Object.fromEntries(
+    entries.map(({ key, status }) => [key, { status, bullets: bullets[key] }]),
+  ) as NotebookSections;
+}
+
 function projectDefinition(value: unknown): MetricDefinition {
-  const raw = exact(value, 'name,unit,type,allowed,required,description');
+  const raw = exact(value, 'name,category,unit,type,allowed,description');
   if (
     typeof raw.name !== 'string' ||
     raw.name.length < 1 ||
-    raw.name.length > METRICS_LABEL ||
+    raw.name.length > NOTEBOOK_LABEL ||
+    typeof raw.category !== 'string' ||
+    !metricLabel(raw.category) ||
+    raw.category.includes('|') ||
     typeof raw.unit !== 'string' ||
-    raw.unit.length > METRICS_LABEL ||
+    raw.unit.length > NOTEBOOK_LABEL ||
     !metricTypes.includes(raw.type as MetricDefinition['type']) ||
     !Array.isArray(raw.allowed) ||
-    raw.allowed.some((value) => typeof value !== 'string' || value.length > METRICS_CELL) ||
-    typeof raw.required !== 'boolean' ||
+    raw.allowed.some((value) => typeof value !== 'string' || value.length > NOTEBOOK_CELL) ||
     typeof raw.description !== 'string' ||
-    raw.description.length > METRICS_CELL
+    raw.description.length > NOTEBOOK_CELL
   )
     throw new Error();
   return raw as MetricDefinition;
@@ -665,12 +778,11 @@ function projectDefinition(value: unknown): MetricDefinition {
 export function libraryRowKey(
   row:
     | Pick<Extract<LibraryRow, { type: 'library' }>, 'type' | 'libraryID'>
-    | Pick<Extract<LibraryRow, { type: 'metrics' }>, 'type' | 'item' | 'note'>
-    | { type: Exclude<LibraryRow['type'], 'library' | 'metrics'>; item: LibraryItem },
+    | { type: Exclude<LibraryRow['type'], 'library'>; item: LibraryItem },
 ) {
   if (row.type === 'library') return String(row.libraryID).padStart(16, '0');
-  if (row.type === 'metrics')
-    return String(row.item.libraryID).padStart(16, '0') + ':' + row.item.key + ':' + (row.note?.key ?? '');
+  if (row.type === 'notebook' || row.type === 'notebook-queue')
+    return String(row.item.libraryID).padStart(16, '0') + ':' + row.item.key;
   return row.item.key;
 }
 export type LibraryEnvelope = {

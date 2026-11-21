@@ -13,5 +13,8 @@
 - 2026-11-21: Z3a added reversible manual tag, collection membership, and collection create and rename operations, with scoped guards and automatic switches in a schema-2 operation log, continuous own-note provenance, and native cache recovery after rollback.
 - 2026-11-21: Z3b added reviewed metadata and creator edits, note replacement with provenance-based approval, and guarded undo and history previews for both.
 - 2026-11-21: Z3c added metadata-only DOI, ISBN, PMID and arXiv imports with DOI and ISBN duplicate refusal and guarded trash undo.
-- 2026-11-21: Z4 added scoped literature metrics reads, topic definitions, structured table writes with user-controlled review, atomic tag updates and guarded undo.
+- 2026-11-21: Z4 added scoped literature parameter reads, topic definitions, structured table writes with user-controlled review, atomic tag updates and guarded undo.
+- 2026-11-21: Z4b replaced topic-based extraction with library dictionaries, one five-section note per paper, recursive collection reads and queues, and a single review tag.
 - 2026-11-21: Z5a added individually confirmed item trash, collection trash and duplicate merge with guarded restoration and bounded undo history.
+- 2026-11-21: Z4c renamed the AI Notebook tools, removed system tags, and added a persistent review index, native review column and guarded writes that preserve edited content.
+- 2026-11-21: Z4c review fixes preserve user content across editor round trips, display native review outcomes, and recover the review index from metadata query and save failures.

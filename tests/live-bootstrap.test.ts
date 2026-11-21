@@ -21,6 +21,7 @@ async function fixture(
     closeFailure?: boolean;
     oldInstance?: boolean;
     operationLog?: { text: string; size: number };
+    notebookIndex?: { text: string; failWrite?: boolean };
   } = {},
 ) {
   const counters = {
@@ -44,7 +45,10 @@ async function fixture(
   const instance = '11111111-1111-4111-8111-111111111111';
   const instancePath = 'profile/zotero-mcp-server-wangshang-one/instance.json';
   const ledgerPath = 'profile/zotero-mcp-server-wangshang-one/operation-log.json';
+  const indexPath = 'profile/zotero-mcp-server-wangshang-one/notebook-index.json';
   const ledgerReads: number[] = [];
+  const indexWrites: { path: string; tmpPath: string; flush: boolean }[] = [];
+  let indexIO!: { read(max: number): Promise<string | undefined>; write(text: string): Promise<void> };
   const files = new Map<string, string>([
     [
       instancePath,
@@ -60,10 +64,15 @@ async function fixture(
     ],
   ]);
   if (options.operationLog) files.set(ledgerPath, options.operationLog.text);
+  if (options.notebookIndex) files.set(indexPath, options.notebookIndex.text);
   class Source {
+    startNotebook() {
+      return () => {};
+    }
     private closed = false;
-    constructor() {
+    constructor(_zotero: unknown, io: { notebookIndex: typeof indexIO }) {
       counters.sources++;
+      indexIO = io.notebookIndex;
     }
     close() {
       if (!this.closed) {
@@ -189,7 +198,11 @@ async function fixture(
         if (path === ledgerPath) ledgerReads.push(options.maxBytes);
         return new TextEncoder().encode(files.get(path));
       },
-      async writeUTF8(path: string, text: string) {
+      async writeUTF8(path: string, text: string, writeOptions: { tmpPath: string; flush: boolean }) {
+        if (path === indexPath) {
+          indexWrites.push({ path, ...writeOptions });
+          if (options.notebookIndex?.failWrite) throw Error('rename failed');
+        }
         files.set(path, text);
       },
     },
@@ -214,6 +227,9 @@ async function fixture(
     instanceText: () => files.get(instancePath),
     ledgerText: () => files.get(ledgerPath),
     ledgerReads,
+    indexPath,
+    indexWrites,
+    indexIO: () => indexIO,
     zotero,
     start: () => {
       context.startup({ rootURI: 'generated://addon/' });
@@ -221,6 +237,29 @@ async function fixture(
     stop: () => context.shutdown() as Promise<void>,
   };
 }
+
+test('bootstrap writes the rebuildable notebook index atomically in the profile state directory', async () => {
+  const saved = { text: '{corrupt', failWrite: true };
+  const f = await fixture({ notebookIndex: saved });
+  f.start();
+  await f.ready;
+  try {
+    assert.equal(await f.indexIO().read(4096), saved.text);
+    await assert.rejects(f.indexIO().write('{"watermark":20}'), /rename failed/);
+    assert.equal(await f.indexIO().read(4096), saved.text);
+    saved.failWrite = false;
+    await f.indexIO().write('{"watermark":20}');
+    assert.deepEqual(f.indexWrites[1], {
+      path: f.indexPath,
+      tmpPath: f.indexPath + '.tmp-11111111-1111-4111-8111-111111111111',
+      flush: true,
+    });
+    assert.equal(await f.indexIO().read(4096), '{"watermark":20}');
+  } finally {
+    await f.stop();
+  }
+  assert.equal(await f.indexIO().read(4096), '{"watermark":20}');
+});
 
 test(
   'bootstrap bounds the aggregate operation log read and preserves oversized files',

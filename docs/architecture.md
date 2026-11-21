@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | Node bridge (`src/live-cli.ts`) | A stdio child process started by the MCP client | CLI `pair`, `recover`, `doctor`, `config`, `serve`, `forget`; MCP tool registration based on the client's Library write grant; strict input and output schemas; credential file access; fixed error codes |
 | Zotero add-on (`plugin/live-bootstrap.js` plus `shared/`) | Zotero (Gecko), no Node and no MCP SDK | Loopback socket, settings UI, pairing, per-client grants, read gateway, Library source, Tracker connector, batch confirmation, operation log and execution |
-| Library source (`shared/library-read-native.sys.mts`) | Zotero | Reads through supported Zotero JS APIs and exact local file reads; never opens `zotero.sqlite` |
+| Library source (`shared/library-read-native.sys.mts`) | Zotero | Reads through Zotero JS APIs, including read-only DB metadata queries for notebook reconciliation, and exact local file reads |
 | Citation Tracker | Its own add-on | Publishes `addon.api.trackerRead` (`tracker.read.api.v1`) and interprets its own state and caches |
 
 The add-on does not start an MCP server, a system service or a login item. Model reasoning happens in the client.
@@ -23,7 +23,7 @@ The add-on does not start an MCP server, a system service or a login item. Model
 | Path | Contents |
 | --- | --- |
 | `src/` | Bridge: CLI and state workspace, socket clients, MCP tool registration (`library-read-mcp`, `tracker-read-mcp`, `note-mcp`), credential file store, ZMP1 transport |
-| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, capability catalog, operation log and coordinator, native note, tag, collection, trash and merge adapters, metrics table codec and native metrics read/write adapters, service control, settings UI, settings link |
+| `shared/` | Add-on modules compiled to `.sys.mjs`, some also used by the bridge: protocol identity and errors, pairing core and router, gateway, Library and Tracker contracts, gateways and hosts, capability catalog, operation log and coordinator, native note, tag, collection, trash and merge adapters, AI Notebook and dictionary codec, native notebook read/write adapters, persistent notebook cache and native review controls, service control, settings UI, settings link |
 | `plugin/` | `live-bootstrap.js`, `live-settings.sys.mjs`, `live-manifest.json`, `ui/` (preferences and dialogs), `locale/*/zotero-mcp-local.ftl`, `tsconfig.json` and `globals.d.ts` (checkJs for the two scripts) |
 | `scripts/` | `local-build.mjs`, `package-local.*`, `verify-local.mjs`; product probe `probe-live-*` with `live-native-driver.js` and `vscode-driver/`; Library probe `probe-library-native.ps1`, `prepare-library-native.mjs`, `library-native-*.js` |
 | `tests/` | `*.test.ts` regression suites, fixtures (`library-fixture`, `pairing-fixture`) and probe clients |
@@ -44,7 +44,7 @@ Revocation, pause, turning the service or a source off, changing scope and disab
 1. The service and all sources default to off. Approvals are per client and bound to source owner, contract, capabilities and, for Library, scope and stable library identities.
 2. Reads use the intersection of the client's frozen approval and the current source setting. Widening a source never widens an existing client.
 3. Authority, Library scope and operation log stores save atomically using a compare-and-swap against the last known file text immediately before writing. The successful save establishes the new snapshot.
-4. Unknown, older or damaged state is refused and preserved, never guessed, migrated or reset.
+4. Unknown, older or damaged authoritative state is refused and preserved. The derived notebook cache can be rebuilt from Zotero.
 5. Budgets (time, bytes, concurrency, cursors) are enforced by the gateway and the source; exceeding them fails, results are never silently truncated. Cancelled work keeps its slot until the source task settles.
 6. Cursors are bound to client, approval, source instance, full query and data revision; revocation, unload, data change or restart invalidates them.
 7. Notes use per-note etags independently of the Library read revision. Each batch gets at most one attempt at a Zotero transaction. The native adapter rechecks every selected precondition in that transaction before making changes. Notes, manual tags, collection membership and collection changes share the same coordinator and native transaction. Inverse commands derive from the client's committed records.

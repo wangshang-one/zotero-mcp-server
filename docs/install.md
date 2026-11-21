@@ -68,17 +68,20 @@ Open **Operations** on an active or revoked client row to see its retained histo
 
 `library_result` reports the batch and can reconcile an uncertain save. Inspect Zotero if the result stays `unknown`. Restart expires pending batches and preserves uncertain saves for reconciliation. The local operation log retains the values needed for undo and keeps up to 50 terminal batches per client for 30 days.
 
-### Literature metrics
+### AI Notebook
 
-In Zotero, create one standalone definitions note for the topic in each approved library that holds papers using it. Add the tags `metrics/definitions` and `topic/<name>`. Start its table with `Metrics definitions v1` in the top-left cell and leave the rest of that row empty or merge it across all six columns. Enter one row per field. The columns are name, unit, type (`number`, `text` or `enum`), allowed values (for enums, separated by `|`), required (`yes` or `no`) and description, in that order. Status, source, quote and extracted by are implicit.
+In each approved library, create one standalone note whose first line is `AI Notebook dictionary · v1`. Add a six-column table with one row per field in this order: name, category, unit, type (`number`, `text` or `enum`), allowed values and description. Separate enum choices with `|`.
 
-Use `metrics_definitions` to check the definitions, `metrics_list` to find results and note etags, and `metrics_validate` to check a note or draft. Submit results through `library_prepare` with capability `metrics.write`. The native review and retained history show the table and changes to the paper's tags. **Automatically write metrics notes and tags** starts off for each client. In Zotero, update result statuses to `reviewed`, `corrected` or `rejected`. On the next metrics write, the server updates the parent tags to match all of the paper's results. A write that changes `metrics/reviewed` requires native confirmation and shows the change in the preview. A user edit moves the note to tier 2 for the next MCP write. Undo restores the affected parent tags.
+Use `notebook_dictionary` to check the dictionary, `notebook_list` to find notebooks and note etags, `notebook_validate` to check a notebook or draft, and `notebook_queue` to find papers without an AI Notebook in a collection and its subcollections. Submit drafts through `library_prepare` with `notebook.write`. Set `append: true` to add results or bullets and keep the existing content. **Automatically write AI Notebooks** starts off for each client. Changes to user-edited cells or bullets need native confirmation. To replace a marker after finding a better source, use the existing note and its etag.
+
+Review in Zotero by changing a result or section status to `reviewed`. You can also use `ok`, `✓`, `√` or `已审核`. The AI Notebook column updates after saves pause. A yellow dot indicates pending review or a note issue, and green indicates reviewed content. Hover for counts. Right-click a paper or its note to **Refresh review state** or **Mark all reviewed**. Undo the latter from **Zotero operations** in preferences. Write your own comments under **My notes**.
 
 ## Pause, revoke and uninstall
 
 - Pausing stops reads for the session; turning the service off stops listening. Both keep existing approvals, and re-enabling never widens them.
 - Revoking a connection in Zotero blocks further requests. Removing the client JSON alone does not revoke it.
 - After revoking, run `forget --profile ... --state-root ...` to delete that profile's exact token file and archive its local record. Opening the client workspace also removes its stale token temporary files and ACL scratch files. It works with Zotero offline but does not replace revocation in Zotero.
-- Full uninstall: revoke each connection, stop the clients and remove their configuration, `forget` each profile, then uninstall the add-on. Add-on state (approvals and the operation log) stays in the Zotero profile folder `zotero-mcp-server-wangshang-one` until you delete it after a backup. Never delete the Zotero library or `zotero.sqlite`.
+- For a clean removal, revoke each connection, stop the clients and remove their configuration, `forget` each client profile, then uninstall the add-on. After backing up, manually delete the `zotero-mcp-server-wangshang-one` folder inside the Zotero profile. It contains approvals, the operation log and the AI Notebook index. Keep the Zotero library and `zotero.sqlite`.
+- Add-on upgrades and reinstalls keep the state directory and the AI Notebook index. A new computer or a fresh Zotero profile builds its own index once.
 
 Unknown, older or damaged state files are refused and preserved for manual review; authorization is never reset automatically. Credentials, full notes, library content and exception text never appear in diagnostics.

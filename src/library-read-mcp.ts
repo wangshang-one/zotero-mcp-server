@@ -9,15 +9,18 @@ import {
   validateLibraryQuery,
   type LibraryQuery,
 } from '../shared/library-read-contract.sys.mjs';
+import { NOTEBOOK_LABEL, metricStatuses, sourceTypes } from '../shared/notebook-codec.sys.mjs';
 import { wireErrorCodes } from '../shared/bridge-protocol.sys.mjs';
 import { registerTrackerReadTools, type TrackerReadMCPReader } from './tracker-read-mcp.js';
 import {
-  metricsClientResultsSchema,
+  notebookClientResultsSchema,
   metricDefinitionsSchema,
   metricIssuesSchema,
-  metricsResultsSchema,
-  metricsTopicSchema,
-} from './metrics-schema.js';
+  notebookResultsSchema,
+  notebookBulletsSchema,
+  notebookMarkerSchema,
+  notebookSectionsSchema,
+} from './notebook-schema.js';
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
   libraryID = count.min(1),
   key = z.string().regex(/^[A-Z0-9]{8}$/);
@@ -79,16 +82,21 @@ const rows = z.discriminatedUnion('type', [
     })
     .strict(),
   z.strictObject({
-    type: z.literal('metrics'),
+    type: z.literal('notebook'),
     item: identity,
     note: identity.nullable(),
     etag: z
       .string()
       .regex(/^[a-f0-9]{64}$/)
       .nullable(),
-    topic: metricsTopicSchema.nullable(),
-    results: metricsResultsSchema,
+    marker: notebookMarkerSchema.nullable(),
+    sections: notebookSectionsSchema.nullable(),
+    results: notebookResultsSchema,
     issues: metricIssuesSchema,
+  }),
+  z.strictObject({
+    type: z.literal('notebook-queue'),
+    item: identity,
   }),
 ]);
 export const libraryOutputSchema = z
@@ -106,13 +114,13 @@ export const libraryOutputSchema = z
       z.object({ state: z.literal('present'), row: rows }).strict(),
       z.object({ state: z.literal('not-found') }).strict(),
       z.strictObject({
-        state: z.literal('metrics-definitions'),
-        topic: metricsTopicSchema,
+        state: z.literal('notebook-dictionary'),
+        libraryID: identity.shape.libraryID,
         notes: z.array(identity).max(2),
         definitions: metricDefinitionsSchema,
         issues: metricIssuesSchema,
       }),
-      z.strictObject({ state: z.literal('metrics-validation'), issues: metricIssuesSchema }),
+      z.strictObject({ state: z.literal('notebook-validation'), issues: metricIssuesSchema }),
       z
         .object({
           state: z.literal('unavailable'),
@@ -155,8 +163,8 @@ export function decodeLibraryResult(value: unknown, input: LibraryQuery, instanc
           ? [envelope.data.row]
           : [];
     const libraries = new Set(
-      envelope.data.state === 'metrics-definitions'
-        ? envelope.data.notes.map(({ libraryID }) => libraryID)
+      envelope.data.state === 'notebook-dictionary'
+        ? [envelope.data.libraryID]
         : rows.map((row) => (row.type === 'library' ? row.libraryID : row.item.libraryID)),
     );
     const expected =
@@ -282,38 +290,48 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     (args, context) => call({ kind: 'children', ...args }, context.mcpReq.signal),
   );
   server.registerTool(
-    'metrics_definitions',
+    'notebook_dictionary',
     {
       description:
-        'Read the user-maintained metrics field definitions for an approved topic. Reports missing, invalid or conflicting notes.',
-      inputSchema: z.strictObject({ topic: metricsTopicSchema }),
+        'Read the notebook dictionary for one approved library. Reports missing, invalid or conflicting notes.',
+      inputSchema: z.strictObject({ libraryID: identity.shape.libraryID }),
       outputSchema: libraryOutputSchema,
       annotations,
     },
-    ({ topic }, context) => call({ kind: 'metrics-definitions', topic }, context.mcpReq.signal),
+    ({ libraryID }, context) => call({ kind: 'notebook-dictionary', libraryID }, context.mcpReq.signal),
   );
   server.registerTool(
-    'metrics_list',
+    'notebook_list',
     {
       description:
-        'Page metrics notes for tagged papers, with typed results, issues and note etags. Requires approved note access. Collection selects direct members.',
+        'Page AI Notebooks by paper, with typed results, review status, markers, and note etags. Collection includes its subcollections. Result filters apply together to each returned result.',
       inputSchema: z.strictObject({
         ...page,
-        topic: metricsTopicSchema.optional(),
+        status: z.enum(metricStatuses).optional(),
+        sourceType: z.enum(sourceTypes).optional(),
+        category: z.string().min(1).max(NOTEBOOK_LABEL).optional(),
+        fieldPresent: z.string().min(1).max(NOTEBOOK_LABEL).optional(),
+        marker: notebookMarkerSchema.optional(),
         collection: identity.optional(),
       }),
       outputSchema: libraryOutputSchema,
       annotations,
     },
-    (args, context) => call({ kind: 'metrics-list', ...args }, context.mcpReq.signal),
+    (args, context) => call({ kind: 'notebook-list', ...args }, context.mcpReq.signal),
   );
   server.registerTool(
-    'metrics_validate',
+    'notebook_validate',
     {
-      description: 'Check an existing metrics note or structured proposed results for a topic.',
+      description: 'Check an existing AI Notebook or a structured draft against the library dictionary.',
       inputSchema: z.union([
         z.strictObject({ note: identity }),
-        z.strictObject({ topic: metricsTopicSchema, results: metricsClientResultsSchema }),
+        z.strictObject({
+          libraryID: identity.shape.libraryID,
+          results: notebookClientResultsSchema,
+          append: z.literal(true).optional(),
+          sections: notebookBulletsSchema,
+          marker: notebookMarkerSchema.optional(),
+        }),
       ]),
       outputSchema: libraryOutputSchema,
       annotations,
@@ -321,10 +339,21 @@ export function createLibraryReadServer(reader: LibraryMCPReader, tracker?: Trac
     (args, context) =>
       call(
         'note' in args
-          ? { kind: 'metrics-validate', item: args.note }
-          : { kind: 'metrics-validate', ...args },
+          ? { kind: 'notebook-validate', item: args.note }
+          : { kind: 'notebook-validate', ...args },
         context.mcpReq.signal,
       ),
+  );
+  server.registerTool(
+    'notebook_queue',
+    {
+      description:
+        'Page papers without an AI Notebook in a collection and its subcollections, once per paper.',
+      inputSchema: z.strictObject({ ...page, collection: identity }),
+      outputSchema: libraryOutputSchema,
+      annotations,
+    },
+    (args, context) => call({ kind: 'notebook-queue', ...args }, context.mcpReq.signal),
   );
   server.registerTool(
     'library_text',

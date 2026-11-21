@@ -231,14 +231,13 @@ zmp-change-path = Collection path
 zmp-change-from = Before
 zmp-change-to = After
 zmp-change-value-unavailable = Unavailable
-zmp-change-metrics-create = Create metrics note
-zmp-operation-auto-metrics-write =
-    .label = Automatically write metrics notes and tags
-zmp-change-metrics-replace = Replace metrics table
-zmp-change-metrics-topic = Topic
+zmp-change-notebook-create = Create AI Notebook
+zmp-operation-auto-notebook-write =
+    .label = Automatically write AI Notebooks
+zmp-change-notebook-replace = Update AI Notebook
 zmp-change-tags-added = Tags added
 zmp-change-tags-removed = Tags removed
-zmp-change-metrics-rows-removed = Metrics rows and results removed
+zmp-change-notebook-rows-removed = Key Parameter rows and results removed
 zmp-change-trash-item = Move item to Zotero Trash
 zmp-change-item-restore = Restore item from Zotero Trash
 zmp-change-item-trash-children = Child notes and attachments go to Trash with their parent.
@@ -264,3 +263,22 @@ zmp-operation-trash-retention =
        *[other] Zotero empties Trash after { $days } days. After that, this cannot be undone.
     }
 zmp-operation-target-gone = An item or collection needed for undo has been permanently removed. Zotero may have emptied Trash automatically, or a user may have removed the entry.
+
+zmp-notebook-column = AI Notebook
+zmp-notebook-refresh = Refresh review state
+zmp-notebook-mark-reviewed = Mark all reviewed
+zmp-notebook-review-counts = { $unreviewed } unreviewed, { $reviewed } reviewed, { $issues } issues
+zmp-notebook-native-history =
+    .label = Zotero operations
+zmp-notebook-index-diagnostics = AI Notebook index rebuilt in { $milliseconds } ms across { $libraries } libraries ({ $notes } notes).
+
+zmp-notebook-outcome-refreshed = AI Notebook review state refreshed.
+zmp-notebook-outcome-marked = All AI Notebook entries are marked reviewed.
+zmp-notebook-outcome-already-reviewed = All AI Notebook entries were already reviewed.
+zmp-notebook-outcome-missing = No AI Notebook was found for this item.
+zmp-notebook-outcome-busy = The AI Notebook operation is busy. Try again in a moment.
+zmp-notebook-outcome-changed = The AI Notebook changed while the operation was running. Wait for the editor to save, then try again.
+zmp-notebook-outcome-conflict = This item has more than one AI Notebook. Keep one active notebook and try again.
+zmp-notebook-outcome-invalid = The AI Notebook has a structural problem. Check its headings and Key Parameters table.
+zmp-notebook-outcome-forbidden = Zotero cannot edit this AI Notebook with your current permissions.
+zmp-notebook-outcome-failed = Zotero could not complete the AI Notebook operation.

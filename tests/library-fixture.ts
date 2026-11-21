@@ -43,7 +43,10 @@ export function libraryFixture(limits: GatewayLimits = {}) {
     { libraryID: 1, name: 'Generated personal', libraryType: 'user' },
     { libraryID: 2, name: 'Generated group', libraryType: 'group', groupID: 200 },
   ];
-  let observer: { notify(): void } | undefined, beforeRead: (() => Promise<void>) | undefined;
+  let observer:
+      | { notify(action?: string, type?: string, ids?: number[], data?: Record<number, object>): void }
+      | undefined,
+    beforeRead: (() => Promise<void>) | undefined;
   const key = (id: number) => 'I' + String(id).padStart(7, '0');
   const add = (id: number, kind = 'journalArticle', libraryID = 1, parentID?: number) => {
     const item: any = {
@@ -195,17 +198,23 @@ export function libraryFixture(limits: GatewayLimits = {}) {
       getAll: () => libraries,
       get: (id: number) => libraries.find((lib) => lib.libraryID === id),
     },
-    Tags: {
-      getID: (tag: string) => tag,
-      async getTagItems(libraryID: number, tag: string) {
+    Search: class {
+      libraryID = 0;
+      private marker = '';
+      addCondition(field: string, _operator: string, value: string) {
+        if (field === 'note') this.marker = value;
+      }
+      async search() {
         return [...items.values()]
           .filter(
             (item) =>
-              item.libraryID === libraryID &&
-              item.getTags().some((entry: { tag: string }) => entry.tag === tag),
+              item.libraryID === this.libraryID &&
+              item.isNote() &&
+              !item.deleted &&
+              item.getNote().includes(this.marker),
           )
           .map((item) => item.id);
-      },
+      }
     },
     Items: {
       async getAllIDs(id: number) {
@@ -310,8 +319,8 @@ export function libraryFixture(limits: GatewayLimits = {}) {
     add,
     setFile,
     key,
-    notify() {
-      observer?.notify();
+    notify(action?: string, type?: string, ids?: number[], data?: Record<number, object>) {
+      observer?.notify(action, type, ids, data);
     },
     block(fn?: () => Promise<void>) {
       beforeRead = fn;

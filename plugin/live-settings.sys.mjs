@@ -48,7 +48,10 @@ export async function registerLiveSettings(rootURI, backend, connection) {
     }
     const window = Zotero.getMainWindow() ?? fallbackWindow;
     if (!window) return;
-    const name = backend.view().clients.find((client) => client.clientId === row.client)?.name ?? row.client;
+    const name =
+      backend.operationActor?.(row.client) ??
+      backend.view().clients.find((client) => client.clientId === row.client)?.name ??
+      row.client;
     const confirm = (itemIds) => backend.confirmNote(row.id, row.client, itemIds);
     let committed = false,
       cancellation;

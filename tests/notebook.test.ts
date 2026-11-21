@@ -1,0 +1,550 @@
+import { BridgeError } from '../shared/gateway-error.sys.mjs';
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  isNotebookNote,
+  metricGrid,
+  metricResultsInput,
+  notebookBulletsInput,
+  parseDictionary,
+  parseNotebook,
+  planNotebook,
+  readMetricResults,
+  renderNotebook,
+  validateProposedNotebook,
+} from '../shared/notebook-codec.sys.mjs';
+import { libraryFixture, pairingRuntime } from './library-fixture.js';
+import { dictionaryHTML, emptySections, grid, notebookHTML, result } from './notebook-fixture.js';
+import { noteEtag } from '../shared/library-read-contract.sys.mjs';
+import { NativeNotebook } from '../shared/notebook-native.sys.mjs';
+import { registerNotebookUI } from '../shared/notebook-ui.sys.mjs';
+
+test('notebook codec round-trips ordered English sections, escaped evidence and Zotero formatting', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
+  const id = '<R & "1">';
+  const row = result(id);
+  const draft = {
+    results: [{ ...row, fields: { ...row.fields, quote: '<script>&amp; "\nsecond line', comment: null } }],
+    sections: notebookBulletsInput({
+      innovations: ['First <step>\nSecond & "final"'],
+      breakthroughs: [
+        {
+          kind: 'record',
+          claim: 'Highest output',
+          quote: 'Output > 10 W',
+          location: 'Table 3',
+          date: '2026-11',
+        },
+        {
+          kind: 'award',
+          claim: 'Awarded a prize',
+          quote: '"Prize"',
+          location: 'Abstract',
+          url: 'https://example.org/award?a=1&b=2',
+        },
+      ],
+      limitations: ['One sample'],
+    }),
+  };
+  const plan = planNotebook(draft, definitions);
+  assert.deepEqual(plan.issues, []);
+  assert.match(plan.html!, /&lt;script&gt;&amp;amp; &quot;<br>second line/);
+  assert.deepEqual(
+    [...plan.html!.matchAll(/<h2>(.*?)<\/h2>/g)].map(([, title]) => title),
+    ['Key Parameters', 'Innovations', 'Breakthroughs', 'Limitations', 'My notes'],
+  );
+  assert.ok(plan.html!.endsWith('<h2>My notes</h2>'));
+  assert.deepEqual(readMetricResults(plan.note!.table!, definitions).results, draft.results);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(plan.note!.sections).map(([key, section]) => [key, section.bullets])),
+    draft.sections,
+  );
+
+  const formatted = notebookHTML(
+    renderNotebook(grid())
+      .replace('Field', '<strong>Field</strong>')
+      .replace('Generated result', 'A&#x3bc; &micro;m<br>B'),
+  );
+  const table = parseNotebook(formatted).note!.table!;
+  assert.equal(table.rows.find(([field]) => field === 'quote')?.[1], 'A\u03bc \u00b5m\nB');
+  const pretty = formatted
+    .replaceAll('<td><p>', '<td>\n  <p>\n    ')
+    .replaceAll('</p></td>', '\n  </p> \n</td>')
+    .replace('<th><p>', '<th> <p>');
+  assert.deepEqual(metricGrid(parseNotebook(pretty).note!.table!), metricGrid(table));
+  assert.deepEqual(metricResultsInput(draft.results), draft.results);
+  for (const quote of [' leading', 'trailing ', '\nleading', 'trailing\n', 'a\tb', 'a\rb'])
+    assert.throws(() => metricResultsInput([{ ...row, fields: { ...row.fields, quote } }]), {
+      code: 'INVALID_INPUT',
+    });
+  for (const invalid of [
+    { kind: 'record' },
+    { kind: 'record', date: '2026-02-30' },
+    { kind: 'award' },
+    { kind: 'award', url: 'javascript:alert(1)' },
+    { kind: 'award', url: 'https://login@example.org' },
+  ]) {
+    assert.throws(
+      () =>
+        notebookBulletsInput({
+          breakthroughs: [{ claim: 'Claim', quote: 'Quote', location: 'p. 4', ...invalid }],
+        }),
+      { code: 'INVALID_INPUT' },
+    );
+  }
+});
+
+test('notebook codec refuses malformed tables and ambiguous headings or identifiers', () => {
+  const html = renderNotebook(grid());
+  const duplicated = grid().map((row) => [...row, row[1]!]);
+  for (const [input, code] of [
+    [html.replace('Field', 'Field '), 'table-shape'],
+    [html + html, 'multiple-tables'],
+    [html + '<table></table>', 'multiple-tables'],
+    [renderNotebook(duplicated), 'duplicate-result-id'],
+    [renderNotebook(grid('')), 'invalid-result-id'],
+    [renderNotebook(grid().map((row, i) => (i === 2 ? row.slice(0, 1) : row))), 'table-shape'],
+    [html.replace('<td><p>status', '<td colspan="2"><p>status'), 'table-shape'],
+    [html.replace('</tr>', ''), 'table-shape'],
+    [html.replace('Generated result', 'a &notreally b'), 'table-shape'],
+    [html.replace('Generated result', '&#10 missing semicolon'), 'table-shape'],
+    [renderNotebook(grid('R1', 'approved')), 'invalid-value'],
+    [renderNotebook(grid('R1', '')), 'missing-required'],
+    [renderNotebook(grid().filter(([field]) => field !== 'Basis')), 'missing-required'],
+    [renderNotebook([...grid(), ['power', '1']]), 'duplicate-field'],
+  ] as const) {
+    const parsed = parseNotebook(notebookHTML(input));
+    assert.equal(parsed.note, undefined, code);
+    assert.ok(
+      parsed.issues.some((issue) => issue.code === code),
+      JSON.stringify(parsed),
+    );
+  }
+  for (const element of ['xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext']) {
+    const unsupported = '<' + element + '>hidden</' + element + '>';
+    assert.equal(parseNotebook(notebookHTML(html.replace('Generated result', unsupported))).note, undefined);
+  }
+  for (const invalid of [
+    notebookHTML().replace('Limitations', 'limitations'),
+    notebookHTML().replace('Innovations', 'Limitations').replace('Breakthroughs', 'Innovations'),
+    notebookHTML().replace('<h2>My notes</h2>', '<h2>My notes</h2><h2>My notes</h2>'),
+    notebookHTML().replace('<h2>Key Parameters</h2>', '<p>AI Notebook · v1</p><h2>Key Parameters</h2>'),
+  ])
+    assert.deepEqual(parseNotebook(invalid).issues, [{ code: 'invalid-sections' }]);
+});
+
+test('only the first visible line identifies a notebook', () => {
+  assert.ok(isNotebookNote('<div data-schema-version="9"><p><b>AI Notebook</b> · v1</p></div>'));
+  assert.ok(isNotebookNote('<p>AI Notebook · v1<br>next line</p>'));
+  assert.equal(isNotebookNote('<p>First line</p><p>AI Notebook · v1</p>'), false);
+  assert.equal(isNotebookNote('<p>AI Notebook · v2</p>'), false);
+  assert.equal(isNotebookNote('<p>AI Notebook dictionary · v1</p>'), false);
+});
+
+test('dictionary parses category and type definitions and validates applicable fields', () => {
+  const { definitions, issues } = parseDictionary(dictionaryHTML);
+  assert.deepEqual(issues, []);
+  assert.deepEqual(
+    definitions.map(({ name, category, unit, type, allowed }) => ({ name, category, unit, type, allowed })),
+    [
+      { name: 'power', category: 'performance', unit: 'W', type: 'number', allowed: [] },
+      { name: 'regime', category: 'devices', unit: '', type: 'enum', allowed: ['CW', 'pulsed'] },
+      { name: 'comment', category: 'performance', unit: '', type: 'text', allowed: [] },
+    ],
+  );
+  for (const html of [
+    dictionaryHTML.replace('power', 'basis'),
+    dictionaryHTML.replace('power', 'Field'),
+    dictionaryHTML.replace('power', 'fIeLd'),
+    dictionaryHTML.replace('power', 'comment'),
+    dictionaryHTML.replace('number', 'date'),
+    dictionaryHTML.replace('CW | pulsed', 'CW | CW'),
+    dictionaryHTML.replace('CW | pulsed', 'CW | '),
+    dictionaryHTML.replace('performance', 'performance | devices'),
+    dictionaryHTML.replace('<td>Output power</td>', ''),
+    dictionaryHTML + dictionaryHTML,
+  ]) {
+    const parsed = parseDictionary(html);
+    assert.ok(parsed.issues.length, html);
+    assert.deepEqual(parsed.definitions, []);
+  }
+  const row = result('R1', 'unreviewed', '1.25e1');
+  const proposed = (fields: Record<string, string | number | null>) => ({
+    results: [{ ...row, fields: { ...row.fields, ...fields } }],
+    sections: {},
+  });
+  const plan = planNotebook(
+    proposed({ categories: 'devices | performance', regime: 'CW', comment: null, Basis: null }),
+    definitions,
+  );
+  assert.ok(plan.note);
+  assert.deepEqual(readMetricResults(plan.note.table!, definitions).results[0]?.fields, {
+    ...row.fields,
+    categories: 'devices | performance',
+    power: 12.5,
+    regime: 'CW',
+    comment: null,
+    Basis: null,
+  });
+  for (const [fields, code] of [
+    [{ categories: 'performance | unknown' }, 'invalid-category'],
+    [{ categories: 'performance | performance' }, 'invalid-category'],
+    [{ categories: 'devices' }, 'invalid-category'],
+    [{ regime: 'CW' }, 'invalid-category'],
+    [{ categories: 'devices | performance', regime: 'cw' }, 'invalid-value'],
+    [{ power: '12 W' }, 'invalid-value'],
+    [{ invented: 'x' }, 'unknown-field'],
+    [{ quote: '' }, 'missing-required'],
+  ] as [Record<string, string>, string][]) {
+    assert.ok(validateProposedNotebook(proposed(fields), definitions).some((issue) => issue.code === code));
+  }
+  const wrongUnit = parseNotebook(notebookHTML(renderNotebook(grid()).replace('power (W)', 'power (mW)')))
+    .note!.table!;
+  assert.deepEqual(readMetricResults(wrongUnit, definitions).issues, [
+    { code: 'wrong-unit', field: 'power' },
+  ]);
+  const extraRows = Array.from(
+    { length: 65 },
+    (_, i) => '<tr><td>Field ' + i + '</td><td>other</td><td></td><td>text</td><td></td><td></td></tr>',
+  ).join('');
+  const larger = parseDictionary(dictionaryHTML.replace('</tbody>', extraRows + '</tbody>'));
+  assert.deepEqual(larger.issues, []);
+  assert.equal(larger.definitions.length, definitions.length + 65);
+});
+
+test('notebook markers suppress extraction until cleared or superseded by qualifying evidence', () => {
+  const definitions = parseDictionary(dictionaryHTML).definitions;
+  const draft = { results: [result()], sections: {} };
+  for (const marker of ['No applicable parameters', 'No source available'] as const) {
+    const plan = planNotebook({ results: [], sections: {}, marker }, definitions);
+    assert.ok(isNotebookNote(plan.html!));
+    assert.equal(plan.note!.marker, marker);
+    assert.equal(plan.note!.table, undefined);
+    assert.deepEqual(planNotebook({ ...draft, marker }, definitions).issues, [{ code: 'invalid-marker' }]);
+    const abstract = {
+      ...draft,
+      results: [{ ...result(), fields: { ...result().fields, 'source type': 'abstract' } }],
+    };
+    assert.ok(planNotebook(abstract, definitions, plan.note).note?.table);
+    assert.ok(planNotebook(draft, definitions, plan.note).note?.table);
+    const cleared = parseNotebook(plan.html!.replace(marker, '')).note!;
+    assert.equal(cleared.marker, null);
+    assert.equal(cleared.table, undefined);
+  }
+  const unavailable = planNotebook({ results: [], sections: {}, marker: 'No source available' }, definitions);
+  const inapplicable = planNotebook(
+    { results: [], sections: {}, marker: 'No applicable parameters' },
+    definitions,
+    unavailable.note,
+  );
+  assert.equal(inapplicable.note?.marker, 'No applicable parameters');
+  assert.throws(
+    () =>
+      planNotebook(
+        { results: [], sections: {}, marker: 'No source available' },
+        definitions,
+        inapplicable.note,
+      ),
+    { code: 'FORBIDDEN' },
+  );
+});
+
+test('notebook reads filter recursive collections once per paper and queue only eligible items', async (t) => {
+  const f = libraryFixture();
+  t.after(() => f.close());
+  const item = (id: number) => ({ libraryID: f.items.get(id).libraryID as number, key: f.key(id) });
+  const configure = (
+    id: number,
+    parentID: number | false,
+    members: number[],
+    children: number[],
+    deleted = false,
+  ) => {
+    f.collections.set(id, {
+      id,
+      key: 'COLL' + String(id).padStart(4, '0'),
+      libraryID: 1,
+      parentID,
+      deleted,
+      loadDataType: async () => {},
+      getChildItems: () => members,
+      getChildCollections: () => children,
+    });
+  };
+  configure(1, false, [1, 2, 9, 10], [2, 3, 4]);
+  configure(2, 1, [1, 3, 5], []);
+  configure(3, 1, [4, 6], []);
+  configure(4, 1, [7], [5], true);
+  configure(5, 4, [7], []);
+  const collection = { libraryID: 1, key: 'COLL0001' };
+  const save = () => assert.fail('a notebook read cannot write');
+  for (const id of [1, 2, 3, 4, 5, 6, 8])
+    Object.assign(f.items.get(id), { save, addTag: save, removeTag: save });
+  const first = f.items.get(11);
+  first.getNote = () =>
+    notebookHTML(renderNotebook(grid('R1', 'reviewed'))).replaceAll('Status: unreviewed', 'Status: reviewed');
+  const abstractRows = grid('R2').map((row) => [...row]);
+  abstractRows.find(([label]) => label === 'source type')![1] = 'abstract';
+  abstractRows.push(['comment', 'Reported briefly']);
+  f.add(22, 'note', 1, 2).getNote = () => notebookHTML(renderNotebook(abstractRows));
+  const marker = f.add(23, 'note', 1, 3);
+  marker.getNote = () => notebookHTML('<p>No applicable parameters</p>');
+  f.add(25, 'note', 1, 5).getNote = () => notebookHTML('<p>No source available</p>');
+  f.add(26, 'note', 1, 6).getNote = () => notebookHTML();
+  f.add(27, 'note', 1, 6).getNote = () => notebookHTML();
+  f.add(28, 'note', 2, 8).getNote = () => notebookHTML();
+  const dictionary = f.items.get(14);
+  dictionary.getNote = () => dictionaryHTML;
+  const groupDictionary = f.add(30, 'note', 2);
+  groupDictionary.getNote = () => assert.fail('out-of-scope dictionary');
+  const query = (request: Parameters<typeof f.gateway.libraryRead.query>[1]) =>
+    f.gateway.libraryRead.query('one', request, new AbortController().signal);
+  const list = { kind: 'notebook-list', collection, limit: 1 } as const;
+  f.enable();
+  await assert.rejects(query(list), { code: 'FORBIDDEN' });
+  f.enable({ ...f.scope, notes: true });
+  const page = await query(list);
+  assert.equal(page.data.state, 'page');
+  assert.equal(page.data.total, 5);
+  assert.deepEqual(page.data.rows[0], {
+    type: 'notebook',
+    item: item(1),
+    note: item(11),
+    etag: noteEtag(first, first.getNote(), pairingRuntime.hash),
+    marker: null,
+    sections: Object.fromEntries(
+      Object.entries(emptySections).map(([key, section]) => [key, { ...section, status: 'reviewed' }]),
+    ),
+    results: [result('R1', 'reviewed')],
+    issues: [],
+  });
+  const next = await query({ ...list, cursor: page.nextCursor! });
+  assert.equal(next.data.state, 'page');
+  assert.equal(next.data.rows[0]?.type, 'notebook');
+  assert.equal(next.data.rows[0].item.key, f.key(2));
+  assert.equal(next.data.rows[0].results[0]?.fields['source type'], 'abstract only');
+  await assert.rejects(query({ ...list, status: 'reviewed', cursor: page.nextCursor! }), {
+    code: 'CURSOR_EXPIRED',
+  });
+  await assert.rejects(query({ ...list, collection: { libraryID: 2, key: 'COLL0010' } }), {
+    code: 'FORBIDDEN',
+  });
+  for (const [filters, id] of [
+    [{ status: 'reviewed', category: 'performance', fieldPresent: 'power' }, 1],
+    [{ status: 'unreviewed', sourceType: 'abstract', category: 'performance', fieldPresent: 'comment' }, 2],
+    [{ marker: 'No applicable parameters' }, 3],
+    [{ marker: 'No source available' }, 5],
+  ] as const) {
+    const envelope = await query({ ...list, ...filters, limit: 50 });
+    assert.equal(envelope.data.state, 'page');
+    assert.deepEqual(
+      envelope.data.rows.map((row) => 'item' in row && row.item),
+      [item(id)],
+    );
+  }
+  const all = await query({ ...list, limit: 50 });
+  assert.equal(all.data.state, 'page');
+  const conflict = all.data.rows.at(-1)!;
+  assert.equal(conflict.type, 'notebook');
+  assert.equal(conflict.note, null);
+  assert.deepEqual(conflict.issues, [{ code: 'conflicting-notes' }]);
+
+  const queue = { kind: 'notebook-queue', collection, limit: 50 } as const;
+  const queued = await query(queue);
+  assert.equal(queued.data.state, 'page');
+  assert.deepEqual(queued.data.rows, [{ type: 'notebook-queue', item: item(4) }]);
+  marker.getNote = () => notebookHTML('<p><br></p>', '<p>Keep these notes</p>');
+  f.notify('modify', 'item', [marker.id]);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const cleared = await query({ ...list, limit: 50 });
+  assert.equal(cleared.data.state, 'page');
+  const third = cleared.data.rows.find((row) => 'item' in row && row.item.key === item(3).key);
+  assert.equal(third?.type, 'notebook');
+  assert.equal(third.marker, null);
+  assert.equal(third.etag, noteEtag(marker, marker.getNote(), pairingRuntime.hash));
+  assert.deepEqual((await query(queue)).data, queued.data);
+  marker.deleted = true;
+  f.notify('trash', 'item', [marker.id]);
+  const afterTrash = await query(queue);
+  assert.equal(afterTrash.data.state, 'page');
+  assert.deepEqual(
+    afterTrash.data.rows.map((row) => 'item' in row && row.item),
+    [item(3), item(4)],
+  );
+  f.collections.get(3).getChildItems = () => [6];
+  f.notify('remove', 'collection-item');
+  const afterMembership = await query(queue);
+  assert.equal(afterMembership.data.state, 'page');
+  assert.deepEqual(afterMembership.data.rows, [{ type: 'notebook-queue', item: item(3) }]);
+
+  assert.deepEqual((await query({ kind: 'notebook-validate', item: item(28) })).data, { state: 'not-found' });
+  assert.deepEqual((await query({ kind: 'notebook-validate', item: item(11) })).data, {
+    state: 'notebook-validation',
+    issues: [],
+  });
+  assert.deepEqual(
+    (await query({ kind: 'notebook-validate', libraryID: 1, results: [result()], sections: {} })).data,
+    {
+      state: 'notebook-validation',
+      issues: [],
+    },
+  );
+
+  const dictionaryQuery = { kind: 'notebook-dictionary', libraryID: 1 } as const;
+  assert.deepEqual((await query(dictionaryQuery)).data, {
+    state: 'notebook-dictionary',
+    libraryID: 1,
+    notes: [item(14)],
+    definitions: parseDictionary(dictionaryHTML).definitions,
+    issues: [],
+  });
+  const duplicate = f.add(31, 'note', 1);
+  duplicate.getNote = () => '<p>AI Notebook dictionary · v1</p><p>Invalid duplicate</p>';
+  f.notify();
+  assert.deepEqual((await query(dictionaryQuery)).data, {
+    state: 'notebook-dictionary',
+    libraryID: 1,
+    notes: [item(14), item(31)],
+    definitions: [],
+    issues: [{ code: 'conflicting-dictionary' }],
+  });
+});
+
+test('Notebook index measures startup on a large library and debounces each saved note without writing', async (t) => {
+  const f = libraryFixture();
+  t.after(() => f.close());
+  const timers = new Set<() => void>();
+  const index = new NativeNotebook(f.z, pairingRuntime.hash, undefined, (callback, ms) => {
+    assert.equal(ms, 2000);
+    timers.add(callback);
+    return () => timers.delete(callback);
+  });
+  t.after(() => index.close());
+  const total = 5000;
+  const indexed = 1000;
+  const content = notebookHTML();
+  for (let i = 0; i < total; i++) {
+    const parent = f.add(1000 + i);
+    if (i < indexed) f.add(10_000 + i, 'note', 1, parent.id).getNote = () => content;
+  }
+  f.z.Items.getAllIDs = () => assert.fail('the rebuild must search for the identifier');
+  await index.start([1]);
+  const timing = index.diagnostics();
+  assert.equal(timing.libraries, 1);
+  assert.equal(timing.notes, indexed);
+  assert.ok(Number.isFinite(timing.milliseconds) && timing.milliseconds >= 0);
+  t.diagnostic(`${timing.milliseconds.toFixed(1)} ms for ${total} papers and ${indexed} matching notes`);
+
+  const parent = f.items.get(1000);
+  const note = f.items.get(10_000);
+  parent.reload = note.reload = async () => {};
+  note.hasChanged = () => false;
+  note.save = () => assert.fail('editing must not trigger a programmatic save');
+  assert.deepEqual(index.reviewState(parent), { unreviewed: 4, reviewed: 0, issues: 0 });
+  assert.equal(index.reviewState(f.items.get(5999)), undefined);
+  note.getNote = () => content.replace('<td><p>unreviewed</p></td>', '<td><p>✓</p></td>');
+  index.notify('modify', 'item', [note.id]);
+  const firstTimer = [...timers][0];
+  const aliases = note
+    .getNote()
+    .replace('Status: unreviewed', 'Status: ok')
+    .replace('Status: unreviewed', 'Status: √')
+    .replace('Status: unreviewed', 'Status: 已审核');
+  note.getNote = () => aliases;
+  index.notify('modify', 'item', [note.id]);
+  assert.equal(timers.size, 1);
+  assert.ok(!timers.has(firstTimer!));
+  assert.equal(index.reviewState(note)?.unreviewed, 4);
+  const [fire] = timers;
+  timers.delete(fire!);
+  fire!();
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.deepEqual(index.reviewState(parent), { unreviewed: 0, reviewed: 4, issues: 0 });
+  assert.equal(note.getNote(), aliases);
+
+  note.getNote = () => content;
+  await index.refreshReview(parent);
+  assert.equal(index.reviewState(note)?.unreviewed, 4);
+  index.notify('delete', 'item', [note.id]);
+  assert.equal(index.reviewState(parent), undefined);
+});
+
+test('native notebook column sorts by review state and registers the item menu actions', async (t) => {
+  const f = libraryFixture();
+  t.after(() => f.close());
+  const parent = f.items.get(1);
+  const note = f.items.get(11);
+  parent.isEditable = () => true;
+  parent.reload = note.reload = async () => {};
+  note.hasChanged = () => false;
+  note.getNote = () => notebookHTML();
+  const index = new NativeNotebook(f.z, pairingRuntime.hash);
+  await index.start([1]);
+  const registrations = new Map<string, any>();
+  f.z.ftl = {
+    addResourceIds() {},
+    removeResourceIds() {},
+    formatValueSync: (id: string, args?: object) => (args ? JSON.stringify(args) : id),
+  };
+  f.z.ItemTreeManager = {
+    registerColumn: (options: object) => registrations.set('column', options) && 'column',
+    unregisterColumn: (id: string) => registrations.delete(id),
+  };
+  f.z.MenuManager = {
+    registerMenu: (options: object) => registrations.set('menu', options) && 'menu',
+    unregisterMenu: (id: string) => registrations.delete(id),
+  };
+  const marked: unknown[] = [];
+  const outcomes: string[] = [];
+  const context = (item: any) => ({
+    items: [item],
+    menuElem: { ownerDocument: { defaultView: { alert: (message: string) => outcomes.push(message) } } },
+  });
+  let failure: string | undefined;
+  const ui = registerNotebookUI(f.z, index, async (...ids) => {
+    if (failure) throw new BridgeError(failure);
+    marked.push(...ids);
+    return { state: 'committed', items: [], batchId: '', approval: 'user', expiresAt: 0 };
+  });
+  t.after(() => {
+    ui.close();
+    index.close();
+  });
+  const column = registrations.get('column');
+  const menu = registrations.get('menu');
+  const element = { style: {}, setAttribute() {} };
+  const render = (data: string) =>
+    column.renderCell(0, data, {}, false, { createElement: () => ({ ...element, style: {} }) });
+  assert.equal(column.dataProvider(f.items.get(2)), '');
+  const yellow = column.dataProvider(parent);
+  assert.equal(render(yellow).style.color, '#bb8500');
+  assert.equal(render(yellow).title, '{"unreviewed":4,"reviewed":0,"issues":0}');
+  assert.equal(menu.target, 'main/library/item');
+  await menu.menus[1].onCommand(null, context(note));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-marked');
+  assert.deepEqual(marked, [
+    { libraryID: 1, key: parent.key },
+    { libraryID: 1, key: note.key },
+  ]);
+  note.getNote = () => notebookHTML().replaceAll('unreviewed', 'reviewed');
+  await menu.menus[0].onCommand(null, context(parent));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-refreshed');
+  const green = column.dataProvider(parent);
+  assert.ok(yellow < green);
+  assert.equal(render(green).style.color, '#238442');
+
+  failure = 'BUSY';
+  await menu.menus[1].onCommand(null, context(note));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-busy');
+  note.hasChanged = () => true;
+  await menu.menus[0].onCommand(null, context(parent));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-changed');
+
+  note.hasChanged = () => false;
+  const duplicate = f.add(725, 'note', 1, parent.id);
+  duplicate.getNote = note.getNote;
+  duplicate.reload = note.reload;
+  duplicate.hasChanged = note.hasChanged;
+  await menu.menus[0].onCommand(null, context(parent));
+  assert.equal(outcomes.at(-1), 'zmp-notebook-outcome-conflict');
+});

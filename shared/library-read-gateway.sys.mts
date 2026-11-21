@@ -7,7 +7,7 @@ import {
   validateLibraryQuery,
   intersectLibraryScope,
   projectLibraryResult,
-  isMetricsQuery,
+  isNotebookQuery,
   libraryRowKey,
   type LibraryBinding,
   type LibraryIdentity,
@@ -146,7 +146,7 @@ export class LibraryReadGateway {
         ? query.item.libraryID
         : 'libraryID' in query
           ? query.libraryID
-          : query.kind === 'metrics-list'
+          : query.kind === 'notebook-list' || query.kind === 'notebook-queue'
             ? query.collection?.libraryID
             : undefined;
     // Out-of-scope identity and nonexistent identity have the same remote result.
@@ -155,7 +155,7 @@ export class LibraryReadGateway {
     if (
       (query.kind === 'children' && query.content !== 'attachments' && !scope.notes) ||
       (query.kind === 'items' && ['note', 'annotation'].includes(query.itemType ?? '') && !scope.notes) ||
-      (isMetricsQuery(query) && !scope.notes) ||
+      (isNotebookQuery(query) && !scope.notes) ||
       (query.kind === 'text' && !scope.text)
     )
       throw new BridgeError('FORBIDDEN');

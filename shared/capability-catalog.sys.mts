@@ -16,12 +16,14 @@ import {
 } from './item-metadata.sys.mjs';
 import { ADD_BY_IDENTIFIER, identifierInput, type Identifier } from './item-identifier.sys.mjs';
 import {
-  METRICS_WRITE,
+  NOTEBOOK_WRITE,
   metricResultsInput,
-  metricTopic,
-  reservedMetricsTag,
+  notebookBulletsInput,
+  notebookMarkers,
   type MetricResult,
-} from './metrics-codec.sys.mjs';
+  type NotebookBullets,
+  type NotebookMarker,
+} from './notebook-codec.sys.mjs';
 
 export const NOTE_TEXT_BYTES = 64 * 1024;
 export const hashPattern = /^[a-f0-9]{64}$/;
@@ -61,9 +63,11 @@ type InputField =
   | 'metadataFields'
   | 'optionalCreators'
   | 'identifier'
-  | 'metricsTopic'
-  | 'metricsResults'
-  | 'optionalMetricsNote';
+  | 'notebookResults'
+  | 'notebookSections'
+  | 'optionalNotebookAppend'
+  | 'optionalNotebookMarker'
+  | 'optionalNotebookNote';
 type FieldValue = {
   item: LibraryItem;
   mergeItems: LibraryItem[];
@@ -75,9 +79,11 @@ type FieldValue = {
   metadataFields: MetadataFields;
   optionalCreators: Creator[] | undefined;
   identifier: Identifier;
-  metricsTopic: string;
-  metricsResults: MetricResult[];
-  optionalMetricsNote: { item: LibraryItem; baseEtag: string } | undefined;
+  notebookResults: MetricResult[];
+  notebookSections: NotebookBullets;
+  optionalNotebookAppend: true | undefined;
+  optionalNotebookMarker: NotebookMarker | undefined;
+  optionalNotebookNote: { item: LibraryItem; baseEtag: string } | undefined;
 };
 type Fields = Readonly<Record<string, InputField>>;
 type Input<F extends Fields> = { [K in keyof F]: FieldValue[F[K]] };
@@ -86,7 +92,7 @@ type WriteCapability = {
   id: string;
   tier: 1 | 2;
   autoAllowed: boolean;
-  noteEffect?: 'create' | 'edit' | 'metrics';
+  noteEffect?: 'create' | 'edit' | 'notebook';
   inputSchema: Fields;
   objects: readonly string[];
   undo: UndoStrategy;
@@ -156,19 +162,21 @@ const identifierAdd = {
   targetField: 'library',
 } as const satisfies Capability;
 
-const metricsWrite = {
-  id: METRICS_WRITE,
+const notebookWrite = {
+  id: NOTEBOOK_WRITE,
   tier: 1,
   autoAllowed: true,
-  noteEffect: 'metrics',
+  noteEffect: 'notebook',
   inputSchema: {
     parent: 'item',
-    topic: 'metricsTopic',
-    results: 'metricsResults',
-    note: 'optionalMetricsNote',
+    results: 'notebookResults',
+    sections: 'notebookSections',
+    marker: 'optionalNotebookMarker',
+    append: 'optionalNotebookAppend',
+    note: 'optionalNotebookNote',
   },
-  objects: ['regular-item', 'child-note', 'item-tag'],
-  undo: { action: 'restore-metrics-note-and-tags', storesBefore: true },
+  objects: ['regular-item', 'child-note'],
+  undo: { action: 'restore-notebook-note', storesBefore: true },
   targetField: 'parent',
 } as const satisfies Capability;
 
@@ -283,7 +291,7 @@ export const capabilityCatalog = [
   ...destructiveChanges,
   metadataEdit,
   identifierAdd,
-  metricsWrite,
+  notebookWrite,
   {
     id: 'trash.empty',
     tier: 'reserved',
@@ -387,11 +395,6 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     // break the after-save guard. Removal keeps exact matching so existing decomposed tags stay removable.
     name: (value: unknown) => {
       const name = operationName(value);
-      if (
-        (capability.id === 'item.tag.add' || capability.id === 'item.tag.remove') &&
-        reservedMetricsTag(name)
-      )
-        throw new BridgeError('FORBIDDEN');
       if (!NEW_NAME_CAPABILITIES.has(capability.id) || name === name.normalize('NFC')) return name;
       throw new BridgeError('INVALID_INPUT');
     },
@@ -400,12 +403,17 @@ export function validateWrite(item: unknown, capability: WriteCapability) {
     metadataFields: metadataFieldsInput,
     optionalCreators: metadataCreatorsInput,
     identifier: identifierInput,
-    metricsTopic(value: unknown) {
-      if (!metricTopic(value)) throw new BridgeError('INVALID_INPUT');
-      return value;
+    notebookResults: metricResultsInput,
+    notebookSections: notebookBulletsInput,
+    optionalNotebookAppend(value: unknown) {
+      if (value !== true) throw new BridgeError('INVALID_INPUT');
+      return true as const;
     },
-    metricsResults: metricResultsInput,
-    optionalMetricsNote(value: unknown) {
+    optionalNotebookMarker(value: unknown) {
+      if (!notebookMarkers.includes(value as NotebookMarker)) throw new BridgeError('INVALID_INPUT');
+      return value as NotebookMarker;
+    },
+    optionalNotebookNote(value: unknown) {
       const raw = exact(value, 'item,baseEtag');
       return { item: libraryItem(raw.item), baseEtag: etag(raw.baseEtag) };
     },
@@ -461,9 +469,9 @@ export function identifierChange(value: unknown) {
   >;
 }
 
-export function metricsChange(value: unknown) {
-  return validateWrite(value, metricsWrite) as { capability: typeof METRICS_WRITE } & Input<
-    typeof metricsWrite.inputSchema
+export function notebookChange(value: unknown) {
+  return validateWrite(value, notebookWrite) as { capability: typeof NOTEBOOK_WRITE } & Input<
+    typeof notebookWrite.inputSchema
   >;
 }
 

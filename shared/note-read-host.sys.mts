@@ -3,6 +3,7 @@ import { createLibraryReadHost } from './library-read-host.sys.mjs';
 import { LibraryOperations, type OperationAdapter } from './note-mutation.sys.mjs';
 import {
   OPERATIONS_CAPABILITY,
+  NATIVE_NOTEBOOK_CLIENT,
   OPERATION_LOG_BYTES,
   operationFields,
   type OperationRoute,
@@ -122,6 +123,10 @@ export function createNoteReadHost(
       await backend.revoke(client);
       await operations.revokeClient(client);
     },
+    operationActor: (id: string) =>
+      id === NATIVE_NOTEBOOK_CLIENT
+        ? 'Zotero'
+        : (backend.view().clients.find(({ clientId }) => clientId === id)?.name ?? id),
     noteOperations: () => operations.pending(),
     operationHistory: (client: string) => operations.history(client),
     operationDescriptions: (client: string, batchId: string) => operations.describeBatch(client, batchId),

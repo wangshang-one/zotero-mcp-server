@@ -231,14 +231,13 @@ zmp-operation-nothing-to-undo = Zotero 规范化还原的元数据后，结果�
 zmp-operation-undo-evicted = 撤销数据已清理
 zmp-operation-undo-undone = 已撤销
 zmp-operation-undo-pending = 撤销处理中
-zmp-change-metrics-create = 创建指标笔记
-zmp-operation-auto-metrics-write =
-    .label = 自动写入指标笔记和标签
-zmp-change-metrics-replace = 替换指标表格
-zmp-change-metrics-topic = 主题
+zmp-change-notebook-create = 创建 AI Notebook
+zmp-operation-auto-notebook-write =
+    .label = 自动写入 AI Notebook
+zmp-change-notebook-replace = 更新 AI Notebook
 zmp-change-tags-added = 添加的标签
 zmp-change-tags-removed = 移除的标签
-zmp-change-metrics-rows-removed = 移除的指标行和结果
+zmp-change-notebook-rows-removed = 移除的关键参数行和结果
 zmp-change-trash-item = 将条目移至 Zotero 回收站
 zmp-change-item-restore = 从 Zotero 回收站还原条目
 zmp-change-item-trash-children = 子笔记和附件随父条目一同移至回收站。
@@ -263,3 +262,22 @@ zmp-operation-trash-retention =
        *[other] Zotero 会在 { $days } 天后清空回收站。之后将无法撤销此操作。
     }
 zmp-operation-target-gone = 撤销所需的条目或分类已被永久删除。Zotero 可能已自动清空回收站，也可能是用户移除了该条目。
+
+zmp-notebook-column = AI Notebook
+zmp-notebook-refresh = 刷新审核状态
+zmp-notebook-mark-reviewed = 全部标记为已审核
+zmp-notebook-review-counts = { $unreviewed } 项待审核，{ $reviewed } 项已审核，{ $issues } 个问题
+zmp-notebook-native-history =
+    .label = Zotero 操作记录
+zmp-notebook-index-diagnostics = AI Notebook 索引：{ $libraries } 个文库，{ $notes } 篇笔记，重建用时 { $milliseconds } 毫秒
+
+zmp-notebook-outcome-refreshed = 已刷新 AI Notebook 的审核状态。
+zmp-notebook-outcome-marked = AI Notebook 的所有条目均已标记为已审核。
+zmp-notebook-outcome-already-reviewed = AI Notebook 的所有条目此前均已审核。
+zmp-notebook-outcome-missing = 未找到此条目的 AI Notebook。
+zmp-notebook-outcome-busy = AI Notebook 操作正忙，请稍后重试。
+zmp-notebook-outcome-changed = AI Notebook 在操作期间发生变化。请等待编辑器保存后重试。
+zmp-notebook-outcome-conflict = 此条目有多个 AI Notebook。请仅保留一个有效的笔记，然后重试。
+zmp-notebook-outcome-invalid = AI Notebook 的结构有误。请检查标题和关键参数表。
+zmp-notebook-outcome-forbidden = 当前 Zotero 权限无法编辑此 AI Notebook。
+zmp-notebook-outcome-failed = Zotero 无法完成此 AI Notebook 操作。

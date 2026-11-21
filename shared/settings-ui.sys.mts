@@ -1,8 +1,8 @@
 import type { LibraryIdentity, LibraryDirectoryEntry, LibraryScope } from './library-read-contract.sys.mjs';
 import { describeChange, type OperationReview, type OperationResult } from './note-mutation.sys.mjs';
-import { lookupFailures, type LookupFailure } from './operation-log.sys.mjs';
+import { NATIVE_NOTEBOOK_CLIENT, lookupFailures, type LookupFailure } from './operation-log.sys.mjs';
 import { allowsAutomatic, capabilityCatalog } from './capability-catalog.sys.mjs';
-import { METRICS_WRITE, type MetricsPreview } from './metrics-codec.sys.mjs';
+import { NOTEBOOK_WRITE, type NotebookPreview } from './notebook-codec.sys.mjs';
 import type { UndoSelection } from './operation-log.sys.mjs';
 import type { MetadataPreview } from './item-metadata.sys.mjs';
 
@@ -63,6 +63,7 @@ export interface SettingsBackend {
   setClientWrite?(client: string, enabled: boolean): Promise<void>;
   setClientAutomatic?(client: string, capabilityId: string, enabled: boolean): Promise<void>;
   setClientTier2?(client: string, enabled: boolean): Promise<void>;
+  notebookDiagnostics?(): { libraries: number; notes: number; milliseconds: number };
   noteOperations?(): OperationReview[];
   operationHistory?(client: string): OperationResult[];
   operationDescriptions?(
@@ -157,38 +158,51 @@ export function renderMetadataChanges(
   target.append(list);
 }
 
-export function renderMetricsChanges(
+export function renderNotebookChanges(
   doc: Pick<Document, 'createElementNS'>,
   localize: (element: Element, key: string) => void,
   target: Element,
-  { before, after }: MetricsPreview,
+  { before, after, beforeText, afterText }: NotebookPreview,
 ) {
-  for (const [label, grid] of [
-    ['zmp-change-from', before],
-    ['zmp-change-to', after],
+  for (const [label, grid, lines] of [
+    ['zmp-change-from', before, beforeText],
+    ['zmp-change-to', after, afterText],
   ] as const) {
-    if (!grid) continue;
+    if (!grid && !lines.length) continue;
     const wrapper = doc.createElementNS(html, 'div');
-    wrapper.classList.add('zmp-metrics-table');
-    const table = doc.createElementNS(html, 'table');
-    const caption = doc.createElementNS(html, 'caption');
-    localize(caption, label);
-    const body = doc.createElementNS(html, 'tbody');
-    table.append(caption, body);
-    grid.forEach((row, rowIndex) => {
-      const tr = doc.createElementNS(html, 'tr');
-      row.forEach((text, column) => {
-        const header = !rowIndex || !column;
-        const cell = doc.createElementNS(html, header ? 'th' : 'td');
-        if (header) cell.setAttribute('scope', rowIndex ? 'row' : 'col');
-        const value = doc.createElementNS(html, 'bdi');
-        value.textContent = text;
-        cell.append(value);
-        tr.append(cell);
+    wrapper.classList.add('zmp-notebook-table');
+    if (!grid) {
+      const heading = doc.createElementNS(html, 'p');
+      localize(heading, label);
+      wrapper.append(heading);
+    } else {
+      const table = doc.createElementNS(html, 'table');
+      const caption = doc.createElementNS(html, 'caption');
+      localize(caption, label);
+      const body = doc.createElementNS(html, 'tbody');
+      table.append(caption, body);
+      grid.forEach((row, rowIndex) => {
+        const tr = doc.createElementNS(html, 'tr');
+        row.forEach((text, column) => {
+          const header = !rowIndex || !column;
+          const cell = doc.createElementNS(html, header ? 'th' : 'td');
+          if (header) cell.setAttribute('scope', rowIndex ? 'row' : 'col');
+          const value = doc.createElementNS(html, 'bdi');
+          value.textContent =
+            column && row[0] === 'source type' && text === 'abstract' ? 'abstract only' : text;
+          cell.append(value);
+          tr.append(cell);
+        });
+        body.append(tr);
       });
-      body.append(tr);
-    });
-    wrapper.append(table);
+      wrapper.append(table);
+    }
+    for (const line of lines) {
+      const paragraph = doc.createElementNS(html, 'p');
+      paragraph.style.whiteSpace = 'pre-wrap';
+      paragraph.textContent = line;
+      wrapper.append(paragraph);
+    }
     target.append(wrapper);
   }
 }
@@ -253,6 +267,17 @@ export function mountPreferences(
   let busy = false,
     disposed = false,
     viewFailed = false;
+  const nativeHistory = doc.createElementNS(xul, 'button') as NativeElement;
+  const notebookDiagnostics = doc.createElementNS(html, 'p') as HTMLElement;
+  if (backend.notebookDiagnostics) {
+    localize(nativeHistory, 'zmp-notebook-native-history');
+    get('operation-history').before(nativeHistory, notebookDiagnostics);
+    nativeHistory.addEventListener('command', () => {
+      operationClient = NATIVE_NOTEBOOK_CLIENT;
+      render();
+      get('operation-history-list').focus();
+    });
+  }
   const dialogs = new Set<Window>(),
     listeners: (() => void)[] = [];
   const rows = new Map<
@@ -326,6 +351,12 @@ export function mountPreferences(
       get(id + '-status').hidden = !view.availability;
       if (view.availability) localize(get(id + '-status'), settingsSourceStatus(view, source));
     }
+    const diagnostics = backend.notebookDiagnostics?.();
+    if (diagnostics)
+      localize(notebookDiagnostics, 'zmp-notebook-index-diagnostics', {
+        ...diagnostics,
+        milliseconds: Math.round(diagnostics.milliseconds),
+      });
     if (backend.noteOperations && openNoteReview) {
       get('note-operations').hidden = false;
       const pending = backend.noteOperations(),
@@ -335,7 +366,10 @@ export function mountPreferences(
         get('note-list').replaceChildren();
         for (const row of pending) {
           const button = doc.createElementNS(xul, 'button');
-          const name = view.clients.find((client) => client.clientId === row.client)?.name ?? row.client;
+          const name =
+            row.client === NATIVE_NOTEBOOK_CLIENT
+              ? 'Zotero'
+              : (view.clients.find((client) => client.clientId === row.client)?.name ?? row.client);
           localize(button, 'zmp-operation-review-button', { client: name, count: row.items.length });
           button.setAttribute('data-operation-id', row.id);
           button.addEventListener('command', () => openNoteReview(row.id));
@@ -539,9 +573,13 @@ export function mountPreferences(
       entry.revoke.disabled = busy || view.faulted;
     }
     if (backend.operationHistory) {
-      const client = view.clients.find(
-        (row) => row.clientId === operationClient && (row.state === 'active' || row.state === 'revoked'),
-      );
+      const client =
+        operationClient === NATIVE_NOTEBOOK_CLIENT
+          ? { clientId: NATIVE_NOTEBOOK_CLIENT, name: 'Zotero' }
+          : view.clients.find(
+              (row) =>
+                row.clientId === operationClient && (row.state === 'active' || row.state === 'revoked'),
+            );
       const panel = get('operation-history');
       panel.hidden = !client;
       const history = client ? backend.operationHistory(client.clientId) : [];
@@ -591,7 +629,7 @@ export function mountPreferences(
                 backend.operationDescriptions &&
                 batch.items.some(
                   (item) =>
-                    item.details || item.capability === 'note.replace' || item.capability === METRICS_WRITE,
+                    item.details || item.capability === 'note.replace' || item.capability === NOTEBOOK_WRITE,
                 )
               ) {
                 description = backend.operationDescriptions(client.clientId, batch.batchId);
@@ -614,7 +652,9 @@ export function mountPreferences(
                   ? item.capability + ' · ' + item.target.libraryID + ':' + item.target.key
                   : item.capability;
                 if (
-                  (item.details || item.capability === 'note.replace' || item.capability === METRICS_WRITE) &&
+                  (item.details ||
+                    item.capability === 'note.replace' ||
+                    item.capability === NOTEBOOK_WRITE) &&
                   description
                 ) {
                   void description.then(
@@ -631,7 +671,8 @@ export function mountPreferences(
                       renderOperationChange(doc, localize, change, description, renderNoteHTML);
                       if (description.metadata)
                         renderMetadataChanges(doc, localize, row, description.metadata);
-                      if (description.metrics) renderMetricsChanges(doc, localize, row, description.metrics);
+                      if (description.notebook)
+                        renderNotebookChanges(doc, localize, row, description.notebook);
                     },
                     () => {},
                   );

@@ -514,7 +514,7 @@ test('Library bridge refuses other protocols and checks capabilities/instance st
     error: 'UNSUPPORTED_CAPABILITY',
   });
 });
-test('real SDK exposes read-only Library and metrics tools without Tracker and rejects model-side authorization', async () => {
+test('real SDK exposes read-only Library and notebook tools without Tracker and rejects model-side authorization', async () => {
   const f = libraryFixture();
   f.enable();
   const server = createLibraryReadServer({
@@ -533,9 +533,10 @@ test('real SDK exposes read-only Library and metrics tools without Tracker and r
       'library_items',
       'library_libraries',
       'library_text',
-      'metrics_definitions',
-      'metrics_list',
-      'metrics_validate',
+      'notebook_dictionary',
+      'notebook_list',
+      'notebook_queue',
+      'notebook_validate',
     ]);
     assert.ok(tools.tools.every((tool) => tool.annotations?.readOnlyHint));
     const result = await client.callTool({ name: 'library_items', arguments: { libraryID: 1, limit: 2 } });

@@ -19,7 +19,7 @@ The service and every source start disabled. The user enables them, pairs each c
 | --- | --- |
 | Library | List approved libraries; search items; read details, collections, attachments, notes and annotations; read existing full-text index chunks or one physical PDF page (Zotero 10.0.7). |
 | Library notes | Create a child note, append plain-text paragraphs or replace a note's body. Each change accepts up to 64 KiB of UTF-8 text. Clients can batch changes and request an undo. |
-| Literature metrics | Read topic definitions and typed results. Create and replace metrics tables with guarded undo and native user review of results. |
+| AI Notebook | Read library dictionaries, typed results and collection queues. Write one notebook per paper with guarded undo and review by editing in Zotero. |
 | Library metadata | Edit fields and creators on regular items with before-and-after review and guarded undo. | Add or remove manual tags and collection memberships, and create or rename collections. Clients can batch these changes with note changes and request an undo. |
 | Citation Tracker | Read collected records, one record's details and its persisted citation edges. Reads never mark items read, change monitoring or go online. |
 

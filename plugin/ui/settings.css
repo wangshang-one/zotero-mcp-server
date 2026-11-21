@@ -8,14 +8,14 @@
 .zmp-confirm-content {
   overflow-wrap: anywhere;
 }
-.zmp-metrics-table {
+.zmp-notebook-table {
   overflow: auto;
   margin-block: 0.5em;
 }
-.zmp-metrics-table table {
+.zmp-notebook-table table {
   border-collapse: collapse;
 }
-.zmp-metrics-table :is(th, td) {
+.zmp-notebook-table :is(th, td) {
   border: 1px solid var(--fill-quaternary);
   padding: 0.25em 0.5em;
   min-width: 4em;

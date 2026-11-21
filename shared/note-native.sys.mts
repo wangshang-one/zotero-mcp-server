@@ -11,9 +11,9 @@ import { NativeLibraryChanges } from './library-change-native.sys.mjs';
 import { NativeIdentifierAdds } from './item-identifier-native.sys.mjs';
 import { ADD_BY_IDENTIFIER, type Identifier, type IdentifierLookup } from './item-identifier.sys.mjs';
 import { NativeItemMetadata } from './item-metadata-native.sys.mjs';
-import { METRICS_WRITE, DEFINITIONS_TAG } from './metrics-codec.sys.mjs';
-import { assertOrdinaryNote } from './metrics-native.sys.mjs';
-import { NativeMetricsWrites } from './metrics-write-native.sys.mjs';
+import { NOTEBOOK_WRITE } from './notebook-codec.sys.mjs';
+import { assertOrdinaryNote } from './notebook-native.sys.mjs';
+import { NativeNotebookWrites } from './notebook-write-native.sys.mjs';
 import { NOTE_HISTORY_LENGTH, previewExcerpt } from './item-metadata.sys.mjs';
 import {
   BatchConflict,
@@ -62,7 +62,7 @@ export class NativeNoteAdapter implements OperationAdapter {
   private readonly destructive: NativeDestructiveChanges;
   private readonly metadata: NativeItemMetadata;
   private readonly identifierAdds: NativeIdentifierAdds;
-  private readonly metricsWrites: NativeMetricsWrites;
+  private readonly notebookWrites: NativeNotebookWrites;
   constructor(
     private readonly zotero: any,
     private readonly hash: Hash,
@@ -72,7 +72,7 @@ export class NativeNoteAdapter implements OperationAdapter {
     this.destructive = new NativeDestructiveChanges(zotero, hash);
     this.metadata = new NativeItemMetadata(zotero, hash);
     this.identifierAdds = new NativeIdentifierAdds(zotero, hash, this.libraryChanges, schedule);
-    this.metricsWrites = new NativeMetricsWrites(zotero, hash);
+    this.notebookWrites = new NativeNotebookWrites(zotero, hash);
   }
 
   private lookup(identity: LibraryItem) {
@@ -113,12 +113,6 @@ export class NativeNoteAdapter implements OperationAdapter {
     return this.identifierAdds.lookup(identifier, signal);
   }
 
-  private async ordinaryNote(item: any, html: string, check: () => void, fresh = false) {
-    if ((await this.metricsWrites.metrics.tagNames(item, check, fresh)).includes(DEFINITIONS_TAG))
-      throw new BridgeError('FORBIDDEN');
-    assertOrdinaryNote(html);
-  }
-
   async prepare(command: Command, check: () => void, lookup?: IdentifierLookup): Promise<PreparedChange> {
     check();
     if (command.capability === ADD_BY_IDENTIFIER) return this.identifierAdds.prepare(command, check, lookup);
@@ -127,7 +121,7 @@ export class NativeNoteAdapter implements OperationAdapter {
     if (libraryChangeIds.includes(command.capability as LibraryChange['capability']))
       return this.libraryChanges.prepare(command, check);
     if (command.capability === 'metadata.edit') return this.metadata.prepare(command, check);
-    if (command.capability === METRICS_WRITE) return this.metricsWrites.prepare(command, check);
+    if (command.capability === NOTEBOOK_WRITE) return this.notebookWrites.prepare(command, check);
     const { libraryID, key } = command.subject;
     if (key === undefined) throw new BridgeError('INVALID_INPUT');
     const item = await this.lookup({ libraryID, key });
@@ -144,7 +138,7 @@ export class NativeNoteAdapter implements OperationAdapter {
         await item.loadDataType('note');
         check();
         const html: string = item.getNote();
-        await this.ordinaryNote(item, html, check);
+        assertOrdinaryNote(html);
         if (noteEtag(item, html, this.hash) === guard) beforeHTML = html;
       }
       if (source.before !== null) assertOrdinaryNote(source.before);
@@ -179,10 +173,11 @@ export class NativeNoteAdapter implements OperationAdapter {
       await item.loadDataType('note');
       check();
       before = this.checkedBody(item, change.baseEtag);
-      await this.ordinaryNote(item, before, check);
+      assertOrdinaryNote(before);
     }
     const parent = create ? item : await this.parent(item, check, true);
     const addition = paragraphs(change.text);
+    assertOrdinaryNote(before === null || replacement ? addition : append(before, addition));
     const retained = before !== null && beforeBytes(before) <= BEFORE_BYTES ? before : null;
     return {
       target,
@@ -228,15 +223,15 @@ export class NativeNoteAdapter implements OperationAdapter {
     const parent = await this.parent(item, check, true);
     check();
     const body = this.checkedBody(item, row.baseGuard!);
-    await this.ordinaryNote(item, body, check, true);
+    assertOrdinaryNote(body);
     return { item, body, parent };
   }
 
   async describe(row: OperationItem, check: () => void) {
     if (isDestructiveDetails(row.details))
       return this.destructive.describe({ ...row, details: row.details }, check);
-    if (row.details && 'metrics' in row.details)
-      return this.metricsWrites.describe({ ...row, details: row.details }, check);
+    if (row.details && 'notebook' in row.details)
+      return this.notebookWrites.describe({ ...row, details: row.details }, check);
     if (isLibraryChangeDetails(row.details))
       return this.libraryChanges.describe({ ...row, details: row.details }, check);
     return row.capability === 'metadata.edit' ? this.metadata.describe(row, check) : {};
@@ -308,7 +303,7 @@ export class NativeNoteAdapter implements OperationAdapter {
         const duplicates = new Map<string, string>();
         const gone = new Set<string>();
         const items = [];
-        for (const { command, row, identifierMetadata, metricsDefinitionGuard } of work) {
+        for (const { command, row, identifierMetadata, notebookDictionaryGuard } of work) {
           try {
             if (isDestructiveDetails(row.details)) {
               await this.destructive.preflight({ ...row, details: row.details }, check);
@@ -326,12 +321,12 @@ export class NativeNoteAdapter implements OperationAdapter {
               items.push(state);
               continue;
             }
-            if (row.details && 'metrics' in row.details) {
+            if (row.details && 'notebook' in row.details) {
               items.push(
-                await this.metricsWrites.preflight(
+                await this.notebookWrites.preflight(
                   command,
                   { ...row, details: row.details },
-                  metricsDefinitionGuard,
+                  notebookDictionaryGuard,
                   check,
                 ),
               );
@@ -405,8 +400,8 @@ export class NativeNoteAdapter implements OperationAdapter {
           after.push(await this.metadata.apply(command, row, state, check, saveStarted, track));
           continue;
         }
-        if ('metricsState' in state && row.details && 'metrics' in row.details) {
-          const result = await this.metricsWrites
+        if ('notebookState' in state && row.details && 'notebook' in row.details) {
+          const result = await this.notebookWrites
             .apply({ ...row, details: row.details }, state, check, saveStarted, track)
             .catch((error: unknown) => {
               if (error instanceof BridgeError && error.code === 'STATE_CHANGED')
@@ -527,8 +522,8 @@ export class NativeNoteAdapter implements OperationAdapter {
           observations.push(await this.metadata.reconcile(row, check));
           continue;
         }
-        if (row.details && 'metrics' in row.details) {
-          observations.push(await this.metricsWrites.reconcile({ ...row, details: row.details }, check));
+        if (row.details && 'notebook' in row.details) {
+          observations.push(await this.notebookWrites.reconcile({ ...row, details: row.details }, check));
           continue;
         }
         if (isLibraryChangeDetails(row.details)) {

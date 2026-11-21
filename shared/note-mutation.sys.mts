@@ -14,13 +14,13 @@ import {
 import {
   allowsAutomatic,
   capabilityCatalog,
-  metricsChange,
+  notebookChange,
   validateWrite,
   writeCapability,
   type Capability,
 } from './capability-catalog.sys.mjs';
-import { METRICS_WRITE, metricsReviewChanged, type MetricsPreview } from './metrics-codec.sys.mjs';
-import type { MetricsDefinitionGuard } from './metrics-native.sys.mjs';
+import { NOTEBOOK_WRITE, type NotebookBaseline, type NotebookPreview } from './notebook-codec.sys.mjs';
+import type { NotebookDictionaryGuard } from './notebook-native.sys.mjs';
 import {
   libraryItem,
   validateLibraryBinding,
@@ -68,6 +68,7 @@ import {
   type OperationItem,
   type OperationLog,
   type OperationStore,
+  NATIVE_NOTEBOOK_CLIENT,
   type NoteTransition,
   type WriteDetails,
 } from './operation-log.sys.mjs';
@@ -79,7 +80,9 @@ export type Command =
       subject: Subject;
       input: unknown;
       source?: never;
-      metricsLibraries?: readonly number[];
+      notebookLibraries?: readonly number[];
+      notebookBaseline?: NotebookBaseline;
+      notebookReview?: LibraryItem;
     }
   | { capability: string; subject: LibraryItem; source: OperationItem; undoGuard?: string; input?: never };
 export type ChangePreview = {
@@ -91,7 +94,7 @@ export type ChangePreview = {
   metadata?: MetadataPreview[];
   identifierPreview?: IdentifierPreview;
   identifierOmissions?: string;
-  metrics?: MetricsPreview;
+  notebook?: NotebookPreview;
   destructive?: DestructiveDetails;
   trashAutoEmptyDays?: number;
   mergeImpact?: {
@@ -111,7 +114,7 @@ export function describeChange(
   metadata?: MetadataPreview[],
   identifierPreview?: IdentifierPreview,
   identifierOmissions?: string,
-  metricsPreview?: MetricsPreview,
+  notebookPreview?: NotebookPreview,
   destructivePreview?: DestructiveDetails,
 ) {
   const title = labels?.itemTitle || (target && itemKey(target));
@@ -163,11 +166,9 @@ export function describeChange(
       previewMissing: !preview && !reverses,
     };
   }
-  if ('metrics' in details) {
-    const { parent, topic, created, beforeTags, afterTags, preview } = details.metrics;
-    const added = afterTags.filter(([tag]) => !beforeTags.some(([previous]) => previous === tag));
-    const removed = beforeTags.filter(([tag]) => !afterTags.some(([next]) => next === tag));
-    const tables = metricsPreview ?? preview;
+  if ('notebook' in details) {
+    const { parent, created, action, preview } = details.notebook;
+    const tables = notebookPreview ?? preview;
     const afterRows = new Set(tables?.after?.slice(1).map(([label]) => label));
     const removedRows =
       tables?.before
@@ -182,20 +183,19 @@ export function describeChange(
         ? created
           ? 'zmp-note-trash-created'
           : 'zmp-note-restore'
-        : created
-          ? 'zmp-change-metrics-create'
-          : 'zmp-change-metrics-replace',
+        : action === 'review'
+          ? 'zmp-notebook-mark-reviewed'
+          : created
+            ? 'zmp-change-notebook-create'
+            : 'zmp-change-notebook-replace',
       fields: [
         field('zmp-change-item', labels?.itemTitle || itemKey(parent)),
-        field('zmp-change-metrics-topic', topic),
-        ...(added.length ? [field('zmp-change-tags-added', added.map(([tag]) => tag).join(', '))] : []),
-        ...(removed.length ? [field('zmp-change-tags-removed', removed.map(([tag]) => tag).join(', '))] : []),
         ...(removedEntries.length
-          ? [field('zmp-change-metrics-rows-removed', removedEntries.join(', '))]
+          ? [field('zmp-change-notebook-rows-removed', removedEntries.join(', '))]
           : []),
       ],
-      metrics: tables,
-      previewMissing: !metricsPreview && !preview,
+      notebook: tables,
+      previewMissing: !notebookPreview && !preview,
     };
   }
   if ('identifier' in details) {
@@ -279,7 +279,8 @@ export type PreparedChange = {
   afterHash: string;
   details?: WriteDetails;
   identifierMetadata?: IdentifierMetadata;
-  metricsDefinitionGuard?: MetricsDefinitionGuard;
+  notebookDictionaryGuard?: NotebookDictionaryGuard;
+  notebookNeedsReview?: boolean;
   failureCode?: LookupFailure;
   preview: ChangePreview;
 };
@@ -288,9 +289,10 @@ type Work = {
   row: OperationItem;
   preview: ChangePreview;
   identifierMetadata?: IdentifierMetadata;
-  metricsDefinitionGuard?: MetricsDefinitionGuard;
+  notebookDictionaryGuard?: NotebookDictionaryGuard;
 };
 export type AppliedChange = {
+  details?: WriteDetails;
   afterHash: string;
   afterGuard: string;
   noteTransition?: NoteTransition;
@@ -589,7 +591,8 @@ export class LibraryOperations {
     const change = Symbol();
     this.changing.set(client, change);
     return this.queue(async () => {
-      if (!this.available || !uuid(client)) throw new BridgeError('FORBIDDEN');
+      if (!this.available || !uuid(client) || client === NATIVE_NOTEBOOK_CLIENT)
+        throw new BridgeError('FORBIDDEN');
       if (this.prune()) await this.persist();
       await action();
     }, true).finally(() => {
@@ -743,8 +746,8 @@ export class LibraryOperations {
           if (identifiers.has(key)) throw new BridgeError('INVALID_INPUT');
           identifiers.add(key);
         }
-        if (capability.id === METRICS_WRITE) {
-          const { note, parent } = metricsChange(input);
+        if (capability.id === NOTEBOOK_WRITE) {
+          const { note, parent } = notebookChange(input);
           if (note && note.item.libraryID !== parent.libraryID) throw new BridgeError('FORBIDDEN');
         }
         return {
@@ -886,7 +889,7 @@ export class LibraryOperations {
       undo !== 'none' &&
       (!undo.storesBefore ||
         item.before !== null ||
-        !!(details && 'metrics' in details && details.metrics.created)) &&
+        !!(details && 'notebook' in details && details.notebook.created)) &&
       !(details && 'previousName' in details && details.previousName === null)
     );
   }
@@ -952,6 +955,63 @@ export class LibraryOperations {
     return tip ?? undefined;
   }
 
+  private notebookBaseline(target: LibraryItem, identity: LibraryIdentity) {
+    let latest: { at: number; baseline: NotebookBaseline } | undefined;
+    const now = this.ports.now();
+    for (const { batches } of this.value.clients) {
+      for (const batch of batches) {
+        if (batch.finishedAt === null || batch.finishedAt + RETENTION_MS <= now) continue;
+        for (const row of batch.items) {
+          if (
+            row.state !== 'committed' ||
+            row.reverses ||
+            itemKey(row.target) !== itemKey(target) ||
+            JSON.stringify(row.identity) !== JSON.stringify(identity) ||
+            !row.details ||
+            !('notebook' in row.details) ||
+            !row.details.notebook.baseline
+          )
+            continue;
+          if (!latest || batch.finishedAt >= latest.at)
+            latest = { at: batch.finishedAt, baseline: row.details.notebook.baseline };
+        }
+      }
+    }
+    return latest?.baseline;
+  }
+
+  markNotebookReviewed(parent: LibraryItem, note: LibraryItem) {
+    return this.queue(async () => {
+      if (
+        !this.available ||
+        parent.libraryID !== note.libraryID ||
+        !this.ports.libraryIdentity(parent.libraryID)
+      )
+        throw new BridgeError('FORBIDDEN');
+      if (this.prune()) await this.persist();
+      const client = NATIVE_NOTEBOOK_CLIENT;
+      if (!this.log(client)) {
+        if (this.value.clients.length >= CLIENT_LIMIT) throw new BridgeError('BUSY');
+        this.replace({ client, grant: null, batches: [], rate: [] });
+      }
+      const input = { capability: NOTEBOOK_WRITE, subject: parent, input: null, notebookReview: note };
+      const signal = new AbortController().signal;
+      const prepared = await this.prepareWork(client, [input], signal, true).catch((error: unknown) => {
+        if (error instanceof BridgeError && error.code === 'NOTHING_TO_UNDO') return undefined;
+        throw error;
+      });
+      if (!prepared) return;
+      const result = await this.admitBatch(client, prepared.work, undefined, signal, true);
+      const batch = this.find(client, result.batchId);
+      if (batch.state !== 'pending') return result;
+      return this.execute(
+        batch,
+        batch.items.map(({ id }) => id),
+        false,
+      );
+    });
+  }
+
   private async prepareBatch(client: string, commands: Command[], signal: AbortSignal, operatorUndo = false) {
     await this.checkBatchCapacity(client, commands.length, operatorUndo);
     const { work, binding } = await this.prepareWork(client, commands, signal, operatorUndo);
@@ -995,8 +1055,18 @@ export class LibraryOperations {
     const sources = commands.flatMap(({ source }) => (source ? [source] : []));
     const check = () => {
       if (signal.aborted) throw new BridgeError('CANCELLED');
-      if (operatorUndo) this.checkOperatorTargets(sources);
-      else this.authorized(client, subjects, binding);
+      if (operatorUndo) {
+        this.checkOperatorTargets(sources);
+        if (
+          commands.some(
+            (command) =>
+              !command.source &&
+              command.notebookReview &&
+              !this.ports.libraryIdentity(command.subject.libraryID),
+          )
+        )
+          throw new BridgeError('FORBIDDEN');
+      } else this.authorized(client, subjects, binding);
     };
     const work: Work[] = [];
     let undoBytes = 0;
@@ -1006,10 +1076,16 @@ export class LibraryOperations {
     check();
     for (const [i, rawCommand] of commands.entries()) {
       const capability = policies[i]!;
-      const command =
-        rawCommand.capability === METRICS_WRITE && !rawCommand.source
-          ? { ...rawCommand, metricsLibraries: binding!.scope.libraries }
-          : rawCommand;
+      let command = rawCommand;
+      if (rawCommand.capability === NOTEBOOK_WRITE && !rawCommand.source && !rawCommand.notebookReview) {
+        const { note } = notebookChange(rawCommand.input);
+        const identity = binding!.identities.find(({ libraryID }) => libraryID === note?.item.libraryID);
+        command = {
+          ...rawCommand,
+          notebookLibraries: binding!.scope.libraries,
+          notebookBaseline: note && identity ? this.notebookBaseline(note.item, identity) : undefined,
+        };
+      }
       const prepared = await this.ports.adapter
         .prepare(command, check, lookups?.get(i))
         .catch(async (error: unknown) => {
@@ -1038,7 +1114,7 @@ export class LibraryOperations {
       )
         throw new BridgeError('STATE_CHANGED');
       const identity = operatorUndo
-        ? command.source?.identity
+        ? (command.source?.identity ?? this.ports.libraryIdentity(command.subject.libraryID))
         : binding?.identities.find((entry) => entry.libraryID === prepared.target.libraryID);
       if (
         !identity ||
@@ -1049,7 +1125,7 @@ export class LibraryOperations {
       let details = prepared.details ?? null;
       const historyBytes = historyPreviewBytes(details);
       if (
-        (command.source && command.capability !== METRICS_WRITE) ||
+        (command.source && command.capability !== NOTEBOOK_WRITE) ||
         previewBytes + historyBytes > BATCH_PREVIEW_BYTES
       )
         details = withoutHistoryPreview(details);
@@ -1064,15 +1140,13 @@ export class LibraryOperations {
           identifiers.add(key);
         }
       }
-      const guardedNote = itemNoteEffect(capability, details) === 'edit';
-      const changesReview =
-        details &&
-        'metrics' in details &&
-        metricsReviewChanged(details.metrics.beforeTags, details.metrics.afterTags);
+      const guardedNote =
+        itemNoteEffect(capability, details) === 'edit' &&
+        (capability.id !== NOTEBOOK_WRITE || !!command.source);
       const tier =
         identity.type === 'group' ||
         subjects[i]!.tier === 2 ||
-        changesReview ||
+        prepared.notebookNeedsReview ||
         (guardedNote && !this.ownsNote(client, prepared.target, identity, prepared.baseGuard))
           ? 2
           : 1;
@@ -1108,7 +1182,7 @@ export class LibraryOperations {
         row,
         preview,
         identifierMetadata: prepared.identifierMetadata,
-        metricsDefinitionGuard: prepared.metricsDefinitionGuard,
+        notebookDictionaryGuard: prepared.notebookDictionaryGuard,
       });
     }
     if (!independentTargets(work.map(({ row }) => row))) throw new BridgeError('INVALID_INPUT');
@@ -1149,6 +1223,8 @@ export class LibraryOperations {
     };
     this.makeRoom(next, work);
     const runnable = admitted.map(({ row }) => row);
+    if (client === NATIVE_NOTEBOOK_CLIENT && runnable.some((row) => !row.reverses && !this.canUndo(row)))
+      throw new BridgeError('BUSY');
     const automatic = runnable.length > 0 && !operatorUndo && this.canRunAutomatically(client, runnable);
     checkDeadline?.();
     this.replace(next);
@@ -1298,7 +1374,12 @@ export class LibraryOperations {
         log.batches.flatMap((batch) => {
           if (batch.state !== 'pending' || batch.expiresAt <= this.ports.now()) return [];
           const payload = this.pendingWork.get(batch.id);
-          if (!payload || payload.automatic) return [];
+          if (
+            !payload ||
+            payload.automatic ||
+            (log.client === NATIVE_NOTEBOOK_CLIENT && batch.items.some((item) => !item.reverses))
+          )
+            return [];
           try {
             if (batch.operatorUndo) this.checkOperatorTargets(batch.items);
             else this.authorized(batch.client, batch.items, payload.binding);
@@ -1368,6 +1449,7 @@ export class LibraryOperations {
             rows.some(
               (row) =>
                 row.tier === 1 &&
+                (row.capability !== NOTEBOOK_WRITE || row.reverses !== null) &&
                 itemNoteEffect(writeCapability(this.catalog, row.capability), row.details) === 'edit' &&
                 !this.ownsNote(batch.client, row.target, row.identity, row.baseGuard),
             )
@@ -1487,7 +1569,7 @@ export class LibraryOperations {
           undoState: undoState === 'available' && held.has(id) ? ('pending' as const) : undoState,
           failureCode,
           reverses,
-          ...(!details || 'replacement' in details || 'metrics' in details
+          ...(!details || 'replacement' in details || 'notebook' in details
             ? {}
             : {
                 details:

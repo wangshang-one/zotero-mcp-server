@@ -1,8 +1,6 @@
 /** Native state and inverses for Library tags and collections. */
 import { libraryChange, utf8Bytes } from './capability-catalog.sys.mjs';
 import { BridgeError } from './gateway-error.sys.mjs';
-import { DEFINITIONS_TAG, metricsTopicTag, reservedMetricsTag } from './metrics-codec.sys.mjs';
-import { NativeMetrics } from './metrics-native.sys.mjs';
 import type { LibraryItem } from './library-read-contract.sys.mjs';
 import type { Command, OperationLabels, PreparedChange } from './note-mutation.sys.mjs';
 import {
@@ -19,22 +17,10 @@ const mismatch = (): never => {
 };
 
 export class NativeLibraryChanges {
-  private readonly metrics: NativeMetrics;
-
   constructor(
     private readonly zotero: any,
     private readonly hash: (text: string) => string,
-  ) {
-    this.metrics = new NativeMetrics(zotero, hash);
-  }
-
-  private async protectMetricsTopic(item: any, tag: string, check: Check) {
-    if (!metricsTopicTag(tag) || !item?.isRegularItem() || item.deleted || item.parentID) return;
-    await item.loadDataType('childItems');
-    await item.reload(['childItems'], true);
-    check();
-    if ((await this.metrics.childNotes(item, check, true)).length) throw new BridgeError('FORBIDDEN');
-  }
+  ) {}
 
   private guard(value: unknown) {
     return this.hash(JSON.stringify(value));
@@ -177,7 +163,6 @@ export class NativeLibraryChanges {
     await this.activeItem(item, check);
     if (!reconcile) this.editable(item, target.libraryID);
     const tags = 'tag' in details;
-    if (!reconcile && tags && reservedMetricsTag(details.tag)) throw new BridgeError('FORBIDDEN');
     const supported = tags
       ? item.isRegularItem() || item.isNote() || item.isAttachment()
       : !item.parentID && (item.isRegularItem() || item.isNote() || item.isAttachment());
@@ -189,9 +174,6 @@ export class NativeLibraryChanges {
     await item.loadDataType(data);
     await item.reload([data], true);
     check();
-    if (!reconcile && tags && item.isNote() && this.tagType(item, DEFINITIONS_TAG) !== null)
-      throw new BridgeError('FORBIDDEN');
-    if (!reconcile && tags) await this.protectMetricsTopic(item, details.tag, check);
     if (phase === 'execute' && 'tag' in details && this.adds(row) && this.equivalentTag(item, details.tag))
       mismatch();
     const guard = tags
@@ -222,16 +204,6 @@ export class NativeLibraryChanges {
     if (command.source) {
       const { source } = command;
       if (!isLibraryChangeDetails(source.details) || !source.afterGuard) throw new BridgeError('FORBIDDEN');
-      if ('tag' in source.details) {
-        const { tag } = source.details;
-        if (reservedMetricsTag(tag)) throw new BridgeError('FORBIDDEN');
-        if (metricsTopicTag(tag))
-          await this.protectMetricsTopic(
-            await this.lookup(this.zotero.Items, source.target, check),
-            tag,
-            check,
-          );
-      }
       const row = { ...source, details: source.details, reverses: source.id };
       return {
         target: row.target,

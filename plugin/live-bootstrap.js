@@ -14,7 +14,16 @@ function shutdown() {
   return activeRun?.stop() ?? Promise.resolve();
 }
 function createRun(rootURI, previous) {
-  let host, source, transport, resource, disposeSettings, link, hostClosing, disposing, closing;
+  let host,
+    source,
+    transport,
+    resource,
+    disposeSettings,
+    disposeNotebookUI,
+    link,
+    hostClosing,
+    disposing,
+    closing;
   let stopping = false,
     cleanupFailed = false;
   const current = () => {
@@ -51,6 +60,8 @@ function createRun(rootURI, previous) {
       disposeSettings = undefined;
       safely(remove);
     }
+    safely(() => disposeNotebookUI?.());
+    disposeNotebookUI = undefined;
     safely(() => transport?.stop());
     if (host && !hostClosing) {
       hostClosing = Promise.resolve(safely(() => host.close()));
@@ -70,7 +81,11 @@ function createRun(rootURI, previous) {
           }
         }
         // Also owns the Notifier subscription if host construction failed halfway.
-        safely(() => source?.close());
+        try {
+          await source?.close();
+        } catch {
+          cleanupFailed = true;
+        }
         source = undefined;
         host = undefined;
         safely(() => resource?.setSubstitution('zotero-mcp-local', null));
@@ -145,25 +160,26 @@ function createRun(rootURI, previous) {
       'zotero-mcp-server-wangshang-one',
     );
     await wait(() => IOUtils.makeDirectory(directory, { ignoreExisting: true }));
+    const readStateText = async (path, max) => {
+      try {
+        const stat = await IOUtils.stat(path);
+        if (stat.type !== 'regular' || stat.size > max) throw new Error();
+        const bytes = await IOUtils.read(path, { maxBytes: max + 1 });
+        if (bytes.length > max) throw new Error();
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+      } catch (error) {
+        if (error.name === 'NotFoundError') return undefined;
+        throw error;
+      }
+    };
+    const writeStateText = (path, text) =>
+      IOUtils.writeUTF8(path, text, { tmpPath: path + '.tmp-' + id(), flush: true });
     const store = (name, max) => {
       const path = PathUtils.join(directory, name + '.json');
       let known;
       const load = async () => {
-        try {
-          const stat = await IOUtils.stat(path);
-          if (stat.type !== 'regular' || stat.size > max) throw new Error();
-          const bytes = await IOUtils.read(path, { maxBytes: max + 1 });
-          if (bytes.length > max) throw new Error();
-          const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-          known = text;
-          return JSON.parse(text);
-        } catch (error) {
-          if (error.name === 'NotFoundError') {
-            known = undefined;
-            return undefined;
-          }
-          throw error;
-        }
+        known = await readStateText(path, max);
+        return known === undefined ? undefined : JSON.parse(known);
       };
       return {
         load,
@@ -173,7 +189,7 @@ function createRun(rootURI, previous) {
           if (known !== expected) throw new Error('STATE_CHANGED');
           const text = JSON.stringify(value);
           if (new TextEncoder().encode(text).length > max) throw new Error();
-          await IOUtils.writeUTF8(path, text, { tmpPath: path + '.tmp-' + id(), flush: true });
+          await writeStateText(path, text);
           known = text;
         },
       };
@@ -221,11 +237,19 @@ function createRun(rootURI, previous) {
     );
     const { AddonManager } = ChromeUtils.importESModule('resource://gre/modules/AddonManager.sys.mjs'),
       { NetUtil } = ChromeUtils.importESModule('resource://gre/modules/NetUtil.sys.mjs');
+    const notebookIndexPath = PathUtils.join(directory, 'notebook-index.json');
     source = new NativeLibraryReader(Zotero, {
       hash,
       stat: (path) => IOUtils.stat(path),
       read: (path, options) => IOUtils.read(path, options),
       yield: () => Zotero.Promise.delay(0),
+      schedule: runtime.schedule,
+      notebookIndex: {
+        profile: identity.instanceId,
+        now: runtime.now,
+        read: (max) => readStateText(notebookIndexPath, max),
+        write: (text) => writeStateText(notebookIndexPath, text),
+      },
     });
     current();
     const serviceStore = store('service', 2048),
@@ -285,6 +309,10 @@ function createRun(rootURI, previous) {
     });
     if ((await wait(() => serviceStore.load()))?.enabled === true) await wait(available);
     await wait(() => host.initialize());
+    disposeNotebookUI = source.startNotebook((parent, note) =>
+      host.operations.markNotebookReviewed(parent, note),
+    );
+    host.backend.notebookDiagnostics = () => source.notebookDiagnostics();
     const setEnabled = host.backend.setServiceEnabled;
     host.backend.setServiceEnabled = async (enabled) => {
       current();
