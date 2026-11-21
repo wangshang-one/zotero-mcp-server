@@ -84,3 +84,10 @@ Short, numbered and dated. A later decision may supersede an earlier one; the ea
     Index (revised 2026-11-21 with the user): persisted in the add-on state directory as a rebuildable cache, updated incrementally at start and from Notifier events; full rebuild only on a missing or corrupt file, a format or rules version change, or a new environment; survives add-on upgrades and reinstalls.
 
     **Index reconciliation (2026-11-21).** As an exception to decision 2's JS API rule, the index uses read-only queries through Zotero's DB API against `items`, `itemNotes` and `deletedItems`. This checks cached IDs and locates changed notes without loading every note body. Zotero may change its internal schema. Any metadata query error disables these queries for the session and triggers a full rebuild through Zotero Search and the item API.
+
+23. **2026-11-21: One overall review status per AI Notebook (refines decision 22).** After native acceptance the user found per-result and per-section statuses too much work. Agreed design:
+    - A note has one status line directly after the first line `AI Notebook · v1`: `Status: unreviewed` or `Status: reviewed` (the aliases ok, ✓, √ and 已审核 still count as reviewed). The `status` row in Key Parameters and the `Status:` line under each section are removed.
+    - The status column shows blank (no notebook), yellow (unreviewed) or green (reviewed) from that single line.
+    - When the AI writes new content into a reviewed note, the status returns to `unreviewed` automatically. The AI can never set `reviewed`.
+    - Right-click **Mark all reviewed** sets the single status on the selected items; **Refresh review state** stays.
+    - Existing v1 notes with the old per-part statuses must still read correctly (migration or tolerant parsing is part of the work package).
