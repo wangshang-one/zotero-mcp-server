@@ -1,4 +1,4 @@
-/** Synthetic host only. Persistent service consent is separate from session pause
+/** Persistent service consent is separate from session pause
  * and source/client grants. These controls are never exposed over the bridge. */
 export type ServiceConfig = { schemaVersion: 1; instanceId: string; enabled: boolean };
 export interface ServiceConfigStore {
@@ -12,11 +12,18 @@ export interface ServicePorts {
   stopListening(): void;
 }
 export class ServiceControlError extends Error {
-  constructor() {
-    super('SERVICE_CONTROL_UNAVAILABLE');
+  constructor(code: 'SERVICE_CONTROL_UNAVAILABLE' | 'RE_PAIR_REQUIRED' = 'SERVICE_CONTROL_UNAVAILABLE') {
+    super(code);
   }
 }
 export function validateServiceConfig(value: unknown, instanceId: string): ServiceConfig {
+  if (
+    value &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    (!('schemaVersion' in value) || value.schemaVersion !== 1)
+  )
+    throw new ServiceControlError('RE_PAIR_REQUIRED');
   if (
     !/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(instanceId) ||
     !value ||
@@ -57,11 +64,11 @@ export class ServiceControl {
     if (actual.enabled !== enabled) throw new ServiceControlError();
     this.enabled = enabled;
   }
-  private async fail() {
+  private async fail(error = new ServiceControlError()) {
     this.faulted = true;
     this.ports.stopListening();
     await this.ports.pause().catch(() => {});
-    throw new ServiceControlError();
+    throw error;
   }
   private async start(epoch: number) {
     if (this.closed || epoch !== this.epoch) return;
@@ -82,8 +89,8 @@ export class ServiceControl {
         if (loaded === undefined) await this.persist(false);
         else this.enabled = validateServiceConfig(loaded, this.instanceId).enabled;
         if (this.enabled) await this.start(this.epoch);
-      } catch {
-        await this.fail();
+      } catch (error) {
+        await this.fail(error instanceof ServiceControlError ? error : undefined);
       }
     });
   }

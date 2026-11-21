@@ -161,15 +161,6 @@ for (const [name, version] of Object.entries(expected)) {
   if (!licenses.length) throw new Error('MISSING_LICENSE');
   dependencies.push({ name, version, declaredLicense: pkg.license, integrity: locked.integrity, licenses });
 }
-const { validateCredentialPackage } = await import('../dist/src/credential-helper.js');
-const binary = await plain(join(root, 'dist/native/credential-helper-v1.exe')),
-  manifest = await plain(join(root, 'dist/native/credential-helper-v1.json')),
-  nativeSource = await plain(join(root, 'native/windows-credential-helper.cs'));
-validateCredentialPackage(manifest, binary);
-if (JSON.parse(manifest).sourceSha256 !== digest(nativeSource)) throw new Error('STALE_NATIVE_BUILD');
-add('bridge/dist/native/credential-helper-v1.exe', binary);
-add('bridge/dist/native/credential-helper-v1.json', manifest);
-add('audit/windows-credential-helper.cs', nativeSource);
 add(
   'bridge/package.json',
   Buffer.from(
@@ -195,7 +186,7 @@ for (const prefix of ['', 'bridge/', 'addon/']) {
     add(prefix + name, await plain(join(root, name)));
   await tree(join(root, 'licenses'), prefix + 'licenses');
 }
-for (const folder of ['src', 'shared', 'plugin', 'scripts', 'native', 'tests', 'docs'])
+for (const folder of ['src', 'shared', 'plugin', 'scripts', 'tests', 'docs'])
   await tree(join(root, folder), 'audit/source/' + folder, true);
 await tree(join(root, 'licenses'), 'audit/source/licenses');
 for (const name of [

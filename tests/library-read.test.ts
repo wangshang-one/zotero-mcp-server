@@ -394,7 +394,7 @@ test('strict queries and output reject identity injection, paths, invalid text m
     code('INVALID_OUTPUT'),
   );
 });
-test('schema5 default service/source off, persistent scope, no old approvals, no Tracker requirement or implicit group expansion', async () => {
+test('Version 1 default service/source off, persistent scope, no old approvals, no Tracker requirement or implicit group expansion', async () => {
   const f = hostFixture();
   try {
     await f.host.initialize();
@@ -415,7 +415,7 @@ test('schema5 default service/source off, persistent scope, no old approvals, no
         {
           operation: 'bridge.call',
           instanceId: f.instanceId,
-          bridgeVersion: 4,
+          bridgeVersion: 1,
           request: { operation: 'library.read', token: claim.token, query },
         },
         signal(),
@@ -437,9 +437,9 @@ test('schema5 default service/source off, persistent scope, no old approvals, no
       ),
       code('FORBIDDEN'),
     );
-    assert.equal(validateLibraryPairingSnapshot(f.pairingStore.value, f.instanceId).schemaVersion, 5);
+    assert.equal(validateLibraryPairingSnapshot(f.pairingStore.value, f.instanceId).schemaVersion, 1);
     const prior = { ...(f.pairingStore.value as any), schemaVersion: 4 };
-    assert.throws(() => validateLibraryPairingSnapshot(prior, f.instanceId));
+    assert.throws(() => validateLibraryPairingSnapshot(prior, f.instanceId), /RE_PAIR_REQUIRED/);
     const old = new LibraryPairingAuthority(f.instanceId, pairingRuntime, memoryStore(prior), f.host.gateway);
     await assert.rejects(old.initialize());
     await old.close();
@@ -448,6 +448,24 @@ test('schema5 default service/source off, persistent scope, no old approvals, no
   }
   assert.equal(f.listening(), false);
 });
+test('Library scope rejects the earlier version 1 format without saving', async () => {
+  const f = hostFixture();
+  const original = {
+    schemaVersion: 1,
+    instanceId: f.instanceId,
+    scope: { libraries: [1], notes: false, text: false },
+    identities: [f.source.identity(1)],
+  };
+  f.scopeStore.load = async () => original;
+  try {
+    await assert.rejects(f.host.initialize(), /RE_PAIR_REQUIRED/);
+    assert.equal(f.scopeStore.value, undefined);
+    assert.equal(f.listening(), false);
+  } finally {
+    await f.host.close();
+  }
+});
+
 test('Library bridge refuses other protocols and checks capabilities/instance strictly', () => {
   const id = '11111111-1111-4111-8111-111111111111';
   assert.ok('identity' in checkLibraryBridgeIdentity(libraryBridgeIdentity(id), id));
@@ -456,7 +474,6 @@ test('Library bridge refuses other protocols and checks capabilities/instance st
     { synthetic: true, bridgeVersion: 2, providerContractVersion: 3 },
     { bridgeVersion: 3, providerContractVersion: 4 },
     { bridgeVersion: 4, providerContractVersion: 4 },
-    { synthetic: true },
   ])
     assert.deepEqual(checkLibraryBridgeIdentity({ ...libraryBridgeIdentity(id), ...patch }, id), {
       error: 'INCOMPATIBLE_PROTOCOL',

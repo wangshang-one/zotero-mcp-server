@@ -9,7 +9,6 @@
     "node": ">=24.19 <25"
   },
   "scripts": {
-    "build:credentials": "node scripts/local-build.mjs credentials",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "tsc --noEmit && tsc -p plugin/tsconfig.json",

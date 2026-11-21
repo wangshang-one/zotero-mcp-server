@@ -1,10 +1,9 @@
-/** Portable Socket application contract (bridge 4, provider contract 5).
+/** Portable Socket application contract (version 1).
  * Independent of MCP and provider lifecycle revisions. */
 export type LibraryBridgeIdentity = {
-  synthetic: false;
   instanceId: string;
-  bridgeVersion: 4;
-  providerContractVersion: 5;
+  bridgeVersion: 1;
+  providerContractVersion: 1;
   capabilities: string[];
 };
 export type BridgeIdentity = LibraryBridgeIdentity;
@@ -16,10 +15,9 @@ export const libraryRequiredCapabilities = [
 ] as const;
 export function libraryBridgeIdentity(instanceId: string): LibraryBridgeIdentity {
   return {
-    synthetic: false,
     instanceId,
-    bridgeVersion: 4,
-    providerContractVersion: 5,
+    bridgeVersion: 1,
+    providerContractVersion: 1,
     capabilities: [...libraryRequiredCapabilities],
   };
 }
@@ -29,9 +27,6 @@ export function checkLibraryBridgeIdentity(
 ): { identity: LibraryBridgeIdentity } | { error: string } {
   if (
     !object(value) ||
-    Object.keys(value).sort().join(',') !==
-      'bridgeVersion,capabilities,instanceId,providerContractVersion,synthetic' ||
-    typeof value.synthetic !== 'boolean' ||
     !Number.isSafeInteger(value.bridgeVersion) ||
     (value.bridgeVersion as number) < 1 ||
     !Number.isSafeInteger(value.providerContractVersion) ||
@@ -47,8 +42,10 @@ export function checkLibraryBridgeIdentity(
   )
     return { error: 'INVALID_RESPONSE' };
   if (value.instanceId !== expected) return { error: 'INSTANCE_MISMATCH' };
-  if (value.synthetic !== false || value.bridgeVersion !== 4 || value.providerContractVersion !== 5)
+  if (value.bridgeVersion !== 1 || value.providerContractVersion !== 1)
     return { error: 'INCOMPATIBLE_PROTOCOL' };
+  if (Object.keys(value).sort().join(',') !== 'bridgeVersion,capabilities,instanceId,providerContractVersion')
+    return { error: 'INVALID_RESPONSE' };
   if (libraryRequiredCapabilities.some((c) => !(value.capabilities as string[]).includes(c)))
     return { error: 'UNSUPPORTED_CAPABILITY' };
   return {

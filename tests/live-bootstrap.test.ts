@@ -18,6 +18,7 @@ async function fixture(
     settingsGate?: Promise<void>;
     hostFailure?: boolean;
     closeFailure?: boolean;
+    oldInstance?: boolean;
   } = {},
 ) {
   const counters = {
@@ -36,12 +37,18 @@ async function fixture(
     ready = deferred(),
     failed = deferred();
   const mappings = new Map<string, unknown>(),
-    notifications: string[] = [];
+    notifications: string[] = [],
+    alerts: string[] = [];
   const instance = '11111111-1111-4111-8111-111111111111';
+  const instancePath = 'profile/zotero-mcp-server-wangshang-one/instance.json';
   const files = new Map<string, string>([
     [
-      'profile/zotero-mcp-server-wangshang-one/instance.json',
-      JSON.stringify({ schemaVersion: 1, instanceId: instance }),
+      instancePath,
+      JSON.stringify({
+        ...(options.oldInstance ? {} : { format: 'zotero-mcp-instance' }),
+        schemaVersion: 1,
+        instanceId: instance,
+      }),
     ],
     [
       'profile/zotero-mcp-server-wangshang-one/service.json',
@@ -150,7 +157,8 @@ async function fixture(
         },
       },
       prompt: {
-        alert: () => {
+        alert: (_subject: unknown, _title: string, message: string) => {
+          alerts.push(message);
           counters.alerts++;
           failed.resolve();
         },
@@ -190,6 +198,8 @@ async function fixture(
     failed: failed.promise,
     mappings,
     notifications,
+    alerts,
+    instanceText: () => files.get(instancePath),
     zotero,
     start: () => {
       context.startup({ rootURI: 'generated://addon/' });
@@ -197,6 +207,17 @@ async function fixture(
     stop: () => context.shutdown() as Promise<void>,
   };
 }
+
+test('an earlier instance record requires re-pairing and is preserved', { timeout: 3000 }, async () => {
+  const f = await fixture({ oldInstance: true });
+  const original = f.instanceText();
+  f.start();
+  await f.failed;
+  await f.stop();
+  assert.equal(f.counters.hosts, 0);
+  assert.equal(f.instanceText(), original);
+  assert.match(f.alerts[0]!, /Re-pair required/);
+});
 
 test(
   'stopping product startup during directory I/O prevents late source construction',

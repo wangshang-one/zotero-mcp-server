@@ -16,7 +16,6 @@ export type Confirmation = {
   sources: SettingsSource[];
   expiresAt: number;
   libraryScope?: LibraryScope & { names: string[] };
-  libraryWrite?: boolean;
 };
 export type SettingsView = {
   enabled: boolean;
@@ -27,7 +26,6 @@ export type SettingsView = {
   sources: SettingsSource[];
   windowExpiresAt: number | null;
   session: { state: string; expiresAt: number } | null;
-  lastAccess: number | null;
   clients: {
     clientId: string;
     name: string;
@@ -35,7 +33,9 @@ export type SettingsView = {
     sources: SettingsSource[];
     libraryScope?: LibraryScope;
     libraryIdentities?: readonly LibraryIdentity[];
+    lastUsed: number | null;
     libraryWrite?: boolean;
+    libraryWriteStatus?: 'stale' | 'unavailable';
   }[];
   availability?: Partial<Record<SettingsSource, SettingsAvailability>>;
 };
@@ -53,8 +53,7 @@ export interface SettingsBackend {
   revoke(id: string): Promise<void>;
   libraryScope?(): { scope: LibraryScope; directory: LibraryDirectoryEntry[] };
   setLibraryScope?(scope: LibraryScope): Promise<void>;
-  libraryWriteEnabled?(): boolean;
-  setLibraryWriteEnabled?(value: boolean): Promise<void>;
+  setClientWrite?(client: string, enabled: boolean): Promise<void>;
   noteOperations?(): {
     id: string;
     client: string;
@@ -121,10 +120,7 @@ export function mountPreferences(
   const get = (id: string) => doc.getElementById('zmp-' + id)! as NativeElement;
   const localize = (element: Element, id: string, args?: object) => doc.l10n.setAttributes(element, id, args);
   // The static markup carries generic labels; specialize them for the Library and Tracker read sources.
-  localize(
-    root.querySelector('[data-l10n-id="zmp-synthetic-note"]')!,
-    backend.noteOperations ? 'zmp-local-access-note' : 'zmp-library-read-note',
-  );
+  localize(get('access-note'), backend.noteOperations ? 'zmp-local-access-note' : 'zmp-library-read-note');
   localize(root.querySelector('label[control="zmp-tracker"]')!, 'zmp-tracker-read-label');
   localize(get('service-enabled'), 'zmp-tracker-read-service-enabled');
   localize(get('reading'), 'zmp-tracker-read-reading');
@@ -132,7 +128,6 @@ export function mountPreferences(
   localize(get('sources-note'), 'zmp-library-read-sources-note');
   if (backend.noteOperations) {
     localize(root.querySelector('[data-l10n-id="zmp-service-note"]')!, 'zmp-local-service-note');
-    localize(get('library').querySelector('[value="write"]')!, 'zmp-note-write-level');
   }
   // Client history maintenance has no product backend; its review buttons stay disabled.
   localize(get('history-note'), 'zmp-tracker-read-history-unavailable');
@@ -141,7 +136,18 @@ export function mountPreferences(
     viewFailed = false;
   const dialogs = new Set<Window>(),
     listeners: (() => void)[] = [];
-  const rows = new Map<string, { row: Element; state: Element; sources: Element; revoke: NativeElement }>();
+  const rows = new Map<
+    string,
+    {
+      row: Element;
+      state: Element;
+      sources: Element;
+      lastUsed: Element;
+      writeStatus: HTMLElement;
+      write: NativeElement;
+      revoke: NativeElement;
+    }
+  >();
   let scopeKey = '',
     noteKey = '';
   const scopeRows = new Map<number, NativeElement>();
@@ -163,7 +169,6 @@ export function mountPreferences(
       get('service-enabled').checked = false;
       get('reading').checked = false;
       localize(get('interface'), 'zmp-state-unknown');
-      localize(get('access'), 'zmp-state-unknown');
       localize(get('pairing-state'), 'zmp-state-unknown');
       for (const [id] of controls) {
         get(id).value = '';
@@ -188,17 +193,8 @@ export function mountPreferences(
     get('reading').checked = view.running;
     get('reading').disabled = busy || !view.enabled || view.faulted || view.serviceFaulted;
     localize(get('interface'), view.listening ? 'zmp-tracker-read-listening' : 'zmp-not-listening');
-    localize(
-      get('access'),
-      view.lastAccess ? 'zmp-last-access' : 'zmp-no-access',
-      view.lastAccess ? { time: new Date(view.lastAccess).toLocaleTimeString() } : undefined,
-    );
     for (const [id, source] of controls) {
-      get(id).value = view.sources.includes(source)
-        ? source === 'zotero-library' && backend.libraryWriteEnabled?.()
-          ? 'write'
-          : 'read'
-        : 'off';
+      get(id).value = view.sources.includes(source) ? 'read' : 'off';
       get(id).disabled = busy || !view.running || view.faulted;
       get(id + '-status').hidden = !view.availability;
       if (view.availability) localize(get(id + '-status'), settingsSourceStatus(view, source));
@@ -207,7 +203,6 @@ export function mountPreferences(
       get('note-operations').hidden = false;
       const pending = backend.noteOperations(),
         signature = JSON.stringify(pending.map((row) => row.id));
-      get('library').querySelector('[value="write"]')?.removeAttribute('disabled');
       if (signature !== noteKey) {
         noteKey = signature;
         get('note-list').replaceChildren();
@@ -330,25 +325,32 @@ export function mountPreferences(
           sources = doc.createElementNS(html, 'span');
         state.classList.add('zmp-note');
         sources.classList.add('zmp-note');
-        details.append(state, sources);
+        const writeStatus = doc.createElementNS(html, 'span') as HTMLElement;
+        writeStatus.classList.add('zmp-note');
+        details.append(state, sources, writeStatus);
         const revoke = doc.createElementNS(xul, 'button') as NativeElement;
         localize(revoke, 'zmp-revoke');
         revoke.setAttribute('aria-describedby', name.id);
         revoke.addEventListener('command', () => confirmRevoke(client.clientId, client.name));
-        row.append(details, revoke);
+        const write = doc.createElementNS(xul, 'checkbox') as NativeElement;
+        write.id = 'zmp-client-write-' + client.clientId;
+        write.setAttribute('native', 'true');
+        write.setAttribute('aria-describedby', name.id);
+        localize(write, 'zmp-client-write');
+        write.addEventListener(
+          'command',
+          () => void action(() => backend.setClientWrite!(client.clientId, write.checked)),
+        );
+        const lastUsed = doc.createElementNS(html, 'span');
+        lastUsed.classList.add('zmp-note');
+        row.append(details, write, lastUsed, revoke);
         get('clients').append(row);
-        entry = { row, state, sources, revoke };
+        entry = { row, state, sources, lastUsed, write, writeStatus, revoke };
         rows.set(client.clientId, entry);
       }
-      localize(
-        entry.state,
-        client.libraryWrite
-          ? 'zmp-client-write-approved'
-          : client.state === 'active'
-            ? 'zmp-client-active'
-            : 'zmp-client-pending',
-        { id: client.clientId.slice(0, 8) },
-      );
+      localize(entry.state, client.state === 'active' ? 'zmp-client-active' : 'zmp-client-pending', {
+        id: client.clientId.slice(0, 8),
+      });
       localize(
         entry.sources,
         client.sources.length ? 'zmp-tracker-read-client-scopes' : 'zmp-client-no-scopes',
@@ -375,6 +377,24 @@ export function mountPreferences(
           text: scope.text ? 1 : 0,
         });
       }
+      entry.write.hidden =
+        !backend.setClientWrite || client.state !== 'active' || !client.libraryScope?.notes;
+      entry.write.checked = client.libraryWrite === true;
+      entry.writeStatus.hidden = !client.libraryWriteStatus;
+      if (client.libraryWriteStatus)
+        localize(
+          entry.writeStatus,
+          client.libraryWriteStatus === 'stale' ? 'zmp-client-write-stale' : 'zmp-client-write-unavailable',
+        );
+      entry.write.disabled =
+        busy ||
+        view.faulted ||
+        (!entry.write.checked && (!view.running || !client.sources.includes('zotero-library')));
+      localize(
+        entry.lastUsed,
+        client.lastUsed === null ? 'zmp-client-never-used' : 'zmp-client-last-used',
+        client.lastUsed === null ? undefined : { time: new Date(client.lastUsed).toLocaleString() },
+      );
       entry.revoke.disabled = busy || view.faulted;
     }
     if (view.faulted) message('store-error');
@@ -431,7 +451,8 @@ export function mountPreferences(
         'data-error-code',
         typeof code === 'string' && /^[A-Z_]{1,64}$/.test(code) ? code : 'ACTION_FAILED',
       );
-      message(code === 'PAIRING_INVALID' ? 'expired' : 'error');
+      if (code === 'NOTE_WRITE_GRANT_LIMIT') localize(get('feedback'), 'zmp-client-write-limit');
+      else message(code === 'PAIRING_INVALID' ? 'expired' : 'error');
     } finally {
       busy = false;
       render();
@@ -449,7 +470,7 @@ export function mountPreferences(
     const focused = doc.activeElement as NativeElement | null;
     const dialog = win.openDialog(
       dialogURL,
-      'zotero-mcp-synthetic-confirmation',
+      'zotero-mcp-confirmation',
       'chrome,centerscreen,resizable,dialog=no',
       args,
     );
@@ -527,11 +548,7 @@ export function mountPreferences(
   bind('service-enabled', () => backend.setServiceEnabled(get('service-enabled').checked));
   bind('reading', () => (get('reading').checked ? backend.resume() : backend.pause()));
   const sourcesChanged = async () => {
-    const selected = controls
-      .filter(([id]) => ['read', 'write'].includes(get(id).value))
-      .map(([, source]) => source);
-    const write = get('library').value === 'write';
-    if (backend.setLibraryWriteEnabled) await backend.setLibraryWriteEnabled(write);
+    const selected = controls.filter(([id]) => get(id).value === 'read').map(([, source]) => source);
     await backend.setSources(selected);
   };
   bind('tracker', sourcesChanged);
@@ -615,15 +632,6 @@ export async function mountConfirmation(
         notes: scope.notes ? 1 : 0,
         text: scope.text ? 1 : 0,
       });
-      doc.getElementById('zmp-confirm-sources')!.append(item);
-    }
-    if (args.snapshot.libraryWrite) {
-      doc.l10n.setAttributes(
-        doc.querySelector('[data-l10n-id="zmp-frozen-sources"]')!,
-        'zmp-note-frozen-scope',
-      );
-      const item = doc.createElementNS(html, 'li');
-      doc.l10n.setAttributes(item, 'zmp-note-write-approval');
       doc.getElementById('zmp-confirm-sources')!.append(item);
     }
   }

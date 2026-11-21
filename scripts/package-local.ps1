@@ -1,6 +1,7 @@
 param([Parameter(Mandatory=$true)][string]$NodeExe,[switch]$IncludeZip)
 $ErrorActionPreference='Stop'
-. "$PSScriptRoot\build-environment.ps1"
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Management\Microsoft.PowerShell.Management.psd1" -ErrorAction Stop
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1" -ErrorAction Stop
 $root=Split-Path -Parent $PSScriptRoot
 $result=(& $NodeExe (Join-Path $PSScriptRoot 'package-local.mjs'))|ConvertFrom-Json
 if($LASTEXITCODE -ne 0 -or -not $result.destination){throw 'Local package failed'}

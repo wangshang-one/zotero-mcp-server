@@ -21,7 +21,7 @@ export class LiveSocketClient extends LibraryReadSocketClient {
   }
   constructor(
     port: number,
-    private readonly liveBinding: { instanceId: string; bridgeVersion: 4 },
+    private readonly liveBinding: { instanceId: string; bridgeVersion: 1 },
     signal?: AbortSignal,
   ) {
     super(port, liveBinding, signal);

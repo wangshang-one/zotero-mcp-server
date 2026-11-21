@@ -2,7 +2,8 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { serveStdio } from '@modelcontextprotocol/server/stdio';
 import { liveWorkspace, liveConnectionSchema } from './live-workspace.js';
-import { PairingClient, PairingClientError, assertProfileProtocol } from './pairing-client.js';
+import { PairingClient, PairingClientError } from './pairing-client.js';
+import { CredentialStoreError } from './credential-store.js';
 import {
   LibraryReadSocketClient,
   librarySocketReader,
@@ -48,13 +49,24 @@ export function liveArguments(args: string[]) {
       command === 'pair'
         ? liveConnectionSchema.parse({
             schemaVersion: 1,
-            protocol: 'library-read-v5',
+            protocol: 'zotero-mcp-v1',
             instanceId: flags['--instance'],
             host: '127.0.0.1',
             port: Number(flags['--port']),
           })
         : undefined,
   };
+}
+export function createLiveServer(transport: LiveSocketClient, token: string, noteWrite: boolean) {
+  const server = createLibraryReadServer(
+    librarySocketReader(transport, token),
+    trackerLibrarySocketReader(transport, token),
+  );
+  if (noteWrite)
+    registerNoteTools(server, (operation, fields, signal) =>
+      transport.note(token, operation, fields, signal),
+    );
+  return server;
 }
 /** `openWorkspace` is a test seam; the product always uses liveWorkspace. */
 export async function runLive(args: string[], openWorkspace = liveWorkspace) {
@@ -67,7 +79,7 @@ export async function runLive(args: string[], openWorkspace = liveWorkspace) {
       if (!options.initial || profile) throw new PairingClientError('CONNECTION_MISSING');
       const probe = new LibraryReadSocketClient(options.initial.port, {
         instanceId: options.initial.instanceId,
-        bridgeVersion: 4,
+        bridgeVersion: 1,
       });
       await probe.verify(options.initial.instanceId);
       await workspace.connections.save(options.initial);
@@ -77,17 +89,10 @@ export async function runLive(args: string[], openWorkspace = liveWorkspace) {
       throw new PairingClientError('CONNECTION_EXISTS');
     const transport = new LiveSocketClient(connection.port, {
         instanceId: connection.instanceId,
-        bridgeVersion: 4,
+        bridgeVersion: 1,
       }),
-      client = new PairingClient(
-        connection.instanceId,
-        transport,
-        workspace.credentials,
-        workspace.profiles,
-        'library-read-v5',
-      );
+      client = new PairingClient(connection.instanceId, transport, workspace.credentials, workspace.profiles);
     if (profile) {
-      assertProfileProtocol(profile, 'library-read-v5');
       if (profile.instanceId !== connection.instanceId) throw new PairingClientError('INSTANCE_MISMATCH');
     }
     if (options.command === 'forget') {
@@ -149,12 +154,11 @@ export async function runLive(args: string[], openWorkspace = liveWorkspace) {
             connection.instanceId,
             new LiveSocketClient(
               connection.port,
-              { instanceId: connection.instanceId, bridgeVersion: 4 },
+              { instanceId: connection.instanceId, bridgeVersion: 1 },
               abort.signal,
             ),
             workspace.credentials,
             workspace.profiles,
-            'library-read-v5',
           );
           const active = await setup.complete(session);
           output({ state: active.state, clientId: active.clientId });
@@ -182,25 +186,15 @@ export async function runLive(args: string[], openWorkspace = liveWorkspace) {
       output({
         state: 'ready',
         instanceId: connection.instanceId,
-        protocol: 'library-read-v5',
+        protocol: 'zotero-mcp-v1',
         contentRead: false,
       });
       return;
     }
     await workspace.close();
-    const handle = serveStdio(
-      () => {
-        const server = createLibraryReadServer(
-          librarySocketReader(transport, token),
-          trackerLibrarySocketReader(transport, token),
-        );
-        registerNoteTools(server, (operation, fields, signal) =>
-          transport.note(token, operation, fields, signal),
-        );
-        return server;
-      },
-      { onerror: () => process.stderr.write('MCP_PROTOCOL_ERROR\n') },
-    );
+    const handle = serveStdio(() => createLiveServer(transport, token, status.noteWrite), {
+      onerror: () => process.stderr.write('MCP_PROTOCOL_ERROR\n'),
+    });
     process.once('SIGTERM', () => void handle.close());
     process.once('SIGINT', () => void handle.close());
   } finally {
@@ -214,7 +208,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     await runLive(process.argv.slice(2));
   } catch (error) {
     const code =
-      error instanceof PairingClientError
+      error instanceof PairingClientError || error instanceof CredentialStoreError
         ? error.code
         : error instanceof Error && error.name === 'ZodError'
           ? 'INVALID_CONFIGURATION'

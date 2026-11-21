@@ -82,6 +82,7 @@ test('malformed, future, foreign and expanded configuration is retained without 
     () => [],
     () => 'bad JSON shape',
     (valid: ServiceConfig) => ({ ...valid, schemaVersion: 2 }),
+    ({ schemaVersion: _schemaVersion, ...valid }: ServiceConfig) => valid,
     (valid: ServiceConfig) => ({ ...valid, instanceId: randomUUID() }),
     (valid: ServiceConfig) => ({ ...valid, enabled: 'true' }),
     (valid: ServiceConfig) => ({ ...valid, token: 'untrusted' }),
@@ -94,14 +95,21 @@ test('malformed, future, foreign and expanded configuration is retained without 
       writes++;
     };
     const service = f.create();
-    await assert.rejects(service.initialize(), /SERVICE_CONTROL_UNAVAILABLE/);
+    const expected =
+      invalid &&
+      typeof invalid === 'object' &&
+      !Array.isArray(invalid) &&
+      (!('schemaVersion' in invalid) || invalid.schemaVersion !== 1)
+        ? /RE_PAIR_REQUIRED/
+        : /SERVICE_CONTROL_UNAVAILABLE/;
+    await assert.rejects(service.initialize(), expected);
     assert.equal(writes, 0);
     assert.equal(f.state().starts, 0);
     assert.equal(service.view().serviceFaulted, true);
     await assert.rejects(service.setEnabled(true), /SERVICE_CONTROL_UNAVAILABLE/);
     await service.close();
   }
-  assert.throws(() => validateServiceConfig({}, 'bad-instance'), /SERVICE_CONTROL_UNAVAILABLE/);
+  assert.throws(() => validateServiceConfig({}, randomUUID()), /RE_PAIR_REQUIRED/);
 });
 
 test('configuration load, write-before/after and readback failures stop access until explicit reload', async () => {

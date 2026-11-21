@@ -101,14 +101,16 @@ function createRun(rootURI, previous) {
       current();
       await initialize();
     })
-    .catch(async () => {
+    .catch(async (error) => {
       const cancelled = stopping || activeRun !== run;
       await dispose().catch(() => {});
       if (!cancelled)
         Services.prompt.alert(
           null,
           'Zotero MCP Server',
-          'Local bridge initialization failed. Existing state was preserved. Check the selected port and reload the add-on. / 本地桥接初始化失败，原状态已保留。请检查端口并重新加载插件。',
+          error?.code === 'RE_PAIR_REQUIRED' || error?.message === 'RE_PAIR_REQUIRED'
+            ? 'Re-pair required. The saved Zotero MCP state uses a different format and was preserved. See LOCAL-INSTALL.md. / 需要重新配对。原状态已保留。请参阅 LOCAL-INSTALL.md。'
+            : 'Local bridge initialization failed. Existing state was preserved. Check the selected port and reload the add-on. / 本地桥接初始化失败，原状态已保留。请检查端口并重新加载插件。',
         );
     });
   async function initialize() {
@@ -179,14 +181,19 @@ function createRun(rootURI, previous) {
     const identityStore = store('instance', 2048);
     let identity = await wait(() => identityStore.load());
     if (identity === undefined) {
-      identity = { schemaVersion: 1, instanceId: id() };
+      identity = { format: 'zotero-mcp-instance', schemaVersion: 1, instanceId: id() };
       await wait(() => identityStore.save(identity));
-      if (JSON.stringify(await wait(() => identityStore.load())) !== JSON.stringify(identity))
-        throw new Error();
     }
     if (
-      Object.keys(identity).sort().join(',') !== 'instanceId,schemaVersion' ||
-      identity.schemaVersion !== 1 ||
+      identity &&
+      typeof identity === 'object' &&
+      'schemaVersion' in identity &&
+      (identity.schemaVersion !== 1 || identity.format !== 'zotero-mcp-instance')
+    )
+      throw new Error('RE_PAIR_REQUIRED');
+    if (
+      !identity ||
+      Object.keys(identity).sort().join(',') !== 'format,instanceId,schemaVersion' ||
       !/^[a-f0-9-]{36}$/.test(identity.instanceId)
     )
       throw new Error();

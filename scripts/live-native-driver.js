@@ -136,8 +136,8 @@ async function run() {
     await until('tracker-enabled', () => !el('open').disabled);
   } else {
     check(
-      'restart-restores-service-readwrite-policy-and-notes',
-      el('service-enabled').checked && el('library').value === 'write' && el('library-notes').checked,
+      'restart-restores-service-read-policy-and-notes',
+      el('service-enabled').checked && el('library').value === 'read' && el('library-notes').checked,
     );
   }
   const instance = JSON.parse(
@@ -186,11 +186,15 @@ async function run() {
           await until('approved', () => dialog.closed);
           break;
         }
-        case 'write':
-          el('library').value = 'write';
-          command('library');
-          await until('write-setting', () => el('library').value === 'write' && !el('library').disabled);
+        case 'write': {
+          if (!/^[a-f0-9-]{36}$/.test(input.clientId)) throw new Error('INVALID_CONTROL');
+          const id = 'client-write-' + input.clientId;
+          await until('write-switch-ready', () => el(id) && !el(id).hidden && !el(id).disabled);
+          el(id).checked = input.enabled === true;
+          command(id);
+          await until('write-setting', () => el(id).checked === input.enabled && !el(id).disabled);
           break;
+        }
         case 'approve-note':
         case 'cancel-note': {
           const button = () =>

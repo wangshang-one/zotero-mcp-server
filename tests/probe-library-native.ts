@@ -10,7 +10,7 @@ import { socketFrameRequest } from '../src/socket-transport.js';
 const run = path.resolve(process.argv[2]!),
   config = JSON.parse(await readFile(path.join(run, 'context.json'), 'utf8')),
   profile = path.join(run, 'profile');
-if (config.run !== run || config.syntheticOnly !== true || config.readV5 !== true)
+if (config.run !== run || config.generatedOnly !== true || config.readV1 !== true)
   throw Error('Invalid generated probe');
 const ready = JSON.parse(await readFile(path.join(profile, 'library-ready.json'), 'utf8')),
   checks: { name: string; passed: boolean }[] = [];
@@ -40,10 +40,10 @@ async function control(action: string) {
   }
   throw Error('Control timeout: ' + action);
 }
-const socket = new LibraryReadSocketClient(config.port, { instanceId: config.instanceId, bridgeVersion: 4 });
+const socket = new LibraryReadSocketClient(config.port, { instanceId: config.instanceId, bridgeVersion: 1 });
 let server: ReturnType<typeof createLibraryReadServer> | undefined, client: Client | undefined;
 try {
-  check('strict-read-bridge-4-5', (await socket.verify(config.instanceId)).providerContractVersion === 5);
+  check('strict-read-bridge-1', (await socket.verify(config.instanceId)).providerContractVersion === 1);
   check(
     'native-incompatible-version-before-any-credential',
     (

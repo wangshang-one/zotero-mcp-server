@@ -10,8 +10,8 @@ await mkdir(folder, { recursive: true });
 const centerID = 'zotero-mcp-server@wangshang-one',
   context = {
     schemaVersion: 1,
-    syntheticOnly: true,
-    readV5: true,
+    generatedOnly: true,
+    readV1: true,
     preferencesUI: true,
     run,
     runID: randomUUID(),

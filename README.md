@@ -11,7 +11,7 @@ MCP client ⇄ stdio ⇄ Node bridge (live-cli serve) ⇄ 127.0.0.1 socket (ZMP1
                                                                               └─ Citation Tracker read API (optional)
 ```
 
-The service and every source start disabled. The user enables them, pairs each client, and confirms every note change in Zotero. Details: [architecture](docs/architecture.md), [contract](docs/contract.md), [decisions](docs/decisions.md), [installation](docs/install.md).
+The service and every source start disabled. The user enables them, pairs each client, and can enable note writes per client in Zotero. Each note change requires native confirmation. Details: [architecture](docs/architecture.md), [contract](docs/contract.md), [decisions](docs/decisions.md), [installation](docs/install.md).
 
 ## Capabilities
 
@@ -21,11 +21,11 @@ The service and every source start disabled. The user enables them, pairs each c
 | Library notes | Create one child note or replace one note body (plain text, at most 2500 UTF-8 bytes); each change is confirmed in a native Zotero dialog. |
 | Citation Tracker | Read collected records, one record's details and its persisted citation edges. Reads never mark items read, change monitoring or go online. |
 
-The bridge registers 12 static MCP tools (`library_*`, `tracker_*`, three note tools). A visible tool is not a grant. Metadata edits, batch changes, merges, deletions, attachment replacement and Tracker writes are not available. An `unknown` note result must be checked by hand and never retried automatically.
+The bridge registers nine read tools. It adds three note tools when the client starts with an enabled note write grant. Zotero checks the current grant on every write request. Metadata edits, batch changes, merges, deletions, attachment replacement and Tracker writes are not available. An `unknown` note result must be checked by hand and never retried automatically.
 
 ## Requirements
 
-- Windows, Zotero 10.0.7, Windows .NET Framework 4.x (`csc.exe`, for building the credential helper) and Windows PowerShell 5.1.
+- Windows and Zotero 10.0.7. Windows PowerShell 5.1 checks token file ownership at runtime and creates the XPI and optional ZIP during local export.
 - Node.js 24.19 or a later 24.x (`.node-version` pins 24.19.0). On the development machine this is installed at `%LOCALAPPDATA%\Programs\nodejs-24.19.0`; prepend it to `PATH` for the current process only. Do not change the persistent `PATH` or the system Node (24.15 crashes in loopback tests).
 - Citation Tracker with the `tracker.read.api.v1` interface, only if the Tracker source is wanted.
 
@@ -39,7 +39,7 @@ npm.cmd ci --ignore-scripts
 npm.cmd run format:check  # checks Prettier formatting
 npm.cmd run typecheck     # TypeScript sources and tests, plus checkJs over the shipped plugin JavaScript
 npm.cmd test              # builds dist/ and runs the Node regression suite (no Zotero, no system credentials)
-npm.cmd run export:local  # checks the environment, builds, builds the credential helper and packages
+npm.cmd run export:local  # builds the bridge and packages the local delivery
 node scripts/verify-local.mjs <delivery directory> <trusted manifest SHA-256>
 ```
 

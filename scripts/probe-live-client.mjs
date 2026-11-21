@@ -142,7 +142,7 @@ try {
       Object.values(generated.servers)[0].args[0] === cli && !JSON.stringify(generated).includes('token'),
     );
     const reader = await connect(old.id);
-    check('packaged-stdio-twelve-static-tools', (await reader.listTools()).tools.length === 12);
+    check('packaged-stdio-nine-read-tools', (await reader.listTools()).tools.length === 9);
     check(
       'real-vscode-local-delivery-read-and-restart',
       (await probeLiveVSCode(run, generated, ready.parent.libraryID)).passed,
@@ -203,31 +203,13 @@ try {
       'actual-tracker-production-empty-snapshot-readable',
       !tracker.isError && !!tracker.structuredContent,
     );
-    check(
-      'read-client-cannot-prepare-note',
-      (
-        await call(reader, 'library_prepare_note', {
-          kind: 'create',
-          parent: ready.parent,
-          text: 'Generated denied',
-        })
-      ).isError === true,
-    );
-    await control('write');
-    check(
-      'source-write-setting-does-not-elevate-existing-client',
-      (
-        await call(reader, 'library_prepare_note', {
-          kind: 'create',
-          parent: ready.parent,
-          text: 'Generated still denied',
-        })
-      ).isError === true,
-    );
     const writerProfile = await pair();
     metadata.profiles.push(writerProfile);
     await writeFile(metadataPath, JSON.stringify(metadata));
+    await control('write', { clientId: writerProfile.clientId, enabled: true });
     const writer = await connect(writerProfile.id);
+    check('writer-sees-twelve-tools', (await writer.listTools()).tools.length === 12);
+    check('other-client-still-sees-nine-tools', (await reader.listTools()).tools.length === 9);
     const one = await prepared(writer, {
       kind: 'create',
       parent: ready.parent,
@@ -333,10 +315,10 @@ try {
     );
     for (const client of clients) await client.close();
     clients.length = 0;
-    const { WindowsCredentialProbeStore } = await import('../dist/src/credential-store.js');
+    const { FileCredentialStore } = await import('../dist/src/credential-store.js');
     const secrets = [];
     for (const row of metadata.profiles) {
-      const value = await new WindowsCredentialProbeStore('zotero-mcp-server-wangshang-one-' + row.id).get(
+      const value = await new FileCredentialStore(join(state, 'client-' + row.id)).get(
         'c-' + row.clientId.replaceAll('-', ''),
       );
       assert.match(value, /^[a-f0-9]{64}$/);
@@ -381,18 +363,16 @@ try {
     for (const row of metadata.profiles) {
       const result = await invoke(['forget', ...args(row.id)]);
       check(
-        'precise-os-credential-cleanup-' + row.id.slice(0, 8),
+        'precise-credential-file-cleanup-' + row.id.slice(0, 8),
         result.code === 0 && JSON.parse(result.stdout).hostRevocationRequired === true,
       );
     }
     for (const row of metadata.profiles)
       check(
-        'os-credential-verified-absent-' + row.id.slice(0, 8),
-        !(
-          await new WindowsCredentialProbeStore('zotero-mcp-server-wangshang-one-' + row.id).inspect(
-            'c-' + row.clientId.replaceAll('-', ''),
-          )
-        ).found,
+        'credential-file-verified-absent-' + row.id.slice(0, 8),
+        !(await new FileCredentialStore(join(state, 'client-' + row.id)).get(
+          'c-' + row.clientId.replaceAll('-', ''),
+        )),
       );
   }
   await control('finish');

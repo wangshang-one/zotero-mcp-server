@@ -156,9 +156,10 @@ export class LibraryReadGateway {
   }
   /** Trusted mutation coordinator needs the same effective, identity-pinned
    * read scope. This is not an authorization or registration route. */
-  mutationBinding(client: string, item: { libraryID: number; key: string }): LibraryBinding {
-    const access = this.access(client, { kind: 'detail', item });
-    if (access.unavailable || !access.scope.notes) throw new BridgeError('FORBIDDEN');
+  mutationBinding(client: string, item?: { libraryID: number; key: string }): LibraryBinding {
+    const access = this.access(client, item ? { kind: 'detail', item } : { kind: 'libraries', limit: 1 });
+    if (access.unavailable || !access.scope.notes || !access.scope.libraries.length)
+      throw new BridgeError('FORBIDDEN');
     return libraryBinding(
       access.scope,
       access.grant.binding.identities.filter((pin) => access.scope.libraries.includes(pin.libraryID)),

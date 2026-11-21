@@ -11,8 +11,15 @@ const ready = (): SettingsView => ({
   sources: ['citation-tracker'],
   windowExpiresAt: null,
   session: null,
-  lastAccess: null,
-  clients: [{ clientId: 'generated', name: 'Generated', state: 'active', sources: ['citation-tracker'] }],
+  clients: [
+    {
+      clientId: 'generated',
+      name: 'Generated',
+      lastUsed: null,
+      state: 'active',
+      sources: ['citation-tracker'],
+    },
+  ],
   availability: { 'citation-tracker': 'ready' },
 });
 

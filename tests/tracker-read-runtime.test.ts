@@ -193,7 +193,7 @@ function runtimeFixture(limits: GatewayLimits = {}) {
     },
   };
 }
-test('contract 4 binding is exact, schema 5 consent defaults off and Tracker reads route only through the bridge 4 envelope', async () => {
+test('Tracker contract 1 is exact, consent defaults off and reads require the version 1 envelope', async () => {
   const f = runtimeFixture();
   const instance = f.source();
   f.connector.start();
@@ -244,12 +244,12 @@ test('contract 4 binding is exact, schema 5 consent defaults off and Tracker rea
     await assert.rejects(authority.openWindow(['citation-tracker']), code('FORBIDDEN'));
     await authority.setPolicy(['citation-tracker']);
     await authority.openWindow(['citation-tracker']);
-    const session = await authority.request('Generated contract4 client');
+    const session = await authority.request('Generated Tracker client');
     await authority.approve(session.sessionId);
     const claim = await authority.claim(session.sessionId, session.sessionSecret);
     await authority.activate(claim.token);
     const saved = validateLibraryPairingSnapshot(snapshot, id);
-    assert.equal(saved.schemaVersion, 5);
+    assert.equal(saved.schemaVersion, 1);
     assert.deepEqual(saved.clients[0]?.bindings, [trackerReadBinding]);
     const page = await f.gateway.trackerRead.query(claim.clientId, { kind: 'records', limit: 2 }, signal());
     assert.equal(page.data.kind, 'records');
@@ -274,7 +274,7 @@ test('contract 4 binding is exact, schema 5 consent defaults off and Tracker rea
       { error: 'INCOMPATIBLE_PROTOCOL' },
     );
     const response = await router.handle(
-      { operation: 'bridge.call', instanceId: id, bridgeVersion: 4, request },
+      { operation: 'bridge.call', instanceId: id, bridgeVersion: 1, request },
       signal(),
     );
     assert.ok('data' in response);
@@ -288,7 +288,7 @@ test('contract 4 binding is exact, schema 5 consent defaults off and Tracker rea
     const before = saves;
     await assert.rejects(
       new LibraryPairingAuthority(id, runtime, store, f.gateway).initialize(),
-      code('INVALID_STATE_STORE'),
+      code('RE_PAIR_REQUIRED'),
     );
     assert.equal(saves, before);
     f.gateway.close();

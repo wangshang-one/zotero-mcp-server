@@ -11,8 +11,14 @@ import {
 const uuid = z.string().uuid(),
   secret = z.string().regex(/^[a-f0-9]{64}$/);
 const status = z
-  .object({ instanceId: uuid, clientId: uuid, state: z.enum(['pending', 'active', 'invalid', 'revoked']) })
+  .object({
+    instanceId: uuid,
+    clientId: uuid,
+    state: z.enum(['pending', 'active', 'invalid', 'revoked']),
+    noteWrite: z.boolean(),
+  })
   .strict();
+
 const session = z
   .object({
     sessionId: uuid,
@@ -23,12 +29,12 @@ const session = z
   })
   .strict();
 
-/** Bridge 4 setup transport; never registered as MCP model-callable tools.
+/** Bridge setup transport; never registered as MCP model-callable tools.
  * Every request after bridge.hello is wrapped in the instance-bound envelope. */
 export class PairingSocketClient implements PairingTransport {
   constructor(
     private readonly port: number,
-    private readonly binding: { instanceId: string; bridgeVersion: 4 },
+    private readonly binding: { instanceId: string; bridgeVersion: 1 },
     private readonly defaultSignal?: AbortSignal,
   ) {}
   protected async call<T>(
@@ -52,7 +58,7 @@ export class PairingSocketClient implements PairingTransport {
   }
   async verify(instanceId: string, signal?: AbortSignal): Promise<BridgeIdentity> {
     const result = checkLibraryBridgeIdentity(
-      await this.call('bridge.hello', { instanceId, bridgeVersion: 4 }, z.unknown(), signal),
+      await this.call('bridge.hello', { instanceId, bridgeVersion: 1 }, z.unknown(), signal),
       instanceId,
     );
     if ('error' in result) throw new PairingError(result.error);

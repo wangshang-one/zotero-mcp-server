@@ -1,4 +1,4 @@
-/** Library contract 1, carried only by the explicit read bridge 4/provider 5.
+/** Library contract 1, carried only by the version 1 bridge.
  * Scope is a durable part of consent, never supplied by model arguments. */
 import { BridgeError } from './gateway-error.sys.mjs';
 export type LibraryItem = { libraryID: number; key: string };

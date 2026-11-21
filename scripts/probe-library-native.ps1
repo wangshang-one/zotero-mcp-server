@@ -6,7 +6,7 @@ function Check($name,$passed){$checks.Add(@{name=$name;passed=[bool]$passed});if
 function Owned-Hosts {if(-not $profile){return @()};@(Get-CimInstance Win32_Process -Filter "name='zotero.exe'"|Where-Object{$_.ExecutablePath -eq $ZoteroExe -and $_.CommandLine -and $_.CommandLine.Contains($profile)})}
 try{
   $context=(& $NodeExe (Join-Path $PSScriptRoot 'prepare-library-native.mjs'))|ConvertFrom-Json
-  if($LASTEXITCODE -ne 0 -or $context.syntheticOnly -ne $true -or $context.readV5 -ne $true){throw 'Invalid generated preparation'}
+  if($LASTEXITCODE -ne 0 -or $context.generatedOnly -ne $true -or $context.readV1 -ne $true){throw 'Invalid generated preparation'}
   $run=$context.run;$profile=Join-Path $run 'profile';$data=Join-Path $run 'data';$extensions=Join-Path $profile 'extensions'
   foreach($directory in @($profile,$data,$extensions)){[IO.Directory]::CreateDirectory($directory)|Out-Null}
   Save-Text (Join-Path $extensions $context.centerID) $context.folder

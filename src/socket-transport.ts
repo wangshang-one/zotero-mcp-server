@@ -1,5 +1,4 @@
-/** Common Node ZMP1 framing and loopback request transport. No synthetic
- * provider, host authority, credential or MCP tool initialization. */
+/** Common Node ZMP1 framing and loopback request transport. */
 import { connect } from 'node:net';
 import { BridgeError } from '../shared/gateway-error.sys.mjs';
 

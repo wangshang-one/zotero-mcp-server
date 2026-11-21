@@ -15,7 +15,7 @@ async function routed() {
     (client, query, readSignal) => f.gateway.libraryRead.query(client, query, readSignal),
   );
   const call = (request: object) =>
-    router.handle({ operation: 'bridge.call', instanceId: f.instanceId, bridgeVersion: 4, request }, signal);
+    router.handle({ operation: 'bridge.call', instanceId: f.instanceId, bridgeVersion: 1, request }, signal);
   return { f, router, signal, call };
 }
 
@@ -25,6 +25,7 @@ test('pairing routes never expose trusted approval, policies, client lists or re
     'pair.open',
     'pair.approve',
     'client.revoke',
+    'client.setWrite',
     'clients',
     'setPolicy',
     'stop',
@@ -82,28 +83,19 @@ test('network application routes enforce pending denial, frozen grants and revoc
   assert.deepEqual(await call(read), { error: 'NOT_ACTIVE' });
 });
 
-test('the retired synthetic query keeps its bridge 4 responses and never reads a source', async () => {
-  const { f, call } = await routed(),
-    { claim } = await f.claim();
-  await f.authority.activate(claim.token);
-  const query = { operation: 'query', token: claim.token, provider: 'synthetic.alpha' },
-    reads = { ...f.library.calls };
-  assert.deepEqual(await call(query), { error: 'FORBIDDEN' });
-  assert.deepEqual(await call({ ...query, provider: 'zotero-library' }), { error: 'INVALID_INPUT' });
-  assert.deepEqual(await call({ ...query, limit: 201 }), { error: 'INVALID_INPUT' });
-  assert.deepEqual(await call({ ...query, token: 'a'.repeat(64) }), { error: 'UNAUTHENTICATED' });
-  assert.deepEqual(await call({ ...query, extra: true }), { error: 'INVALID_INPUT' });
-  assert.deepEqual(f.library.calls, reads);
+test('the retired query operation is no longer routed', async () => {
+  const { call } = await routed();
+  assert.deepEqual(await call({ operation: 'query' }), { error: 'INVALID_OPERATION' });
 });
 
 test('profile-bound requests check instance and protocol before dispatch, and cannot nest bindings', async () => {
   const { f, router, signal } = await routed();
-  const binding = { instanceId: f.instanceId, bridgeVersion: 4 };
+  const binding = { instanceId: f.instanceId, bridgeVersion: 1 };
   assert.deepEqual(
     await router.handle({ operation: 'bridge.hello', ...binding }, signal),
     libraryBridgeIdentity(f.instanceId),
   );
-  for (const bridgeVersion of [1, 2, 3, 5]) {
+  for (const bridgeVersion of [2, 3, 4, 5]) {
     assert.deepEqual(await router.handle({ operation: 'bridge.hello', ...binding, bridgeVersion }, signal), {
       error: 'INCOMPATIBLE_PROTOCOL',
     });
@@ -148,7 +140,7 @@ test('router sanitizes even typed exceptions with an unknown code', async () => 
     throw new PairingError('PRIVATE_TOKEN_OR_PATH');
   };
   assert.deepEqual(
-    await router.handle({ operation: 'bridge.hello', instanceId: f.instanceId, bridgeVersion: 4 }, signal),
+    await router.handle({ operation: 'bridge.hello', instanceId: f.instanceId, bridgeVersion: 1 }, signal),
     { error: 'INTERNAL_ERROR' },
   );
 });

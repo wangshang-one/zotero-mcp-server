@@ -14,14 +14,15 @@ export type BoundClient<S extends string, B> = {
   policyRevision: number;
   expiresAt: number | null;
 };
-export type BoundSnapshot<S extends string, B, V extends 2 | 3 | 4 | 5> = {
+export type BoundSnapshot<S extends string, B, V extends 1> = {
   schemaVersion: V;
+  format: 'zotero-mcp-authority';
   instanceId: string;
   policyRevision: number;
   sources: S[];
   clients: BoundClient<S, B>[];
 };
-export interface BoundPairingStore<S extends string, B, V extends 2 | 3 | 4 | 5> {
+export interface BoundPairingStore<S extends string, B, V extends 1> {
   load(): Promise<unknown>;
   save(snapshot: BoundSnapshot<S, B, V>): Promise<void>;
 }
@@ -48,11 +49,7 @@ type Session<S extends string, B> = {
   expiresAt: number;
   lastPoll: number;
 };
-export interface PairingRules<
-  S extends string,
-  B extends { readonly providerId: string },
-  V extends 2 | 3 | 4 | 5,
-> {
+export interface PairingRules<S extends string, B extends { readonly providerId: string }, V extends 1> {
   readonly schemaVersion: V;
   readonly defaultSources: readonly S[];
   sources(value: unknown, allowEmpty?: boolean): value is S[];
@@ -72,18 +69,11 @@ function keys(value: Record<string, unknown>, expected: string) {
 function copy<T>(value: T): T {
   return JSON.parse(JSON.stringify(value)) as T;
 }
-function snapshotContents(value: unknown): string {
-  return JSON.stringify(value, (_key, entry: unknown) =>
-    object(entry)
-      ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
-      : entry,
-  );
-}
 function validateSnapshot(
   value: unknown,
   instanceId: string,
   rules: Pick<
-    PairingRules<string, { readonly providerId: string }, 2 | 3 | 4 | 5>,
+    PairingRules<string, { readonly providerId: string }, 1>,
     'schemaVersion' | 'sources' | 'binding'
   >,
 ): unknown {
@@ -91,8 +81,14 @@ function validateSnapshot(
     throw new PairingError('INVALID_STATE_STORE');
   };
   if (
+    object(value) &&
+    Object.hasOwn(value, 'schemaVersion') &&
+    (value.schemaVersion !== rules.schemaVersion || value.format !== 'zotero-mcp-authority')
+  )
+    throw new PairingError('RE_PAIR_REQUIRED');
+  if (
     !object(value) ||
-    !keys(value, 'schemaVersion,instanceId,policyRevision,sources,clients') ||
+    !keys(value, 'format,schemaVersion,instanceId,policyRevision,sources,clients') ||
     value.schemaVersion !== rules.schemaVersion ||
     value.instanceId !== instanceId ||
     !uuid.test(instanceId) ||
@@ -147,7 +143,7 @@ function validateSnapshot(
 export function validateBoundPairingSnapshot<
   S extends string,
   B extends { readonly providerId: string },
-  V extends 2 | 3 | 4 | 5,
+  V extends 1,
 >(value: unknown, instanceId: string, rules: PairingRules<S, B, V>): BoundSnapshot<S, B, V> {
   return validateSnapshot(value, instanceId, rules) as BoundSnapshot<S, B, V>;
 }
@@ -155,7 +151,7 @@ export function validateBoundPairingSnapshot<
 export class VersionedPairingAuthority<
   S extends string,
   B extends { readonly providerId: string },
-  V extends 2 | 3 | 4 | 5,
+  V extends 1,
 > {
   private state!: BoundSnapshot<S, B, V>;
   private initialized = false;
@@ -239,9 +235,6 @@ export class VersionedPairingAuthority<
     const checked = validateBoundPairingSnapshot(next, this.instanceId, this.rules);
     try {
       await this.store.save(copy(checked));
-      const persisted = validateBoundPairingSnapshot(await this.store.load(), this.instanceId, this.rules);
-      if (snapshotContents(persisted) !== snapshotContents(checked))
-        throw new PairingError('INVALID_STATE_STORE');
       this.state = checked;
     } catch {
       this.storeFaulted = true;
@@ -262,6 +255,7 @@ export class VersionedPairingAuthority<
         loaded === undefined
           ? {
               schemaVersion: this.rules.schemaVersion,
+              format: 'zotero-mcp-authority' as const,
               instanceId: this.instanceId,
               policyRevision: 1,
               sources: [...this.rules.defaultSources],

@@ -1,6 +1,6 @@
 // Trusted native preferences registration for the generated Library probe host. No remote route.
 export async function registerLibrarySettings(config, rootURI, backend) {
-  if (config.syntheticOnly !== true || config.preferencesUI !== true || config.readV5 !== true)
+  if (config.generatedOnly !== true || config.preferencesUI !== true || config.readV1 !== true)
     throw new Error('INVALID_PROBE_CONFIG');
   const resourceName = 'zotero-mcp-library-read',
     disposers = new Set();

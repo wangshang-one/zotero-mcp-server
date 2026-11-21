@@ -12,7 +12,7 @@ import {
 export class LibraryReadSocketClient extends PairingSocketClient {
   constructor(
     port: number,
-    private readonly readBinding: { instanceId: string; bridgeVersion: 4 },
+    private readonly readBinding: { instanceId: string; bridgeVersion: 1 },
     signal?: AbortSignal,
   ) {
     super(port, readBinding, signal);

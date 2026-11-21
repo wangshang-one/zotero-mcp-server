@@ -14,8 +14,8 @@ import {
 } from '../src/pairing-client.js';
 import { libraryFixture } from './library-fixture.js';
 
-/** Product schema 5 authority snapshot (Library and Tracker read sources). */
-export type PairingSnapshot = BoundSnapshot<ReadSource, ReadBinding, 5>;
+/** Product schema 1 authority snapshot (Library and Tracker read sources). */
+export type PairingSnapshot = BoundSnapshot<ReadSource, ReadBinding, 1>;
 export function deferred() {
   let resolve!: () => void;
   const promise = new Promise<void>((done) => {
@@ -23,7 +23,7 @@ export function deferred() {
   });
   return { promise, resolve };
 }
-export class MemoryPairingStore implements BoundPairingStore<ReadSource, ReadBinding, 5> {
+export class MemoryPairingStore implements BoundPairingStore<ReadSource, ReadBinding, 1> {
   value: unknown;
   fault?: (next: PairingSnapshot) => 'before' | 'after' | undefined;
   beforeSave?: (next: PairingSnapshot) => Promise<void>;
@@ -104,13 +104,13 @@ export function bindingGateway(resolve: (source: ReadSource) => unknown) {
 }
 export function libraryPairing(
   instanceId: string,
-  store: BoundPairingStore<ReadSource, ReadBinding, 5>,
+  store: BoundPairingStore<ReadSource, ReadBinding, 1>,
   gateway: Gateway,
   now: () => number = Date.now,
 ) {
   return new LibraryPairingAuthority(instanceId, testPairingRuntime(now), store, gateway);
 }
-/** Live schema 5 authority over a generated Library source, with the Library source enabled. */
+/** Live schema 1 authority over a generated Library source, with the Library source enabled. */
 export async function pairingFixture() {
   let now = 0;
   const instanceId = randomUUID(),
@@ -124,7 +124,7 @@ export async function pairingFixture() {
   const authority = createAuthority();
   await authority.initialize();
   await authority.setPolicy(['zotero-library']);
-  const client = new PairingClient(instanceId, authority, credentials, profiles, 'library-read-v5');
+  const client = new PairingClient(instanceId, authority, credentials, profiles);
   const approved = async () => {
     await authority.openWindow(['zotero-library']);
     const session = await authority.request('IDE');

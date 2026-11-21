@@ -11,8 +11,8 @@ import { validateTrackerReadBinding, type TrackerReadBinding } from './tracker-r
 import type { Gateway } from './gateway-core.sys.mjs';
 export type ReadSource = 'zotero-library' | 'citation-tracker';
 export type ReadBinding = LibraryBinding | TrackerReadBinding;
-const rules: PairingRules<ReadSource, ReadBinding, 5> = {
-  schemaVersion: 5,
+const rules: PairingRules<ReadSource, ReadBinding, 1> = {
+  schemaVersion: 1,
   defaultSources: [],
   sources(value: unknown, allowEmpty = false): value is ReadSource[] {
     return (
@@ -36,12 +36,12 @@ const rules: PairingRules<ReadSource, ReadBinding, 5> = {
 export function validateLibraryPairingSnapshot(value: unknown, instance: string) {
   return validateBoundPairingSnapshot(value, instance, rules);
 }
-export class LibraryPairingAuthority extends VersionedPairingAuthority<ReadSource, ReadBinding, 5> {
+export class LibraryPairingAuthority extends VersionedPairingAuthority<ReadSource, ReadBinding, 1> {
   private retire: () => void;
   constructor(
     instance: string,
     runtime: PairingRuntime,
-    store: BoundPairingStore<ReadSource, ReadBinding, 5>,
+    store: BoundPairingStore<ReadSource, ReadBinding, 1>,
     gateway: Gateway,
   ) {
     let retired = false;

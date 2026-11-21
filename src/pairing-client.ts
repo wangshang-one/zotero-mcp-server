@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { CredentialStoreError } from './credential-store.js';
 import type { Claim, OwnStatus } from '../shared/pairing-core.sys.mjs';
 
 const uuid = z.string().uuid();
@@ -8,25 +9,18 @@ const profileFields = {
   credentialRef: z.string().regex(/^c-[a-f0-9]{32}$/),
   state: z.enum(['pending', 'active', 'invalid']),
 };
-const profileSchema = z.discriminatedUnion('schemaVersion', [
-  z.object({ schemaVersion: z.literal(1), ...profileFields }).strict(),
-  z
-    .object({ schemaVersion: z.literal(2), ...profileFields, protocol: z.literal('tracker-generated-v3') })
-    .strict(),
-  z
-    .object({ schemaVersion: z.literal(3), ...profileFields, protocol: z.literal('library-read-v5') })
-    .strict(),
-]);
+const profileSchema = z
+  .object({ schemaVersion: z.literal(1), format: z.literal('zotero-mcp-client'), ...profileFields })
+  .strict();
 export type ClientProfile = z.infer<typeof profileSchema>;
-export type ClientProtocol = 'legacy-v2' | 'tracker-generated-v3' | 'library-read-v5';
-export function assertProfileProtocol(profile: ClientProfile, protocol: ClientProtocol): void {
-  if (
-    profile.schemaVersion !==
-    (protocol === 'library-read-v5' ? 3 : protocol === 'tracker-generated-v3' ? 2 : 1)
-  )
-    throw new PairingClientError('PROFILE_PROTOCOL_MISMATCH');
-}
 export function validateClientProfile(value: unknown): ClientProfile {
+  if (
+    value &&
+    typeof value === 'object' &&
+    'schemaVersion' in value &&
+    (value.schemaVersion !== 1 || !('format' in value) || value.format !== 'zotero-mcp-client')
+  )
+    throw new PairingClientError('RE_PAIR_REQUIRED');
   const profile = profileSchema.parse(value);
   if (profile.credentialRef !== `c-${profile.clientId.replace(/-/g, '')}`)
     throw new PairingClientError('INVALID_PROFILE');
@@ -54,7 +48,12 @@ export class PairingClientError extends Error {
   }
 }
 const statusSchema = z
-  .object({ instanceId: uuid, clientId: uuid, state: z.enum(['pending', 'active', 'invalid', 'revoked']) })
+  .object({
+    instanceId: uuid,
+    clientId: uuid,
+    state: z.enum(['pending', 'active', 'invalid', 'revoked']),
+    noteWrite: z.boolean().optional(),
+  })
   .strict();
 
 /** Setup coordinator for explicitly bound protocols. It cannot approve its own pairing request. */
@@ -65,7 +64,6 @@ export class PairingClient {
     private readonly transport: PairingTransport,
     private readonly credentials: ClientCredentials,
     private readonly profiles: ClientProfileStore,
-    private readonly protocol: ClientProtocol = 'legacy-v2',
   ) {}
   private async exclusive<T>(action: () => Promise<T>): Promise<T> {
     if (this.busy) throw new PairingClientError('CLIENT_BUSY');
@@ -82,7 +80,7 @@ export class PairingClient {
       throw new PairingClientError('INVALID_PROFILE');
     return status;
   }
-  private async cleanup(profile: ClientProfile, removeCredential: boolean) {
+  private async cleanup(profile: ClientProfile, removeCredential: boolean, invalidate = true) {
     let failed = false;
     if (removeCredential)
       try {
@@ -91,11 +89,12 @@ export class PairingClient {
       } catch {
         failed = true;
       }
-    try {
-      await this.profiles.save({ ...profile, state: 'invalid' });
-    } catch {
-      failed = true;
-    }
+    if (invalidate)
+      try {
+        await this.profiles.save({ ...profile, state: 'invalid' });
+      } catch {
+        failed = true;
+      }
     if (failed) throw new PairingClientError('CLIENT_CLEANUP_REQUIRED');
   }
   complete(session: { sessionId: string; sessionSecret: string; clientId: string }): Promise<ClientProfile> {
@@ -140,15 +139,15 @@ export class PairingClient {
         throw new PairingClientError('PAIRING_RESTART_REQUIRED');
       }
       const profile = validateClientProfile({
-        ...(this.protocol !== 'legacy-v2'
-          ? { schemaVersion: this.protocol === 'library-read-v5' ? 3 : 2, protocol: this.protocol }
-          : { schemaVersion: 1 }),
+        schemaVersion: 1,
+        format: 'zotero-mcp-client',
         instanceId: this.instanceId,
         clientId: claim.clientId,
         credentialRef: `c-${claim.clientId.replace(/-/g, '')}`,
         state: 'pending',
       });
-      let owned = false;
+      let owned = false,
+        savingProfile = false;
       try {
         if ((await this.credentials.get(profile.credentialRef)) !== undefined)
           throw new Error('Credential reference already exists');
@@ -156,14 +155,16 @@ export class PairingClient {
         await this.credentials.put(profile.credentialRef, claim.token);
         if ((await this.credentials.get(profile.credentialRef)) !== claim.token)
           throw new Error('Readback mismatch');
+        savingProfile = true;
         await this.profiles.save(profile);
-      } catch {
+      } catch (error) {
         try {
           await this.transport.cancel(session.sessionId, session.sessionSecret);
         } catch {
           /* No activation was attempted. */
         }
-        if (owned) await this.cleanup(profile, true);
+        if (owned) await this.cleanup(profile, true, savingProfile);
+        if (error instanceof CredentialStoreError) throw error;
         throw new PairingClientError('CLIENT_SETUP_FAILED');
       }
       try {
@@ -195,11 +196,11 @@ export class PairingClient {
         await this.cleanup(profile, true);
         throw new PairingClientError('PAIRING_RESTART_REQUIRED');
       }
-      assertProfileProtocol(profile, this.protocol);
       let token: string | undefined;
       try {
         token = await this.credentials.get(profile.credentialRef);
-      } catch {
+      } catch (error) {
+        if (error instanceof CredentialStoreError) throw error;
         throw new PairingClientError('CLIENT_STORAGE_UNAVAILABLE');
       }
       if (token === undefined) {

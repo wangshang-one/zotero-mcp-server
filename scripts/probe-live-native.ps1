@@ -7,6 +7,13 @@ function Save($path,$body){[IO.File]::WriteAllText($path,$body,$utf8)}
 function Check($name,$passed){$checks.Add(@{name=$name;passed=[bool]$passed});if(-not $passed){throw "Check failed: $name"}}
 function Owned { @(Get-CimInstance Win32_Process -Filter "name='zotero.exe'"|Where-Object{$_.ExecutablePath -eq $zotero -and $_.CommandLine -and $_.CommandLine.Contains($profile)}) }
 foreach($directory in @($run,$profile,(Join-Path $profile 'extensions'),(Join-Path $run 'data'),(Join-Path $run 'driver'))){[IO.Directory]::CreateDirectory($directory)|Out-Null}
+# The generated client directory may inherit a shared checkout ACL.
+$stateRoot=Join-Path $run 'client-state'
+[IO.Directory]::CreateDirectory($stateRoot)|Out-Null
+$sid=[Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$icacls=Join-Path $env:SystemRoot 'System32\icacls.exe'
+& $icacls $stateRoot /inheritance:r /grant:r ('*'+$sid+':(OI)(CI)F') '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F'|Out-Null
+if($LASTEXITCODE -ne 0){throw 'Could not restrict generated client state ACL'}
 $context=@{schemaVersion=1;generatedOnly=$true;run=$run;runID=[guid]::NewGuid().ToString();delivery=$Delivery;trackerXpi=$TrackerXpi;port=$Port;locale=$UILocale;session=1}
 $context.deliveryManifestSha256=(Get-FileHash -LiteralPath (Join-Path $Delivery 'local-manifest.json') -Algorithm SHA256).Hash.ToLowerInvariant();$context.trackerXpiSha256=(Get-FileHash -LiteralPath $TrackerXpi -Algorithm SHA256).Hash.ToLowerInvariant();$context.driverSha256=(Get-FileHash -LiteralPath (Join-Path $PSScriptRoot 'live-native-driver.js') -Algorithm SHA256).Hash.ToLowerInvariant()
 Save (Join-Path $run 'context.json') ($context|ConvertTo-Json)

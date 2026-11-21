@@ -207,7 +207,7 @@ test('corrupt, foreign-instance and future state files never become an empty val
     const store = new MemoryPairingStore();
     store.value = value;
     const authority = libraryPairing(randomUUID(), store, bindingGateway(() => undefined).gateway);
-    await assert.rejects(authority.initialize(), /INVALID_STATE_STORE/);
+    await assert.rejects(authority.initialize(), /RE_PAIR_REQUIRED/);
     assert.deepEqual(store.value, value);
     assert.throws(() => authority.authorize('a'.repeat(64)), /SERVICE_UNAVAILABLE/);
   }

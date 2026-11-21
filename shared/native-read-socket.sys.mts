@@ -1,6 +1,4 @@
-/** Explicit read-bridge transport, separate from the frozen 4KiB synthetic
- * probe. ZMP1 framing, 4KiB input, 256KiB output, 8 connections, absolute 11s
- * deadline; loopback only. Native ports contain no business data or logger. */
+/** Bounded Zotero loopback transport. */
 import { createController } from './gateway-core.sys.mjs';
 export function createNativeReadSocket(ports: {
   component(contract: string, type: string): any;

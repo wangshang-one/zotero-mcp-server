@@ -1,16 +1,16 @@
-/** Explicit user-selected local state, disjoint from every synthetic profile. */
-import { mkdir, lstat, open, rename, unlink } from 'node:fs/promises';
+/** Explicit user-selected local state. */
+import { mkdir, lstat, open, rename, rmdir, unlink } from 'node:fs/promises';
 import { createServer, type Server } from 'node:net';
 import { join, resolve, parse, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { WindowsCredentialProbeStore } from './credential-store.js';
+import { FileCredentialStore } from './credential-store.js';
 import { validateClientProfile, PairingClientError, type ClientProfile } from './pairing-client.js';
 export const liveConnectionSchema = z
   .object({
     schemaVersion: z.literal(1),
-    protocol: z.literal('library-read-v5'),
+    protocol: z.literal('zotero-mcp-v1'),
     instanceId: z.string().uuid(),
     host: z.literal('127.0.0.1'),
     port: z.number().int().min(1024).max(65535),
@@ -35,8 +35,6 @@ export async function liveWorkspace(root: string, id: string) {
     if (!info.isDirectory() || info.isSymbolicLink()) throw new PairingClientError('INVALID_CONFIGURATION');
   }
   const directory = join(root, 'client-' + id);
-  await mkdir(directory, { recursive: true });
-  if ((await lstat(directory)).isSymbolicLink()) throw new PairingClientError('INVALID_CONFIGURATION');
   const pipe =
     '\\\\.\\pipe\\zotero-mcp-server-wangshang-one-' +
     createHash('sha256').update(directory.toLowerCase()).digest('hex');
@@ -54,6 +52,29 @@ export async function liveWorkspace(root: string, id: string) {
   const guard = () => {
     if (closed || faulted) throw new PairingClientError('STATE_STORE_UNAVAILABLE');
   };
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    await new Promise<void>((done) => lease.close(() => done()));
+  };
+  const credentials = new FileCredentialStore(directory);
+  let created = false;
+  try {
+    created = await mkdir(directory).then(
+      () => true,
+      (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EEXIST') throw error;
+        return false;
+      },
+    );
+    const info = await lstat(directory);
+    if (!info.isDirectory() || info.isSymbolicLink()) throw new PairingClientError('INVALID_CONFIGURATION');
+    await credentials.prepareDirectory(created);
+  } catch (error) {
+    if (created) await rmdir(directory).catch(() => {});
+    await close();
+    throw error;
+  }
   function store<T>(name: string, validate: (value: unknown) => T) {
     const path = join(directory, name + '.json');
     const load = async (): Promise<T | undefined> => {
@@ -71,6 +92,7 @@ export async function liveWorkspace(root: string, id: string) {
         );
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        if (error instanceof PairingClientError) throw error;
         throw new PairingClientError('INVALID_STATE_STORE');
       } finally {
         await file?.close();
@@ -111,20 +133,20 @@ export async function liveWorkspace(root: string, id: string) {
       },
     };
   }
-  const profiles = store('profile', (value) => {
-    const profile = validateClientProfile(value);
-    if (profile.schemaVersion !== 3) throw new Error();
-    return profile;
-  });
   return {
     directory,
-    profiles,
-    connections: store('connection', (value) => liveConnectionSchema.parse(value)),
-    credentials: new WindowsCredentialProbeStore('zotero-mcp-server-wangshang-one-' + id),
-    async close() {
-      if (closed) return;
-      closed = true;
-      await new Promise<void>((done) => lease.close(() => done()));
-    },
+    profiles: store('profile', validateClientProfile),
+    connections: store('connection', (value) => {
+      if (
+        value &&
+        typeof value === 'object' &&
+        'schemaVersion' in value &&
+        (value.schemaVersion !== 1 || !('protocol' in value) || value.protocol !== 'zotero-mcp-v1')
+      )
+        throw new PairingClientError('RE_PAIR_REQUIRED');
+      return liveConnectionSchema.parse(value);
+    }),
+    credentials,
+    close,
   };
 }

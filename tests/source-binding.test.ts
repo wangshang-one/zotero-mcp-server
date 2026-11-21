@@ -39,7 +39,7 @@ test('approved source bindings are persisted without credentials and restored af
   await f.authority.activate(claim.token);
   const before = JSON.stringify(f.store.value),
     saved = validateLibraryPairingSnapshot(f.store.value, f.instanceId);
-  assert.equal(saved.schemaVersion, 5);
+  assert.equal(saved.schemaVersion, 1);
   assert.equal(saved.clients[0]?.bindings[0]?.owner, libraryOwner);
   assert.equal(before.includes(claim.token), false);
   assert.equal(before.includes(session.sessionSecret), false);
@@ -232,7 +232,10 @@ test('old, incomplete, foreign and unreviewed binding snapshots fail without bei
     const before = JSON.stringify(store.value);
     const authority = libraryPairing(f.instanceId, store, bindingGateway(() => original).gateway);
     try {
-      await assert.rejects(authority.initialize(), /INVALID_STATE_STORE/);
+      await assert.rejects(
+        authority.initialize(),
+        value.schemaVersion === 4 ? /RE_PAIR_REQUIRED/ : /INVALID_STATE_STORE/,
+      );
       assert.equal(JSON.stringify(store.value), before);
     } finally {
       await authority.close();

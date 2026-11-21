@@ -1,4 +1,4 @@
-/** Explicit phase4 composition; no import-time service or source activation. */
+/** Explicit Library and Tracker composition; no import-time service or source activation. */
 import { Gateway, type GatewayRuntime } from './gateway-core.sys.mjs';
 import { LibraryPairingAuthority, type ReadSource, type ReadBinding } from './library-read-pairing.sys.mjs';
 import { PairingRouter } from './pairing-router.sys.mjs';
@@ -21,6 +21,7 @@ import {
 import type { PairingRuntime, BoundPairingStore } from './pairing-core.sys.mjs';
 import type { SettingsBackend } from './settings-ui.sys.mjs';
 export type LibraryScopeConfig = {
+  format: 'zotero-mcp-library-scope';
   schemaVersion: 1;
   instanceId: string;
   scope: LibraryScope;
@@ -31,16 +32,29 @@ export interface LibraryScopeStore {
   save(value: LibraryScopeConfig): Promise<void>;
 }
 export function validateLibraryScopeConfig(value: unknown, instanceId: string): LibraryScopeConfig {
-  const raw = exact(value, 'schemaVersion,instanceId,scope,identities');
-  if (raw.schemaVersion !== 1 || raw.instanceId !== instanceId) throw new Error('INVALID_LIBRARY_SCOPE');
+  if (
+    value &&
+    typeof value === 'object' &&
+    'schemaVersion' in value &&
+    (value.schemaVersion !== 1 || !('format' in value) || value.format !== 'zotero-mcp-library-scope')
+  )
+    throw new Error('RE_PAIR_REQUIRED');
+  const raw = exact(value, 'format,schemaVersion,instanceId,scope,identities');
+  if (raw.instanceId !== instanceId) throw new Error('INVALID_LIBRARY_SCOPE');
   const binding = libraryBinding(libraryScope(raw.scope), raw.identities as LibraryIdentity[]);
-  return { schemaVersion: 1, instanceId, scope: libraryScope(binding.scope), identities: binding.identities };
+  return {
+    format: 'zotero-mcp-library-scope',
+    schemaVersion: 1,
+    instanceId,
+    scope: libraryScope(binding.scope),
+    identities: binding.identities,
+  };
 }
 export function createLibraryReadHost(ports: {
   instanceId: string;
   runtime: GatewayRuntime;
   pairingRuntime: PairingRuntime;
-  pairingStore: BoundPairingStore<ReadSource, ReadBinding, 5>;
+  pairingStore: BoundPairingStore<ReadSource, ReadBinding, 1>;
   serviceStore: ServiceConfigStore;
   scopeStore: LibraryScopeStore;
   source: LibraryReadAPI;
@@ -49,6 +63,7 @@ export function createLibraryReadHost(ports: {
   startListening(): void;
   stopListening(): void;
   listening(): boolean;
+  canWriteNotes?(client: string): boolean;
   tracker?: {
     manager: NativeAddonManager;
     observers: NativeTrackerObservers;
@@ -87,8 +102,9 @@ export function createLibraryReadHost(ports: {
   let scope: LibraryScope = { libraries: [], notes: false, text: false },
     closed = false,
     faulted = false,
-    initialized = false,
-    lastAccess: number | null = null;
+    initialized = false;
+  const lastUsed = new Map<string, number>();
+  const recordUse = (client: string) => lastUsed.set(client, ports.runtime.now());
   let identities: readonly LibraryIdentity[] = [];
   let tail: Promise<void> = Promise.resolve(),
     closing: Promise<void> | undefined,
@@ -103,11 +119,10 @@ export function createLibraryReadHost(ports: {
     gateway.libraryRead.getBinding()?.scope ?? { libraries: [], notes: scope.notes, text: scope.text };
   const router = new PairingRouter(
     authority,
-    () => {
-      lastAccess = ports.runtime.now();
-    },
+    recordUse,
     (client, query, signal) => gateway.trackerRead.query(client, query, signal),
     (client, query, signal) => gateway.libraryRead.query(client, query, signal),
+    ports.canWriteNotes,
   );
   const setScope = (input: LibraryScope): Promise<void> => {
     const next = libraryScope(input);
@@ -132,19 +147,14 @@ export function createLibraryReadHost(ports: {
           return identity;
         });
         await ports.scopeStore.save({
+          format: 'zotero-mcp-library-scope',
           schemaVersion: 1,
           instanceId: ports.instanceId,
           scope: next,
           identities: pins,
         });
-        const saved = validateLibraryScopeConfig(await ports.scopeStore.load(), ports.instanceId);
-        if (
-          JSON.stringify(saved.scope) !== JSON.stringify(next) ||
-          JSON.stringify(saved.identities) !== JSON.stringify(pins)
-        )
-          throw new Error('STATE_STORE_UNAVAILABLE');
-        scope = saved.scope;
-        identities = saved.identities;
+        scope = next;
+        identities = pins;
         if (closed) return;
         updatePolicy();
         if (resume && service.view().enabled) await authority.resume();
@@ -168,13 +178,13 @@ export function createLibraryReadHost(ports: {
       ...service.view(),
       faulted: faulted || authority.settings().faulted,
       listening: ports.listening(),
-      lastAccess,
       clients: authority.settings().clients.map((client) => {
         const binding = authority
           .approvedBindings(client.clientId)
           .find((binding) => binding.providerId === 'zotero-library');
         return {
           ...client,
+          lastUsed: lastUsed.get(client.clientId) ?? null,
           ...(binding?.providerId === 'zotero-library'
             ? { libraryScope: libraryScope(binding.scope), libraryIdentities: binding.identities }
             : {}),
@@ -233,7 +243,10 @@ export function createLibraryReadHost(ports: {
     },
     approve: (id) => authority.approve(id),
     reject: (id) => authority.reject(id),
-    revoke: (id) => authority.revoke(id),
+    revoke: async (id) => {
+      await authority.revoke(id);
+      lastUsed.delete(id);
+    },
     libraryScope: () => ({ scope: libraryScope(visibleScope()), directory: ports.directory() }),
     setLibraryScope: setScope,
   };
@@ -244,6 +257,7 @@ export function createLibraryReadHost(ports: {
     router,
     backend,
     connector,
+    recordUse,
     async initialize() {
       if (closed || initialized) throw new Error('SERVICE_UNAVAILABLE');
       try {
@@ -253,13 +267,13 @@ export function createLibraryReadHost(ports: {
           const identity = ports.source.identity(ports.userLibraryID);
           if (!identity) throw new Error('PROVIDER_UNAVAILABLE');
           identities = [identity];
-          await ports.scopeStore.save({ schemaVersion: 1, instanceId: ports.instanceId, scope, identities });
-          const actual = validateLibraryScopeConfig(await ports.scopeStore.load(), ports.instanceId);
-          if (
-            JSON.stringify(actual.scope) !== JSON.stringify(scope) ||
-            JSON.stringify(actual.identities) !== JSON.stringify(identities)
-          )
-            throw new Error('STATE_STORE_UNAVAILABLE');
+          await ports.scopeStore.save({
+            format: 'zotero-mcp-library-scope',
+            schemaVersion: 1,
+            instanceId: ports.instanceId,
+            scope,
+            identities,
+          });
         } else {
           const current = validateLibraryScopeConfig(loaded, ports.instanceId);
           scope = current.scope;

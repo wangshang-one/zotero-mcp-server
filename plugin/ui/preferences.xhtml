@@ -3,7 +3,7 @@
   <html:link rel="stylesheet" href="chrome://zotero-mcp-library-read/content/ui/settings.css"/>
 </linkset>
 <vbox id="zmp-settings" class="main-section" onload="Zotero.__mcpTrackerSettings.attach(window)">
-  <html:p class="zmp-note" data-l10n-id="zmp-synthetic-note"/>
+  <html:p id="zmp-access-note" class="zmp-note"/>
   <groupbox aria-labelledby="zmp-service-title">
     <label><html:h2 id="zmp-service-title" data-l10n-id="zmp-service-title"/></label>
     <vbox class="indented-pref">
@@ -13,7 +13,6 @@
       <html:p id="zmp-interface" class="zmp-note" aria-live="polite"/>
       <checkbox id="zmp-reading" native="true" data-l10n-id="zmp-reading"/>
       <html:p class="zmp-note" data-l10n-id="zmp-pause-note"/>
-      <html:p id="zmp-access" class="zmp-note"/>
     </vbox>
   </groupbox>
   <groupbox id="zmp-note-operations" hidden="true">
@@ -29,7 +28,6 @@
         <menulist id="zmp-tracker" native="true" aria-describedby="zmp-tracker-status"><menupopup>
           <menuitem value="off" data-l10n-id="zmp-off"/>
           <menuitem value="read" data-l10n-id="zmp-read"/>
-          <menuitem value="write" disabled="true" data-l10n-id="zmp-write"/>
         </menupopup></menulist>
       </hbox>
       <html:p id="zmp-tracker-status" class="zmp-note" hidden="true" aria-live="polite"/>
@@ -38,7 +36,6 @@
         <menulist id="zmp-library" native="true" aria-describedby="zmp-library-status"><menupopup>
           <menuitem value="off" data-l10n-id="zmp-off"/>
           <menuitem value="read" data-l10n-id="zmp-read"/>
-          <menuitem value="write" disabled="true" data-l10n-id="zmp-write"/>
         </menupopup></menulist>
       </hbox>
       <html:p id="zmp-library-status" class="zmp-note" hidden="true" aria-live="polite"/>

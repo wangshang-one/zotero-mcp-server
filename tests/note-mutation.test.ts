@@ -67,8 +67,7 @@ function fixture() {
   const engine = new NoteMutations(ports);
   const ready = async () => {
     await engine.initialize();
-    await engine.setEnabled(true);
-    await engine.grant(client, binding);
+    await engine.setClientWrite(client, true, binding);
   };
   return {
     client,
@@ -105,12 +104,12 @@ test('notes reject unknown fields, invalid identities and oversized Unicode befo
     assert.throws(() => noteChange(value));
   assert.deepEqual(noteChange(change), change);
 });
-test('write default off, explicit new grants required; enabling does not elevate reads', async () => {
+test('write defaults off and must be enabled for each client', async () => {
   const f = fixture();
   await f.engine.initialize();
   await assert.rejects(f.engine.prepare(f.client, change, signal()), /FORBIDDEN/);
-  await f.engine.setEnabled(true);
-  await assert.rejects(f.engine.prepare(f.client, change, signal()), /FORBIDDEN/);
+  await f.engine.setClientWrite(f.client, true, binding);
+  await assert.rejects(f.engine.prepare(f.other, change, signal()), /FORBIDDEN/);
   assert.equal(f.attempts(), 0);
   await f.engine.close();
 });
@@ -158,12 +157,47 @@ test('source/client revocation blocks confirmed attempts', async () => {
   assert.equal(f.attempts(), 0);
   await f.engine.close();
 });
-test('turning write off clears grants, reenabling requires another native connection approval', async () => {
+test('pausing a client preserves its grant, blocks confirmed changes and leaves other writers alone', async () => {
   const f = fixture();
   await f.ready();
-  await f.engine.setEnabled(false);
-  await f.engine.setEnabled(true);
-  await assert.rejects(f.engine.prepare(f.client, change, signal()), /FORBIDDEN/);
+  await f.engine.setClientWrite(f.other, true, binding);
+  const row = await f.engine.prepare(f.client, change, signal());
+  await f.engine.confirm(row.operationId, f.client, true);
+  const prepared = await f.engine.prepare(f.client, change, signal());
+  const pause = f.engine.setClientWrite(f.client, false);
+  assert.equal(f.engine.canWrite(f.client), false);
+  await pause;
+  await assert.rejects(f.engine.execute(f.client, row.operationId, signal()), /FORBIDDEN/);
+  assert.equal((await f.engine.prepare(f.other, change, signal())).state, 'prepared');
+  assert.deepEqual(
+    (f.snapshot() as NoteLedger).grants.find((row) => row.client === f.client),
+    { client: f.client, binding, enabled: false },
+  );
+  await f.engine.setClientWrite(f.client, true, binding);
+  assert.equal((await f.engine.execute(f.client, row.operationId, signal())).state, 'cancelled');
+  assert.equal((await f.engine.status(f.client, prepared.operationId)).state, 'cancelled');
+  assert.equal(f.attempts(), 0);
+  await f.engine.setClientWrite(f.client, false);
+  await f.engine.close();
+  const next = new NoteMutations(f.ports);
+  await next.initialize();
+  assert.equal(next.granted(f.client), false);
+  assert.equal(next.granted(f.other), true);
+  await next.setClientWrite(f.client, true, binding);
+  assert.equal(next.granted(f.client), true);
+  await next.close();
+});
+test('the grant limit is explicit and revocation frees a slot without faulting the ledger', async () => {
+  const f = fixture();
+  await f.ready();
+  for (let i = 1; i < 128; i++) await f.engine.setClientWrite(randomUUID(), true, binding);
+  await assert.rejects(f.engine.setClientWrite(f.other, true, binding), {
+    message: 'NOTE_WRITE_GRANT_LIMIT',
+  });
+  assert.equal(f.engine.granted(f.client), true);
+  await f.engine.revokeClient(f.client);
+  await f.engine.setClientWrite(f.other, true, binding);
+  assert.equal(f.engine.granted(f.other), true);
   await f.engine.close();
 });
 test('restart expires unexecuted confirmations and retains committed results', async () => {
@@ -252,7 +286,7 @@ test('corrupt and future ledgers are preserved and refused', async () => {
           },
         },
       });
-    await assert.rejects(engine.initialize());
+    await assert.rejects(engine.initialize(), /RE_PAIR_REQUIRED/);
     assert.equal(writes, 0);
     await engine.close();
   }
@@ -349,11 +383,13 @@ test('creating a note loads its reserved native identity before parent/body sett
   await adapter.execute(change, preview, () => {});
   assert.equal(saved, 1);
 });
-test('composed native pairing explicitly grants only the new connection, not earlier readers', async () => {
+test('native per-client switch updates the current grant and tracks each successful client use', async () => {
   const f = hostFixture();
+  let time = 1000;
   let saved: unknown;
   const h = createNoteReadHost({
     ...f,
+    runtime: { ...f.runtime, now: () => time },
     noteStore: {
       async load() {
         return saved;
@@ -371,7 +407,7 @@ test('composed native pairing explicitly grants only the new connection, not ear
   });
   await h.initialize();
   await h.backend.setServiceEnabled(true);
-  await h.backend.setLibraryScope!({ libraries: [1], notes: true, text: false });
+  await h.backend.setLibraryScope!({ libraries: [1], notes: true, text: true });
   await h.backend.setSources(['zotero-library']);
   const pair = async () => {
     await h.backend.openPairing();
@@ -382,11 +418,55 @@ test('composed native pairing explicitly grants only the new connection, not ear
     await h.authority.activate(claim.token);
     return claim;
   };
-  const old = await pair();
-  await h.backend.setLibraryWriteEnabled(true);
-  assert.equal(h.notes.granted(old.clientId), false);
-  const current = await pair();
-  assert.equal(h.notes.granted(current.clientId), true);
-  assert.equal(h.notes.granted(old.clientId), false);
-  await h.close();
+  try {
+    const reader = await pair(),
+      writer = await pair();
+    const call = (request: object) =>
+      h.router.handle(
+        { operation: 'bridge.call', instanceId: f.instanceId, bridgeVersion: 1, request },
+        signal(),
+      );
+    const writable = async (token: string) =>
+      ((await call({ operation: 'client.status', token })) as { noteWrite: boolean }).noteWrite;
+    const lastUsed = (id: string) => h.backend.view().clients.find((row) => row.clientId === id)?.lastUsed;
+    assert.equal(await writable(reader.token), false);
+    assert.equal(await writable(writer.token), false);
+    assert.equal(lastUsed(reader.clientId), null);
+    assert.equal(lastUsed(writer.clientId), null);
+    await h.backend.setClientWrite(writer.clientId, true);
+    assert.equal(await writable(reader.token), false);
+    assert.equal(await writable(writer.token), true);
+    const read = await call({
+      operation: 'library.read',
+      token: reader.token,
+      query: { kind: 'libraries', limit: 1 },
+    });
+    assert.ok('data' in read);
+    time++;
+    assert.deepEqual(await call({ operation: 'note.prepare', token: reader.token, change }), {
+      error: 'FORBIDDEN',
+    });
+    assert.ok('operationId' in (await call({ operation: 'note.prepare', token: writer.token, change })));
+    assert.equal(lastUsed(reader.clientId), 1000);
+    assert.equal(lastUsed(writer.clientId), 1001);
+    await h.backend.setLibraryScope!({ libraries: [1], notes: true, text: false });
+    const writerView = () => h.backend.view().clients.find((row) => row.clientId === writer.clientId);
+    assert.equal(writerView()?.libraryWriteStatus, 'stale');
+    assert.equal(await writable(writer.token), false);
+    await h.backend.setClientWrite(writer.clientId, false);
+    assert.equal(await writable(writer.token), false);
+    assert.deepEqual(await call({ operation: 'note.prepare', token: writer.token, change }), {
+      error: 'FORBIDDEN',
+    });
+    await h.backend.setClientWrite(writer.clientId, true);
+    assert.equal(await writable(writer.token), true);
+    assert.equal(writerView()?.libraryWriteStatus, undefined);
+    assert.ok('operationId' in (await call({ operation: 'note.prepare', token: writer.token, change })));
+    await h.backend.revoke(writer.clientId);
+    assert.deepEqual((saved as NoteLedger).grants, []);
+    assert.equal(await writable(writer.token), false);
+    await assert.rejects(h.backend.setClientWrite(writer.clientId, true), /FORBIDDEN/);
+  } finally {
+    await h.close();
+  }
 });

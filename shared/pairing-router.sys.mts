@@ -6,7 +6,7 @@ import { validateTrackerReadQuery, type TrackerReadQuery } from './tracker-read-
 import { validateLibraryQuery, type LibraryQuery } from './library-read-contract.sys.mjs';
 
 type RoutingAuthority = Pick<
-  VersionedPairingAuthority<string, { readonly providerId: string }, 5>,
+  VersionedPairingAuthority<string, { readonly providerId: string }, 1>,
   'request' | 'sessionStatus' | 'claim' | 'cancel' | 'ownStatus' | 'activate'
 > & {
   identity(): BridgeIdentity;
@@ -14,11 +14,11 @@ type RoutingAuthority = Pick<
 };
 
 /** Bounded Socket application protocol, not a new MCP transport or OAuth flow.
- * Only the bridge 4 / provider contract 5 envelope is routed. */
+ * Only the version 1 envelope is routed. */
 export class PairingRouter {
   constructor(
     private readonly authority: RoutingAuthority,
-    private readonly readCompleted: () => void,
+    private readonly readCompleted: (client: string) => void,
     private readonly trackerRead: (
       client: string,
       query: TrackerReadQuery,
@@ -29,6 +29,7 @@ export class PairingRouter {
       query: LibraryQuery,
       signal: AbortSignal,
     ) => Promise<object>,
+    private readonly canWriteNotes: (client: string) => boolean = () => false,
   ) {}
   async handle(input: unknown, signal: AbortSignal): Promise<object> {
     return this.route(input, signal, false);
@@ -58,12 +59,6 @@ export class PairingRouter {
         if (bound) throw new PairingError('INVALID_INPUT');
         shape(['instanceId', 'bridgeVersion', ...(operation === 'bridge.call' ? ['request'] : [])]);
         const identity = this.authority.identity();
-        if (
-          identity.bridgeVersion !== 4 ||
-          identity.providerContractVersion !== 5 ||
-          identity.synthetic !== false
-        )
-          throw new PairingError('INCOMPATIBLE_PROTOCOL');
         if (value.bridgeVersion !== identity.bridgeVersion) throw new PairingError('INCOMPATIBLE_PROTOCOL');
         if (value.instanceId !== identity.instanceId) throw new PairingError('INSTANCE_MISMATCH');
         return operation === 'bridge.hello' ? identity : await this.route(value.request, signal, true);
@@ -75,7 +70,7 @@ export class PairingRouter {
         if (!principal.sources.includes('zotero-library')) throw new PairingError('FORBIDDEN');
         const result = await this.libraryRead(principal.clientId, validateLibraryQuery(value.query), signal);
         this.authority.authorize(token());
-        this.readCompleted();
+        this.readCompleted(principal.clientId);
         return result;
       }
       if (operation === 'tracker.read') {
@@ -88,7 +83,7 @@ export class PairingRouter {
           signal,
         );
         this.authority.authorize(token());
-        this.readCompleted();
+        this.readCompleted(principal.clientId);
         return result;
       }
       if (operation === 'pair.request') {
@@ -108,25 +103,11 @@ export class PairingRouter {
       }
       if (operation === 'client.status' || operation === 'client.activate') {
         shape(['token']);
-        return operation === 'client.status'
-          ? this.authority.ownStatus(token())
-          : await this.authority.activate(token());
-      }
-      if (operation === 'query') {
-        // Retired synthetic read. Bridge 4 still answers it exactly as before
-        // (validated, then never granted) until the protocol reset in Z1.
-        shape(['token', 'provider'], ['limit', 'cursor']);
-        this.authority.authorize(token());
-        if (
-          (value.provider !== 'synthetic.alpha' && value.provider !== 'synthetic.beta') ||
-          (value.limit !== undefined &&
-            (!Number.isInteger(value.limit) ||
-              (value.limit as number) < 1 ||
-              (value.limit as number) > 200)) ||
-          (value.cursor !== undefined && (typeof value.cursor !== 'string' || value.cursor.length > 100))
-        )
-          throw new PairingError('INVALID_INPUT');
-        throw new PairingError('FORBIDDEN');
+        const status =
+          operation === 'client.status'
+            ? this.authority.ownStatus(token())
+            : await this.authority.activate(token());
+        return { ...status, noteWrite: status.state === 'active' && this.canWriteNotes(status.clientId) };
       }
       throw new PairingError('INVALID_OPERATION');
     } catch (error) {

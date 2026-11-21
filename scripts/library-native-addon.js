@@ -34,7 +34,7 @@ async function run(rootURI) {
   await Zotero.initializationPromise;
   profile = Services.dirsvc.get('ProfD', Ci.nsIFile).path;
   config = JSON.parse(await IOUtils.readUTF8(PathUtils.join(profile, 'library-native.json')));
-  if (config.syntheticOnly !== true || config.readV5 !== true) return;
+  if (config.generatedOnly !== true || config.readV1 !== true) return;
   const checks = [],
     check = (name, passed) => {
       checks.push({ name, passed: !!passed });
@@ -608,9 +608,9 @@ async function run(rootURI) {
         }
         case 'finish':
           check(
-            'saved-independent-schema5',
+            'saved-independent-schema1',
             JSON.parse(await IOUtils.readUTF8(PathUtils.join(profile, 'library-authority.json')))
-              .schemaVersion === 5,
+              .schemaVersion === 1,
           );
           await shutdown();
           check(

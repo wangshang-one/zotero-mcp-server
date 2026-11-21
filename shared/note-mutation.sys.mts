@@ -51,8 +51,8 @@ export type NoteOperation = {
 export type NoteLedger = {
   schemaVersion: 1;
   instanceId: string;
-  enabled: boolean;
-  grants: { client: string; binding: LibraryBinding }[];
+  format: 'zotero-mcp-note-ledger';
+  grants: { client: string; binding: LibraryBinding; enabled: boolean }[];
   operations: NoteOperation[];
 };
 export interface NoteStore {
@@ -66,11 +66,16 @@ export interface NoteAdapter {
 const uuid = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
 function validate(value: unknown, instanceId: string): NoteLedger {
-  const raw = exact(value, 'schemaVersion,instanceId,enabled,grants,operations');
   if (
-    raw.schemaVersion !== 1 ||
+    value &&
+    typeof value === 'object' &&
+    'schemaVersion' in value &&
+    (value.schemaVersion !== 1 || !('format' in value) || value.format !== 'zotero-mcp-note-ledger')
+  )
+    throw new BridgeError('RE_PAIR_REQUIRED');
+  const raw = exact(value, 'format,schemaVersion,instanceId,grants,operations');
+  if (
     raw.instanceId !== instanceId ||
-    typeof raw.enabled !== 'boolean' ||
     !Array.isArray(raw.grants) ||
     raw.grants.length > 128 ||
     !Array.isArray(raw.operations) ||
@@ -78,9 +83,10 @@ function validate(value: unknown, instanceId: string): NoteLedger {
   )
     throw new BridgeError('STATE_STORE_UNAVAILABLE');
   const grants = raw.grants.map((value) => {
-    const row = exact(value, 'client,binding');
-    if (!uuid(row.client)) throw new BridgeError('STATE_STORE_UNAVAILABLE');
-    return { client: row.client, binding: validateLibraryBinding(row.binding) };
+    const row = exact(value, 'client,binding,enabled');
+    if (!uuid(row.client) || typeof row.enabled !== 'boolean')
+      throw new BridgeError('STATE_STORE_UNAVAILABLE');
+    return { client: row.client, binding: validateLibraryBinding(row.binding), enabled: row.enabled };
   });
   const operations = raw.operations.map((value) => {
     const row = exact(value, 'id,client,epoch,binding,change,preview,expiresAt,state', 'failureCode'),
@@ -132,7 +138,7 @@ function validate(value: unknown, instanceId: string): NoteLedger {
     new Set(operations.map((row) => row.id)).size !== operations.length
   )
     throw new BridgeError('STATE_STORE_UNAVAILABLE');
-  return { schemaVersion: 1, instanceId, enabled: raw.enabled, grants, operations };
+  return { schemaVersion: 1, format: 'zotero-mcp-note-ledger', instanceId, grants, operations };
 }
 export class NoteMutations {
   private value: NoteLedger;
@@ -142,6 +148,7 @@ export class NoteMutations {
   private closed = false;
   private ready = false;
   private queued = 0;
+  private readonly changing = new Map<string, symbol>();
   constructor(
     private readonly ports: {
       instanceId: string;
@@ -156,7 +163,7 @@ export class NoteMutations {
     this.value = {
       schemaVersion: 1,
       instanceId: ports.instanceId,
-      enabled: false,
+      format: 'zotero-mcp-note-ledger',
       grants: [],
       operations: [],
     };
@@ -182,14 +189,8 @@ export class NoteMutations {
       const snapshot = validate(this.value, this.ports.instanceId);
       if (new TextEncoder().encode(JSON.stringify(snapshot)).length > 1024 * 1024) throw new Error();
       await this.ports.store.save(snapshot);
-      if (
-        JSON.stringify(validate(await this.ports.store.load(), this.ports.instanceId)) !==
-        JSON.stringify(snapshot)
-      )
-        throw new Error();
     } catch {
       this.faulted = true;
-      this.value.enabled = false;
       throw new BridgeError('STATE_STORE_UNAVAILABLE');
     }
   }
@@ -206,14 +207,23 @@ export class NoteMutations {
       this.ready = true;
     });
   }
-  get enabled() {
-    return this.ready && !this.closed && !this.faulted && this.value.enabled;
+  private get available() {
+    return this.ready && !this.closed && !this.faulted;
   }
   granted(client: string) {
-    return this.value.grants.some((row) => row.client === client);
+    return this.available && this.value.grants.some((row) => row.client === client && row.enabled);
+  }
+  canWrite(client: string, binding?: LibraryBinding) {
+    return (
+      !this.changing.has(client) &&
+      this.granted(client) &&
+      (binding === undefined ||
+        JSON.stringify(this.value.grants.find((row) => row.client === client)?.binding) ===
+          JSON.stringify(binding))
+    );
   }
   private authorized(client: string, change: NoteChange, binding?: LibraryBinding) {
-    if (!this.enabled) throw new BridgeError('FORBIDDEN');
+    if (!this.canWrite(client)) throw new BridgeError('FORBIDDEN');
     const item = change.kind === 'create' ? change.parent : change.item,
       current = this.ports.access(client, item),
       grant = this.value.grants.find((row) => row.client === client);
@@ -226,26 +236,38 @@ export class NoteMutations {
       throw new BridgeError('FORBIDDEN');
     return current;
   }
-  /** Only native settings/pair confirmation call these, never Socket/MCP. */
-  setEnabled(enabled: boolean) {
-    if (!enabled) this.value.enabled = false;
+  /** Trusted settings rebind writes to the current effective Library scope. */
+  setClientWrite(client: string, enabled: boolean, binding?: LibraryBinding) {
+    return this.updateClientWrite(client, enabled ? 'enable' : 'pause', binding);
+  }
+  revokeClient(client: string) {
+    return this.updateClientWrite(client, 'revoke');
+  }
+  private updateClientWrite(client: string, action: 'enable' | 'pause' | 'revoke', binding?: LibraryBinding) {
+    const change = Symbol();
+    this.changing.set(client, change);
     return this.queue(async () => {
-      if (!this.ready) throw new BridgeError('STATE_STORE_UNAVAILABLE');
-      this.value.enabled = enabled;
-      if (!enabled) {
-        this.value.grants = [];
+      if (!this.available || !uuid(client)) throw new BridgeError('FORBIDDEN');
+      const grant = this.value.grants.find((row) => row.client === client);
+      if (action === 'enable') {
+        if (!binding?.scope.notes) throw new BridgeError('FORBIDDEN');
+        if (!grant && this.value.grants.length >= 128) throw new BridgeError('NOTE_WRITE_GRANT_LIMIT');
+        const current = validateLibraryBinding(binding);
+        if (grant) {
+          grant.binding = current;
+          grant.enabled = true;
+        } else this.value.grants.push({ client, binding: current, enabled: true });
+      } else {
+        if (!grant) return;
+        if (action === 'revoke') this.value.grants = this.value.grants.filter((row) => row !== grant);
+        else grant.enabled = false;
         for (const row of this.value.operations)
-          if (row.state === 'prepared' || row.state === 'approved') row.state = 'cancelled';
+          if (row.client === client && (row.state === 'prepared' || row.state === 'approved'))
+            row.state = 'cancelled';
       }
       await this.persist();
-    });
-  }
-  grant(client: string, binding: LibraryBinding) {
-    return this.queue(async () => {
-      if (!this.enabled || !uuid(client) || !binding.scope.notes) throw new BridgeError('FORBIDDEN');
-      this.value.grants = this.value.grants.filter((row) => row.client !== client);
-      this.value.grants.push({ client, binding: validateLibraryBinding(binding) });
-      await this.persist();
+    }).finally(() => {
+      if (this.changing.get(client) === change) this.changing.delete(client);
     });
   }
   prepare(client: string, input: unknown, signal: AbortSignal) {
@@ -294,9 +316,11 @@ export class NoteMutations {
     };
   }
   pending() {
-    if (!this.enabled) return [];
+    if (!this.available) return [];
     return this.value.operations
-      .filter((row) => row.state === 'prepared' && row.expiresAt > this.ports.now())
+      .filter(
+        (row) => this.canWrite(row.client) && row.state === 'prepared' && row.expiresAt > this.ports.now(),
+      )
       .map((row) => ({
         id: row.id,
         client: row.client,

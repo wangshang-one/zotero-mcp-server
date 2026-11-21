@@ -71,11 +71,6 @@ try {
       .filter((name) => trees.some((tree) => name.startsWith(tree + '/')))
       .sort();
   if (JSON.stringify(actual) !== JSON.stringify(listed)) throw new Error();
-  const { validateCredentialPackage } = await import('../dist/src/credential-helper.js');
-  validateCredentialPackage(
-    await plain('bridge/dist/native/credential-helper-v1.json', 2048),
-    await plain('bridge/dist/native/credential-helper-v1.exe', 1024 * 1024),
-  );
   process.stdout.write(
     JSON.stringify({
       verified: true,

@@ -37,10 +37,10 @@ exports.run = async () => {
     stage = 'discover';
     const tools = await wait(
       () =>
-        vscode.lm.tools.filter((tool) => /library_|tracker_/.test(tool.name)).length >= 12 &&
+        vscode.lm.tools.filter((tool) => /library_|tracker_/.test(tool.name)).length >= 9 &&
         vscode.lm.tools.filter((tool) => /library_|tracker_/.test(tool.name)),
     );
-    check('real-editor-twelve-local-tools', tools.length === 12);
+    check('real-editor-nine-read-tools', tools.length === 9);
     const invoke = async (suffix, input) => {
       const tool = tools.find((tool) => tool.name.endsWith(suffix));
       assert.ok(tool);

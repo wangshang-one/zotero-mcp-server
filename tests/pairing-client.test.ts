@@ -25,7 +25,6 @@ test('client persists a verified credential and pending profile before activatin
     },
     f.credentials,
     f.profiles,
-    'library-read-v5',
   );
   const profile = await client.complete(session);
   assert.equal(activated, true);
@@ -50,9 +49,7 @@ test('lost claim delivery cancels pending authorization without asking for the t
     ownStatus: (token) => f.authority.ownStatus(token),
   };
   await assert.rejects(
-    new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5').complete(
-      session,
-    ),
+    new PairingClient(f.instanceId, transport, f.credentials, f.profiles).complete(session),
     /PAIRING_RESTART_REQUIRED/,
   );
   assert.equal(claims, 1);
@@ -75,8 +72,15 @@ test('credential write, readback and pending-profile failures cancel without act
     };
     await assert.rejects(f.client.complete(session), /CLIENT_SETUP_FAILED/);
     assert.equal(f.credentials.values.size, 0);
-    assert.equal((f.profiles.value as ClientProfile).state, 'invalid');
+    assert.equal(
+      (f.profiles.value as ClientProfile | undefined)?.state,
+      fault === 'profile' ? 'invalid' : undefined,
+    );
     assert.equal((f.store.value as { clients: { state: string }[] }).clients[0]?.state, 'invalid');
+    if (fault !== 'profile') {
+      f.credentials.put = put;
+      assert.equal((await f.client.complete(await f.approved())).state, 'active');
+    }
   }
 });
 
@@ -122,7 +126,7 @@ test('lost activation reply recovers active status without reissuing or deleting
       throw new Error('reply lost');
     },
   };
-  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
+  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
   await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/);
   assert.equal((f.profiles.value as ClientProfile).state, 'pending');
   assert.equal(f.credentials.values.size, 1);
@@ -144,7 +148,7 @@ test('activation not received can be retried with the saved pending credential',
       return f.authority.activate(token);
     },
   };
-  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
+  const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
   await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/);
   offline = false;
   assert.equal((await client.recover()).state, 'active');
@@ -178,13 +182,7 @@ test('uncertain activation persistence is resolved by reload, without discarding
     await f.authority.close();
     const authority = f.createAuthority();
     await authority.initialize();
-    const recovering = new PairingClient(
-      f.instanceId,
-      authority,
-      f.credentials,
-      f.profiles,
-      'library-read-v5',
-    );
+    const recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles);
     if (fault === 'before') {
       await assert.rejects(recovering.recover(), /PAIRING_RESTART_REQUIRED/);
       assert.equal(f.credentials.values.size, 0);
@@ -210,7 +208,7 @@ test('recovery during transport failure or identity mismatch preserves local evi
       },
     };
     await assert.rejects(
-      new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5').recover(),
+      new PairingClient(f.instanceId, transport, f.credentials, f.profiles).recover(),
       /ACTIVATION_UNCERTAIN/,
     );
     assert.deepEqual(f.profiles.value, profile);
@@ -230,7 +228,7 @@ test('revoked, expired or restart-invalid pending clients discard only their sav
         throw new Error('offline before activation');
       },
     };
-    const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles, 'library-read-v5');
+    const client = new PairingClient(f.instanceId, transport, f.credentials, f.profiles);
     await assert.rejects(client.complete(session), /ACTIVATION_UNCERTAIN/);
     if (fault === 'revoked') await f.authority.revoke(session.clientId);
     if (fault === 'expired') f.setTime(120_000);
@@ -239,7 +237,7 @@ test('revoked, expired or restart-invalid pending clients discard only their sav
       await f.authority.close();
       const authority = f.createAuthority();
       await authority.initialize();
-      recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles, 'library-read-v5');
+      recovering = new PairingClient(f.instanceId, authority, f.credentials, f.profiles);
     }
     await assert.rejects(recovering.recover(), /PAIRING_RESTART_REQUIRED/);
     assert.equal(f.credentials.values.size, 0);
@@ -257,7 +255,9 @@ test('invalid or foreign profiles are preserved, and missing credentials require
     { ...profile, credentialRef: 'c-' + '0'.repeat(32) },
   ]) {
     f.profiles.value = invalid;
-    await assert.rejects(f.client.recover(), /INVALID_PROFILE/);
+    await assert.rejects(f.client.recover(), {
+      message: invalid.schemaVersion === 99 ? 'RE_PAIR_REQUIRED' : 'INVALID_PROFILE',
+    });
     assert.deepEqual(f.profiles.value, invalid);
   }
   f.profiles.value = profile;
@@ -311,7 +311,7 @@ test('replacing a revoked credential needs new approval, preserves other clients
     oldProfile = await f.client.complete(first);
   const oldToken = (await f.credentials.get(oldProfile.credentialRef))!;
   const otherProfiles = new MemoryProfileStore(),
-    other = new PairingClient(f.instanceId, f.authority, f.credentials, otherProfiles, 'library-read-v5');
+    other = new PairingClient(f.instanceId, f.authority, f.credentials, otherProfiles);
   const otherSession = await f.approved(),
     otherProfile = await other.complete(otherSession);
   const otherToken = (await f.credentials.get(otherProfile.credentialRef))!;
@@ -333,7 +333,7 @@ test('replacing a revoked credential needs new approval, preserves other clients
   f.credentials.put = put;
   assert.equal(f.authority.ownStatus(oldToken).state, 'revoked');
   assert.equal(f.authority.authorize(otherToken).clientId, otherProfile.clientId);
-  await f.client.resetInvalid();
+  assert.equal(f.profiles.value, undefined);
   const approved = await f.approved(),
     replacement = await f.client.complete(approved);
   const freshToken = (await f.credentials.get(replacement.credentialRef))!;

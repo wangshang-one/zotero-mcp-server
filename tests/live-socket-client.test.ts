@@ -4,7 +4,9 @@ import { createServer, type Socket } from 'node:net';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
 import { LiveSocketClient } from '../src/live-socket-client.js';
-import { runLive } from '../src/live-cli.js';
+import { Client } from '@modelcontextprotocol/client';
+import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { createLiveServer, runLive } from '../src/live-cli.js';
 import type { liveWorkspace } from '../src/live-workspace.js';
 import { libraryBridgeIdentity } from '../shared/bridge-protocol.sys.mjs';
 
@@ -53,7 +55,7 @@ async function peer(
 }
 const sentToken = (request: Request) => JSON.stringify(request).includes(token);
 
-test('the live client verifies bridge 4 identity before any token leaves, and wraps every later request in bridge.call', async () => {
+test('the live client verifies bridge version 1 identity before any token leaves, and wraps every later request in bridge.call', async () => {
   const instanceId = randomUUID(),
     clientId = randomUUID();
   const identity = {
@@ -61,17 +63,24 @@ test('the live client verifies bridge 4 identity before any token leaves, and wr
     capabilities: [...libraryBridgeIdentity(instanceId).capabilities, 'library.notes.mutate.v1'],
   };
   const p = await peer((request) =>
-    request.operation === 'bridge.hello' ? identity : { instanceId, clientId, state: 'active' },
+    request.operation === 'bridge.hello'
+      ? identity
+      : { instanceId, clientId, state: 'active', noteWrite: true },
   );
   try {
-    const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 4 });
+    const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 1 });
     assert.deepEqual(await client.verify(instanceId), identity);
-    assert.deepEqual(p.requests[0], { operation: 'bridge.hello', instanceId, bridgeVersion: 4 });
-    assert.equal((await client.ownStatus(token)).state, 'active');
+    assert.deepEqual(p.requests[0], { operation: 'bridge.hello', instanceId, bridgeVersion: 1 });
+    assert.deepEqual(await client.ownStatus(token), {
+      instanceId,
+      clientId,
+      state: 'active',
+      noteWrite: true,
+    });
     assert.deepEqual(p.requests[1], {
       operation: 'bridge.call',
       instanceId,
-      bridgeVersion: 4,
+      bridgeVersion: 1,
       request: { operation: 'client.status', token },
     });
     assert.equal(sentToken(p.requests[0]!), false);
@@ -91,7 +100,7 @@ test('note operations stop before sending a token when the host lacks the note c
       request.operation === 'bridge.hello' ? hello : { error: 'INTERNAL_ERROR' },
     );
     try {
-      const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 4 });
+      const client = new LiveSocketClient(p.port, { instanceId, bridgeVersion: 1 });
       await assert.rejects(
         client.note(token, 'note.status', { operationId: randomUUID() }, new AbortController().signal),
         /UNSUPPORTED_CAPABILITY|INSTANCE_MISMATCH|INCOMPATIBLE_PROTOCOL/,
@@ -124,7 +133,7 @@ test('the live client accepts responses up to 256 KiB and refuses a larger decla
     );
     try {
       await assert.rejects(
-        new LiveSocketClient(p.port, { instanceId, bridgeVersion: 4 }).verify(instanceId),
+        new LiveSocketClient(p.port, { instanceId, bridgeVersion: 1 }).verify(instanceId),
         expected,
         String(length),
       );
@@ -137,8 +146,8 @@ test('the live client accepts responses up to 256 KiB and refuses a larger decla
 /** In-memory workspace with credential spies, in place of the Windows-backed state root. */
 function workspace(port: number, instanceId: string, clientId: string, events: string[]) {
   const profile = {
-    schemaVersion: 3,
-    protocol: 'library-read-v5',
+    schemaVersion: 1,
+    format: 'zotero-mcp-client',
     instanceId,
     clientId,
     credentialRef: 'c-' + clientId.replaceAll('-', ''),
@@ -148,7 +157,7 @@ function workspace(port: number, instanceId: string, clientId: string, events: s
     directory: 'generated',
     connections: {
       async load() {
-        return { schemaVersion: 1, protocol: 'library-read-v5', instanceId, host: '127.0.0.1', port };
+        return { schemaVersion: 1, protocol: 'zotero-mcp-v1', instanceId, host: '127.0.0.1', port };
       },
       async save() {
         events.push('connection.save');
@@ -197,7 +206,7 @@ test('CLI startup reads the stored credential only after the host identity is ve
       );
       return request.operation === 'bridge.hello'
         ? libraryBridgeIdentity(instanceId)
-        : { instanceId, clientId, state: 'pending' };
+        : { instanceId, clientId, state: 'pending', noteWrite: false };
     });
     try {
       await assert.rejects(
@@ -212,7 +221,7 @@ test('CLI startup reads the stored credential only after the host identity is ve
       assert.deepEqual(p.requests[1], {
         operation: 'bridge.call',
         instanceId,
-        bridgeVersion: 4,
+        bridgeVersion: 1,
         request: { operation: 'client.status', token },
       });
     } finally {
@@ -246,6 +255,31 @@ test('a foreign or incompatible host stops CLI startup before any credential is 
       assert.equal(p.requests.some(sentToken), false);
     } finally {
       await p.close();
+    }
+  }
+});
+
+test('MCP tool listing registers note tools only for clients with a write grant', async () => {
+  const transport = new LiveSocketClient(23129, { instanceId: randomUUID(), bridgeVersion: 1 });
+  for (const noteWrite of [false, true]) {
+    const server = createLiveServer(transport, token, noteWrite);
+    const client = new Client({ name: 'generated-tool-list', version: '0.0.0' });
+    const [fromClient, fromServer] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(fromServer);
+      await client.connect(fromClient);
+      const { tools } = await client.listTools();
+      assert.equal(tools.length, noteWrite ? 12 : 9);
+      assert.deepEqual(
+        tools
+          .map(({ name }) => name)
+          .filter((name) => name.includes('note'))
+          .sort(),
+        noteWrite ? ['library_execute_note', 'library_note_result', 'library_prepare_note'] : [],
+      );
+    } finally {
+      await client.close();
+      await server.close();
     }
   }
 });

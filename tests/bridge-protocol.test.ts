@@ -33,11 +33,10 @@ test('bridge identity separates incompatible versions, missing capability and fo
     identity = libraryBridgeIdentity(id),
     required = [...identity.capabilities];
   for (const patch of [
-    { bridgeVersion: 1 },
+    { bridgeVersion: 4 },
     { bridgeVersion: 3 },
     { providerContractVersion: 4 },
     { providerContractVersion: 6 },
-    { synthetic: true },
   ]) {
     assert.deepEqual(checkLibraryBridgeIdentity({ ...identity, ...patch }, id), {
       error: 'INCOMPATIBLE_PROTOCOL',
@@ -50,7 +49,7 @@ test('bridge identity separates incompatible versions, missing capability and fo
     error: 'UNSUPPORTED_CAPABILITY',
   });
   for (const patch of [
-    { synthetic: 'false' },
+    { synthetic: false },
     { instanceId: 'invalid' },
     { bridgeVersion: '4' },
     { providerContractVersion: 5.1 },

@@ -1,4 +1,4 @@
-/** Tracker read contract 4: source-owned read API, bounded projection and errors. */
+/** Tracker read contract 1: source-owned read API, bounded projection and errors. */
 import { BridgeError } from './gateway-error.sys.mjs';
 export type TrackerStamp = {
   runtimeEpoch: string;
@@ -198,7 +198,7 @@ export const trackerReadCapabilities = Object.freeze([
 export const trackerReadBinding = Object.freeze({
   providerId: 'citation-tracker' as const,
   owner: trackerReadOwner,
-  contractVersion: 4 as const,
+  contractVersion: 1 as const,
   api: 'tracker.read.api.v1' as const,
   capabilities: trackerReadCapabilities,
 });

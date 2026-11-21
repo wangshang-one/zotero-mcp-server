@@ -6,12 +6,8 @@ import { join } from 'node:path';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const [mode, ...options] = process.argv.slice(2);
-if (
-  !['credentials', 'export'].includes(mode) ||
-  options.some((x) => x !== '--include-zip') ||
-  (mode === 'credentials' && options.length)
-)
-  throw new Error('Usage: local-build.mjs credentials|export [--include-zip]');
+if (mode !== 'export' || options.some((x) => x !== '--include-zip'))
+  throw new Error('Usage: local-build.mjs export [--include-zip]');
 const minimum = readFileSync(join(root, '.node-version'), 'utf8').trim().split('.').map(Number);
 const current = process.versions.node.split('.').map(Number);
 if (
@@ -45,21 +41,9 @@ const ps = (file, args = []) =>
     join(root, 'scripts', file),
     ...args,
   ]);
-ps('build-environment.ps1');
-const compiler = join(
-  process.env.SystemRoot ?? 'C:\\Windows',
-  'Microsoft.NET/Framework64/v4.0.30319/csc.exe',
-);
-if (!existsSync(compiler))
-  throw new Error('Windows .NET Framework 4.x C# compiler is required; no download fallback.');
-if (mode === 'export') {
-  const tsc = join(root, 'node_modules/typescript/bin/tsc');
-  if (!existsSync(tsc)) throw new Error('Build dependencies are missing; run npm ci --ignore-scripts first.');
-  // Type-check the TypeScript sources and the shipped plugin JavaScript, then emit dist.
-  run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit']);
-  run(process.execPath, [tsc, '-p', 'plugin/tsconfig.json']);
-  run(process.execPath, [tsc, '-p', 'tsconfig.json']);
-}
-ps('build-credential-helper.ps1');
-if (mode === 'export')
-  ps('package-local.ps1', ['-NodeExe', process.execPath, ...(options.length ? ['-IncludeZip'] : [])]);
+const tsc = join(root, 'node_modules/typescript/bin/tsc');
+if (!existsSync(tsc)) throw new Error('Build dependencies are missing; run npm ci --ignore-scripts first.');
+run(process.execPath, [tsc, '-p', 'tsconfig.json', '--noEmit']);
+run(process.execPath, [tsc, '-p', 'plugin/tsconfig.json']);
+run(process.execPath, [tsc, '-p', 'tsconfig.json']);
+ps('package-local.ps1', ['-NodeExe', process.execPath, ...(options.length ? ['-IncludeZip'] : [])]);

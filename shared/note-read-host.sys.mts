@@ -1,5 +1,4 @@
-/** Composes write consent around an unchanged schema5 read authority. Write
- * approvals are separate, versioned, durable and never inferred from old reads. */
+/** Adds per-client note grants and native confirmation to the read host. */
 import { createLibraryReadHost } from './library-read-host.sys.mjs';
 import { NoteMutations, type NoteAdapter, type NoteStore } from './note-mutation.sys.mjs';
 import { BridgeError } from './gateway-error.sys.mjs';
@@ -8,8 +7,21 @@ import { wireErrorCode } from './bridge-protocol.sys.mjs';
 export function createNoteReadHost(
   ports: Parameters<typeof createLibraryReadHost>[0] & { noteStore: NoteStore; noteAdapter: NoteAdapter },
 ) {
-  const read = createLibraryReadHost(ports),
+  const read = createLibraryReadHost({
+      ...ports,
+      canWriteNotes: (client) => {
+        const binding = effectiveWriteBinding(client);
+        return binding !== undefined && notes.canWrite(client, binding);
+      },
+    }),
     backend = read.backend;
+  function effectiveWriteBinding(client: string): LibraryBinding | undefined {
+    try {
+      return read.gateway.libraryRead.mutationBinding(client);
+    } catch {
+      return undefined;
+    }
+  }
   const notes = new NoteMutations({
     instanceId: ports.instanceId,
     id: ports.pairingRuntime.id,
@@ -32,66 +44,35 @@ export function createNoteReadHost(
       return read.gateway.libraryRead.mutationBinding(client, item);
     },
   });
-  let frozen: { sessionId: string; clientId: string; write: boolean; binding?: LibraryBinding } | undefined;
   const wrapped = {
     ...backend,
-    libraryWriteEnabled: () => notes.enabled,
     view() {
       const view = backend.view();
       return {
         ...view,
-        clients: view.clients.map((client) => ({ ...client, libraryWrite: notes.granted(client.clientId) })),
+        clients: view.clients.map((client) => {
+          const libraryWrite = notes.granted(client.clientId);
+          const binding = libraryWrite ? effectiveWriteBinding(client.clientId) : undefined;
+          const libraryWriteStatus: 'stale' | 'unavailable' | undefined = !libraryWrite
+            ? undefined
+            : !binding
+              ? 'unavailable'
+              : !notes.canWrite(client.clientId, binding)
+                ? 'stale'
+                : undefined;
+          return { ...client, libraryWrite, libraryWriteStatus };
+        }),
       };
     },
-    async setLibraryWriteEnabled(value: boolean) {
-      await notes.setEnabled(value);
+    async setClientWrite(client: string, enabled: boolean) {
+      if (!backend.view().clients.some((row) => row.clientId === client && row.state === 'active'))
+        throw new BridgeError('FORBIDDEN');
+      const binding = enabled ? read.gateway.libraryRead.mutationBinding(client) : undefined;
+      await notes.setClientWrite(client, enabled, binding);
     },
-    async setSources(sources: Parameters<typeof backend.setSources>[0]) {
-      const disabled = !sources.includes('zotero-library') ? notes.setEnabled(false) : Promise.resolve();
-      disabled.catch(() => {});
-      const policy = backend.setSources(sources);
-      try {
-        await policy;
-        await disabled;
-      } catch (error) {
-        await disabled.catch(() => {});
-        throw error;
-      }
-    },
-    confirmation() {
-      const result = backend.confirmation(),
-        pending = read.authority.pendingConfirmation();
-      if (!result || !pending) return undefined;
-      const write =
-        notes.enabled && result.sources.includes('zotero-library') && !!result.libraryScope?.notes;
-      frozen = {
-        sessionId: result.sessionId,
-        clientId: pending.clientId,
-        write,
-        binding: read.gateway.libraryRead.getBinding(),
-      };
-      return { ...result, libraryWrite: write };
-    },
-    async approve(id: string) {
-      const snapshot = frozen,
-        pending = read.authority.pendingConfirmation();
-      if (
-        !snapshot ||
-        snapshot.sessionId !== id ||
-        snapshot.clientId !== pending?.clientId ||
-        snapshot.write !==
-          (notes.enabled &&
-            !!backend.confirmation()?.libraryScope?.notes &&
-            !!pending?.sources.includes('zotero-library')) ||
-        JSON.stringify(snapshot.binding) !== JSON.stringify(read.gateway.libraryRead.getBinding())
-      )
-        throw new BridgeError('STATE_CHANGED');
-      await backend.approve(id);
-      if (snapshot.write) {
-        if (!snapshot.binding) throw new BridgeError('FORBIDDEN');
-        await notes.grant(snapshot.clientId, snapshot.binding);
-      }
-      frozen = undefined;
+    async revoke(client: string) {
+      await backend.revoke(client);
+      await notes.revokeClient(client);
     },
     noteOperations: () => notes.pending(),
     confirmNote: (id: string, client: string, accept: boolean) => notes.confirm(id, client, accept),
@@ -123,7 +104,7 @@ export function createNoteReadHost(
             return read.router.handle(input, signal);
           exact(raw, 'operation,instanceId,bridgeVersion,request');
           if (raw.instanceId !== ports.instanceId) throw new BridgeError('INSTANCE_MISMATCH');
-          if (raw.bridgeVersion !== 4) throw new BridgeError('INCOMPATIBLE_PROTOCOL');
+          if (raw.bridgeVersion !== 1) throw new BridgeError('INCOMPATIBLE_PROTOCOL');
           const request = raw.request as Record<string, unknown>,
             operation = request.operation;
           exact(
@@ -133,12 +114,16 @@ export function createNoteReadHost(
           if (typeof request.token !== 'string') throw new BridgeError('INVALID_INPUT');
           const principal = read.authority.authorize(request.token);
           if (!principal.sources.includes('zotero-library')) throw new BridgeError('FORBIDDEN');
+          let result;
           if (operation === 'note.prepare')
-            return await notes.prepare(principal.clientId, request.change, signal);
-          if (operation === 'note.execute')
-            return await notes.execute(principal.clientId, request.operationId, signal);
-          if (operation === 'note.status') return await notes.status(principal.clientId, request.operationId);
-          throw new BridgeError('INVALID_OPERATION');
+            result = await notes.prepare(principal.clientId, request.change, signal);
+          else if (operation === 'note.execute')
+            result = await notes.execute(principal.clientId, request.operationId, signal);
+          else if (operation === 'note.status')
+            result = await notes.status(principal.clientId, request.operationId);
+          else throw new BridgeError('INVALID_OPERATION');
+          read.recordUse(principal.clientId);
+          return result;
         } catch (error) {
           return { error: wireErrorCode(error instanceof BridgeError ? error.code : undefined, true) };
         }
