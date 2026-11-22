@@ -28,6 +28,18 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 - Only one executor works in the repository at a time.
 - Code written by Codex gets an independent read-only review by a different model before its work package closes.
 
+## Codex-led work and sub-agents (shared core rules)
+
+Copied from the user's agent-config rules (`rules/shared.md` "Codex as lead" and `rules/codex.md` "Sub-agents", 2026-11-22). This section is identical in every project; only the user changes it, directly or through Claude.
+
+- **When Codex leads** (the user works with Codex directly), Codex does not call Claude. It classifies risk, writes tests, verifies findings and keeps records, and its reviewers are fresh Codex sub-agents.
+- **Risk classes.** Critical: safety failures (Stop, watchdogs, device hard limits) or irreversible loss of unique data. High: authority, permits, credentials, guarded writes, or recoverable data integrity. Normal: other code. Low: routine docs and tests.
+- **Reviewers.** "The other model" is the Codex model that did not write the part: Astra for Sol's work, Sol for Astra's or Claude's; for a part Sol and Astra both wrote, Astra, counted as same-model. Low: none, full checks only. Normal: the other model at medium. High: the other model at high. Critical: the other model at high (full review) plus the author's model at high in a fresh sub-agent (adversarial "break it" review), with separate briefs and independent reports. A new or changed critical design, or a new or materially changed high design, gets a design review by the other model at high before implementation.
+- **Review mechanics.** Spawn each reviewer with `fork_turns: "none"` and an explicit model and effort; reviewers never edit files. Stage exactly the content to commit, record `git write-tree`, have the reviewer review `git diff HEAD <tree id>`, and check afterwards that the tree id is unchanged. Verify every finding before acting. Material fixes get a fresh re-review that checks the original failure on the fixed candidate. Commit only a tree that passed every required review; failed, partial or quota-blocked reviews stay pending.
+- **Sub-agents.** At most three at a time, two by default, never nested. Use `fork_turns: "none"` and the newest Sol or Astra at low, medium or high. Each writing sub-agent owns a disjoint file list; the lead integrates and runs the checks; sub-agents never commit or push. At 80 % or more of the weekly Codex quota, spawn only required reviewers.
+- **Records.** Commit messages, the handoff and the report name the author and reviewer models with their effort and findings, and mark same-model reviews.
+- **Never edit** this section or any other division-of-labour, review or quota rule: `~/.codex/AGENTS.md`, `~/.codex/rules`, `~/.claude/CLAUDE.md`, or the agent-config repository.
+
 ## Documentation
 
 - Documentation is written in English and kept minimal. The set and its owners:
