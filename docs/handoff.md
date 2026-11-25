@@ -8,7 +8,7 @@
 
 ## Next steps
 
-**User decision 2026-11-25: native acceptance (items 1 and 2) is deferred and done together with Laser Craft's client (L1, then L2), because the server and its caller are tested and accepted as a pair.** The acceptance plan is designed when that development reaches it.
+**User's view (2026-11-25), to be confirmed during development:** zotero-mcp-server is the server and Laser Craft is the caller; neither is finished, so they should be tested and accepted together. The scope and the acceptance plan are decided during development.
 
 1. **Native acceptance (2026-11-21, test profile).** The refresh fix uses `Date.now()` in the rebuild and preserves the index if refresh fails. Use an XPI with the decision 26 changes for acceptance. Recheck **Refresh review state**, restart, upgrade and `clientDateModified` for notes synced while the add-on was disabled. Daily-library checks require the user's permission and presence.
 2. **Key Parameters review and My notes (decision 26).** Claude review, the full suite and native acceptance are pending. In the test profile, check the status line under **Key Parameters**, column updates, status reset after Key Parameters changes, retained status after text writes, refusal to replace reviewed results, and confirmation for replacements of user-edited bullets. Check **Mark all reviewed** with undo, legacy migration, the rules-4 rebuild on restart and **Reset review protection**. Check per-item confirmation with automation enabled, before and after previews, and undo for separately requested My notes edits.
