@@ -28,13 +28,14 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 - Only one executor works in the repository at a time.
 - Code written by Codex gets an independent read-only review by a different model before its work package closes.
 
-## Edge rules (shared, from agent-config)
+## Shared rules (from agent-config)
 
-Version: edge section 1 (agent-config workspace mode, 2026-11-27; replaces the core-rules block `b95f418`). This section is identical in every project; only the user changes it, directly or through Claude.
+Version: shared section 2 (agent-config rules rewrite, 2026-11-27; replaces edge section 1). This section is identical in every project; only the user changes it, directly or through a lead.
 
-- **Lead.** Claude leads work here through agent-config. When the user works with Codex directly, Claude checks that session's work before anything is pushed.
-- **Git protection.** The sandbox cannot write `.git`, an in-tree hooks folder or the root `.claude\` (Claude Code's configuration); this is intended, so never work around it. Git commands that write `.git` (staging, `git write-tree`, commits) run outside the sandbox only when the user approves each one. Such a command runs with the user's rights, so before asking, name any changed `.gitattributes`, hooks-folder file or file a hook calls. Create no repository inside the working tree and never set `safe.directory`. Hooks, `core.hooksPath`, remote URLs and push destinations are changed only by the user, outside the sandbox. A later Claude session checks the Git state before its first git command.
-- **Never edit** this section or any other division-of-labour, review or quota rule: `~/.codex/AGENTS.md`, `~/.codex/rules`, `~/.claude/CLAUDE.md`, or the agent-config repository.
+- **Rules.** The user's working rules for every model are in `D:\GitHub\agent-config`: Claude Code reads its `CLAUDE.md`, Codex its `AGENTS.md`, Gemini its `GEMINI.md`, all built on `rules/shared.md`. The model the user talks to leads; a model started with a brief follows its brief; if unclear, act as an executor and ask the user.
+- **Records.** Commits end with `Authored-by:`, `Reviewed-by:` and `Lead:` trailers naming model and effort. `handoff.md` holds the current state and next step. A lead taking over reads it, checks the review records of unpushed commits and commits since the last record, and has unreviewed work reviewed before anything is pushed.
+- **Git and settings.** Hooks, `core.hooksPath`, remote URLs and push destinations are changed only by the user. Create no repository inside this working tree and never set `safe.directory`. The root `.claude\` is write-denied to the Codex sandbox: return a change needed there as a diff. A commit that changes a file making a tool run commands (`.claude/settings*.json`, `.mcp.json`, `.agents/`, `.gemini/`, `.vscode/tasks.json`, Git hook scripts) names it.
+- **Never edit** this section or agent-config unless the user asks.
 
 ## Documentation
 
