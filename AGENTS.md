@@ -26,16 +26,11 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 - Claude leads: it discusses requirements with the user, designs, splits work into tasks and reviews results.
 - Codex executes implementation tasks from Claude's briefs.
 - Only one executor works in the repository at a time.
-- A work package is closed as the shared rules say (agent-config `rules/shared.md`, Stages of a work package; user decision 2026-12-07): work that had a discussion ends when its discussants confirm it against the design, work without one ends with the lead's decision, and only R3 work gets an independent review.
+- A work package is closed as the shared rules say (agent-config `rules/l3-stages.md`, Stages of a work package; user decision 2026-12-07): work that had a discussion ends when its discussants confirm it against the design, work without one ends with the lead's decision, and only R3 work gets an independent review.
 
 ## Shared rules (from agent-config)
 
-Version: shared section 4 (stages of 2026-12-07: the discussants confirm, only R3 work is reviewed). This section is identical in every project. Only the user changes it, directly or through a lead.
-
-- **Rules.** The user's working rules for every model are in `D:\GitHub\agent-config`: Claude Code reads its `CLAUDE.md` and Codex its `AGENTS.md`, both built on `rules/architecture.md`. The model the user talks to leads; a model started with a brief follows its brief; if unclear, act as an executor and ask the user.
-- **Records.** Commits end with `Authored-by:`, `Risk:` and `Lead:` trailers, with `Confirmed-by:` for work that had a discussion and `Reviewed-by:` for R3 work (review source cross-family or same-family). Use R1, R2 or R3 for risk. `handoff.md` holds the current state and next step. A lead taking over reads it, checks the records of unpushed commits and commits since the last record, and has work that lacks a stage the rules require go through it before anything is pushed.
-- **Git and settings.** Hooks, `core.hooksPath`, remote URLs and push destinations are changed only by the user. Create no repository inside this working tree and never set `safe.directory`. The root `.claude\` is write-denied to the Codex sandbox: return a change needed there as a diff. A commit that changes a file making a tool run commands (`.claude/settings*.json`, `.mcp.json`, `.agents/`, `.gemini/`, `.vscode/tasks.json`, Git hook scripts) names it.
-- **Never edit** this section or agent-config unless the user asks.
+The user's working rules for every model are in `D:\GitHub\agent-config`: Claude Code reads its `CLAUDE.md` and Codex its `AGENTS.md`.
 
 ## Documentation
 
