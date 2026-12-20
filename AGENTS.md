@@ -17,16 +17,9 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 
 ## Commits and publishing
 
-- Commit a coherent change on your own judgment once it has passed its checks and, for a work package, the stages the shared rules require (Division of labour, below). Never commit unverified or unrelated work. This replaces the former rule that commits wait for the user's request.
+- Commit a coherent change on your own judgment once it has passed its checks and, for a work package, the stages the shared rules require (Shared rules, below). Never commit unverified or unrelated work. This replaces the former rule that commits wait for the user's request.
 - Pushing main is also the AI's call (user decision 2026-11-21): push only commits that passed their checks and those stages, never force-push or rewrite pushed history, and confirm the repository stays private. Tags, branches, remotes and repository visibility changes still need the user's explicit request.
 - End commit messages with a `Co-Authored-By:` line naming the model.
-
-## Division of labour
-
-- Claude leads: it discusses requirements with the user, designs, splits work into tasks and reviews results.
-- Codex executes implementation tasks from Claude's briefs.
-- Only one executor works in the repository at a time.
-- A work package is closed as the shared rules say (agent-config `rules/l3-stages.md`, Stages of a work package; user decision 2026-12-07): work that had a discussion ends when its discussants confirm it against the design, work without one ends with the lead's decision, and only R3 work gets an independent review.
 
 ## Shared rules (from agent-config)
 
