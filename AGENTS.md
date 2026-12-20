@@ -23,7 +23,7 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 
 ## Shared rules (from agent-config)
 
-The user's working rules for every model are in `D:\GitHub\agent-config`: Claude Code reads its `CLAUDE.md` and Codex its `AGENTS.md`.
+The user's working rules for every model are in the `agent-config` repository beside this one: `../agent-config`, relative to the folder of this file. Before leading work, read its `AGENTS.md` and every file on its read list, in order. If it is not there, use the location in your global instruction file. If you still cannot tell where it is, do not lead, and tell the user.
 
 ## Documentation
 
