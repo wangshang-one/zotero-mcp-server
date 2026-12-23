@@ -29,7 +29,7 @@ The add-on does not start an MCP server, a system service or a login item. Model
 | `tests/` | `*.test.ts` regression suites, fixtures (`library-fixture`, `pairing-fixture`) and probe clients |
 | `docs/` | This documentation set |
 
-`scripts/package-local.mjs` defines the product: the import graph of `dist/src/live-cli.js` for the bridge, plus the add-on entries listed in `nativeEntries` (`library-read-native`, `note-native`, `note-read-host`, `native-read-socket`, `native-port-probe`, `settings-link`, `settings-ui`). `tests/workspace-boundaries.test.ts` fails if any file in `src/` or `shared/` falls outside that graph.
+`scripts/package-local.mjs` defines the product: the import graph of `dist/src/live-cli.js` for the bridge, plus the add-on entries listed in `nativeEntries` (`library-read-native`, `note-native`, `note-read-host`, `native-read-socket`, `native-port-probe`, `notebook-protection`, `settings-link`, `settings-ui`). `tests/workspace-boundaries.test.ts` fails if any file in `src/` or `shared/` falls outside that graph.
 
 Generated directories: `dist/` (build output), `node_modules/`, `.scaffold/build` (installable XPI), `.artifacts/` (deliveries, generated probe profiles and evidence). All are git-ignored; `.artifacts` may hold sensitive test state and is not a cache.
 

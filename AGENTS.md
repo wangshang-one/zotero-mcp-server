@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Rules for every AI assistant working in this repository (Claude reads them through `CLAUDE.md`). Start each session with `git status`, then read `docs/handoff.md`.
+Rules for every AI assistant working in this repository (Claude reads them through `CLAUDE.md`). Start each session with `git status`, then read `docs/roadmap.md` and `docs/handoff.md`. Read every other document with the work that needs it (Documentation, below).
 
 ## Environment
 
@@ -29,22 +29,27 @@ The user's working rules for every model are in the `agent-config` repository be
 
 - Documentation is written in English and kept minimal. The set and its owners:
 
-| File | Owns |
-| --- | --- |
-| `README.md` | Purpose, requirements, development commands, capabilities and limits |
-| `docs/install.md` | Installation, pairing, note confirmation, uninstall (bundled as `LOCAL-INSTALL.md`) |
-| `docs/architecture.md` | Components, processes, trust boundaries, file map, invariants |
-| `docs/contract.md` | Tools, wire protocol, persisted formats and versions, errors, budgets |
-| `docs/decisions.md` | Numbered, dated decisions; supersede rather than rewrite |
-| `docs/handoff.md` | Current state and next steps only, at most about 3 KB |
-| `CHANGELOG.md` | One dated line per change |
-| `THIRD_PARTY_NOTICES.md`, `NOTICE`, `LICENSE`, `licenses/` | Legal material; `licenses/` is kept byte for byte |
+| File | Owns | Read it |
+| --- | --- | --- |
+| `docs/handoff.md` | The current item, its state and its next step | At the start |
+| `docs/roadmap.md` | The work that remains, in order, with what each item waits for | At the start |
+| `README.md` | Purpose, requirements, development commands, capabilities and limits | Before work on commands, requirements or capabilities |
+| `docs/install.md` | Installation, pairing, note confirmation, uninstall (bundled as `LOCAL-INSTALL.md`) | Before work on installing, pairing or what the user does in Zotero |
+| `docs/architecture.md` | Components, processes, trust boundaries, file map, invariants | Before a design or a change of code |
+| `docs/contract.md` | Tools, wire protocol, persisted formats and versions, errors, budgets | The section concerned, before a change of a tool, format, error or limit |
+| `docs/decisions.md` | Numbered, dated decisions; supersede rather than rewrite | The decisions concerned, before a design or a change of behaviour |
+| `docs/notebook-dictionary.md` | The first AI Notebook dictionary: categories, fields and units | Before work on the dictionary |
+| `CHANGELOG.md` | What users notice, one short dated entry per change, under its month | Searched, not read through |
+| `THIRD_PARTY_NOTICES.md`, `NOTICE`, `LICENSE`, `licenses/` | Legal material; `licenses/` is kept byte for byte | Before a change of dependencies or licences |
 
 - Update the owning document in the same change as the code. Do not add new documents, history logs or validation journals; git history and tags keep the past.
+- When an item closes, remove it from both the handoff and the roadmap in the same commit. What is still open becomes or joins a roadmap item, a fact goes to the document that owns it, and what users notice goes to the changelog.
+- A changelog entry says in one to three lines what users notice. New entries go to the top, under their month. Test counts and the course of the work belong in the commit.
+- Search the history instead of reading it: `git log -- <file>` for what changed a file and why, `git blame` for a line, a word in the changelog for a behaviour, `docs/decisions.md` for a reason.
 
 ## Code boundaries
 
-- Only the product lives in `src/` and `shared/`: everything there must be reachable from `src/live-cli.ts` or the add-on entries in `scripts/package-local.mjs` (`tests/workspace-boundaries.test.ts` enforces this).
+- Only the product lives in `src/` and `shared/`: everything there must be reachable from `src/live-cli.ts` or the add-on entries in `scripts/package-local.mjs` (`tests/workspace-boundaries.test.ts` enforces this). A `shared/` module loaded from `plugin/` also needs its entry in `nativeEntries` there; a brief that adds one names that test, because focused tests missed such a gap on 2026-11-21.
 - Model-facing tools never carry identity, scope, authorization, paths or operation names. Management actions stay in the native Zotero UI.
 - Persisted formats and protocol versions change only in a dedicated, documented package; unknown or damaged state is refused and preserved, never migrated silently.
 - Changes to the Citation Tracker repository follow that repository's own rules and are never mixed into this one.
