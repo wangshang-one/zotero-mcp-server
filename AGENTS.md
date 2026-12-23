@@ -39,7 +39,7 @@ The user's working rules for every model are in the `agent-config` repository be
 | `docs/contract.md` | Tools, wire protocol, persisted formats and versions, errors, budgets | The section concerned, before a change of a tool, format, error or limit |
 | `docs/decisions.md` | Numbered, dated decisions; supersede rather than rewrite | The decisions concerned, before a design or a change of behaviour |
 | `docs/notebook-dictionary.md` | The first AI Notebook dictionary: categories, fields and units | Before work on the dictionary |
-| `CHANGELOG.md` | Not continued since 2026-12-23; the history is in Git | Not needed |
+| `CHANGELOG.md` | From the first public version on, one short entry under its version for each change users notice | When a version is released |
 | `THIRD_PARTY_NOTICES.md`, `NOTICE`, `LICENSE`, `licenses/` | Legal material; `licenses/` is kept byte for byte | Before a change of dependencies or licences |
 
 - Update the owning document in the same change as the code. Do not add new documents, history logs or validation journals; git history and tags keep the past.

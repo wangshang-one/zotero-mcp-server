@@ -1,6 +1,6 @@
 # Changelog
 
-Not continued since 2026-12-23 (the user does not read it). What changed is in Git: `git log`, `git log -- <file>`, `git blame`.
+From the first public version on: one short entry under its version for each change users notice. The entries below are from the time before it and are not continued; that history is in Git.
 
 ## 2026-11
 

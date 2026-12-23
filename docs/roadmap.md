@@ -97,6 +97,16 @@ What was never accepted beyond these is listed in the [README](../README.md#limi
 - **Ends when** L2 extracts through this server, or names what is missing here.
 - **Function:** core.
 
+### `public-release`
+
+- **Purpose.** The add-on updates itself on every computer of the user. Zotero can only fetch an update from an address that needs no sign-in.
+- **Said by the user** (2026-12-23): "I plan to make both Zotero plugins public, because updating them across devices is too cumbersome now." The date and what exactly becomes public are still theirs.
+- **Before anything is public,** the user decides between two ways: the whole repository with its history, or a public repository that holds only the released files and the update manifest, with the source private. For the first, the whole Git history is checked for secrets, private data, personal paths and the e-mail address in the commits, and the licences are checked for both.
+- **Remaining.** A version number (now 0.0.0), an update address in the manifest, a release procedure, installation text for a second computer, and `CHANGELOG.md` from that version on.
+- **Waits for** `native-acceptance` and the user's decision. Best done together with zotero-citation-tracker, which already has versions, a release workflow and an update address that only lacks a public place.
+- **Ends when** a new version arrives on a second computer by Zotero's own update.
+- **Function:** support.
+
 ## Not scheduled
 
 Directions that [decisions.md](decisions.md) leaves for later. They are not work until the user asks for them.
