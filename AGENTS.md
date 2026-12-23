@@ -39,13 +39,12 @@ The user's working rules for every model are in the `agent-config` repository be
 | `docs/contract.md` | Tools, wire protocol, persisted formats and versions, errors, budgets | The section concerned, before a change of a tool, format, error or limit |
 | `docs/decisions.md` | Numbered, dated decisions; supersede rather than rewrite | The decisions concerned, before a design or a change of behaviour |
 | `docs/notebook-dictionary.md` | The first AI Notebook dictionary: categories, fields and units | Before work on the dictionary |
-| `CHANGELOG.md` | What users notice, one short dated entry per change, under its month | Searched, not read through |
+| `CHANGELOG.md` | Not continued since 2026-12-23; the history is in Git | Not needed |
 | `THIRD_PARTY_NOTICES.md`, `NOTICE`, `LICENSE`, `licenses/` | Legal material; `licenses/` is kept byte for byte | Before a change of dependencies or licences |
 
 - Update the owning document in the same change as the code. Do not add new documents, history logs or validation journals; git history and tags keep the past.
-- When an item closes, remove it from both the handoff and the roadmap in the same commit. What is still open becomes or joins a roadmap item, a fact goes to the document that owns it, and what users notice goes to the changelog.
-- A changelog entry says in one to three lines what users notice. New entries go to the top, under their month. Test counts and the course of the work belong in the commit.
-- Search the history instead of reading it: `git log -- <file>` for what changed a file and why, `git blame` for a line, a word in the changelog for a behaviour, `docs/decisions.md` for a reason.
+- When an item closes, remove it from both the handoff and the roadmap in the same commit. What is still open becomes or joins a roadmap item, a fact goes to the document that owns it, and the commit says what users notice.
+- Search the history instead of reading it: `git log -- <file>` for what changed a file and why, `git blame` for a line, `docs/decisions.md` for a reason.
 
 ## Code boundaries
 

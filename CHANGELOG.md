@@ -1,6 +1,6 @@
 # Changelog
 
-What users notice, under its month, newest month first. New entries go to the top of their month. The entries of 2026-11 stand oldest first, as they were written.
+Not continued since 2026-12-23 (the user does not read it). What changed is in Git: `git log`, `git log -- <file>`, `git blame`.
 
 ## 2026-11
 
