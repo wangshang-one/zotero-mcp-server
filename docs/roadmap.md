@@ -102,9 +102,9 @@ What was never accepted beyond these is listed in the [README](../README.md#limi
 - **Purpose.** The add-on updates itself on every computer of the user. Zotero can only fetch an update from an address that needs no sign-in.
 - **Decided by the user** (2026-12-24): this repository is prepared and made public, as zotero-citation-tracker is. For that one the user decided the same day: the existing repository itself with its history, no new repository and no new name, after what must not be public has been dealt with; for the user's own use, nobody else takes part.
 - **Search before publication** (2026-12-24): every file of every commit, the commit messages and names, and what lies on GitHub (no issues, pull requests, releases, runs or artifacts). No secret, no private address and nothing from a library or an account; an independent look found the same.
-- **First step: the repository becomes public.** With it, issues and projects are switched off. It waits for nothing else, because no version is released with it.
-- **Second step: releases.** A version number (now 0.0.0), an update address in the manifest, a release procedure, installation text for a second computer, and `CHANGELOG.md` from that version on.
-- **The second step waits for** `native-acceptance`. zotero-citation-tracker has versions, a release workflow and an update address already; they serve as the example.
+- **First step, done on 2026-12-24:** the repository is public; issues and projects are off.
+- **Remaining: releases.** A version number (now 0.0.0), an update address in the manifest, a release procedure, installation text for a second computer, and `CHANGELOG.md` from that version on.
+- **Waits for** `native-acceptance`. zotero-citation-tracker has versions, a release workflow and an update address already; they serve as the example.
 - **Ends when** a new version arrives on a second computer by Zotero's own update.
 - **Function:** support.
 

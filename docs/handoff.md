@@ -4,10 +4,10 @@ Updated 2026-12-24. One state; earlier ones are in Git (`git log -- docs/handoff
 
 ## Position
 
-- **Current item:** the first step of `public-release` ([roadmap.md](roadmap.md)): the texts are prepared and an independent look at them and at the history was made.
+- **Current item:** none is being worked on. The repository is public since 2026-12-24 (first step of `public-release`, [roadmap.md](roadmap.md)). The first item that can proceed is `open-findings`.
 - **State of the product.** The last commit that changes code is `6f573e7` (decision 26, 2026-11-21). Decisions 24 and 26 were reviewed on 2026-11-21 (agent-config, `records/archive/review-log-2026.md`); what the reviews left are the low findings of `open-findings`.
 - **Checks.** On 2026-12-23, on `b460b15`: `format:check` and `typecheck` passed, `npm test` 342 passed, 0 failed.
-- **Next step.** Make the repository public and switch issues and projects off. Then `open-findings`: fix or close each. For `native-acceptance` the lead first settles its order with the user.
+- **Next step.** `open-findings`: fix or close each. For `native-acceptance` the lead first settles its order with the user.
 
 ## State
 
