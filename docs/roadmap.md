@@ -66,11 +66,11 @@ The user's decisions about the product are numbered in [decisions.md](decisions.
 - **Limits.** Checks in the daily library require the user's permission and presence. `AGENTS.md`, Data safety, also protects the user's Zotero accounts and daily profile.
 - **Waits for** the user and Laser Craft. Three records disagree about the order:
   - the view above: both together;
-  - Laser Craft, `docs/rebuild-design.md`, section 13: its package L1 (connect to zotero-mcp) requires Z4c (`528ec6f`) and its native acceptance first;
+  - Laser Craft, `docs/rebuild-design.md`, section 13: its package L1 (connect to zotero-mcp) requires Z4c (`0e5663c`; there still by its id from before the history was rewritten on 2026-12-24) and its native acceptance first;
   - the handoff of agent-config (2026-12-23): the user's acceptance in the test profile with the XPI of 2026-11-21 is awaited.
 
   As long as L1 waits for the acceptance and the acceptance waits for the caller, neither starts. The lead settles this with the user before either begins.
-- **First steps.** Settle the order and the scope. Review the checks. Export a new XPI if the code changed; it must hold the decision 26 changes. Settle in which profile and library the checks run: the data folder of the test profile no longer existed on 2026-12-23. Notes of 2026-11-25 on preparing the profile, a test account and a test collection are in the messages and diffs of `8507104` and `b52394b`; the user withdrew them as a plan the same day.
+- **First steps.** Settle the order and the scope. Review the checks. Export a new XPI if the code changed; it must hold the decision 26 changes. Settle in which profile and library the checks run: the data folder of the test profile no longer existed on 2026-12-23. Notes of 2026-11-25 on preparing the profile, a test account and a test collection are in the messages and diffs of `53b6511` and `ec8f3e5`; the user withdrew them as a plan the same day.
 - **Ends when** the reviewed checks passed, or each failure has its own item.
 - **Function:** core.
 
@@ -83,7 +83,7 @@ Checks to review, as written on 2026-11-21:
    - Per-item confirmation with automation enabled, before and after previews, and undo for separately requested My notes edits.
 3. **Dictionary (decision 24, test profile).** Generate the page with `npm.cmd run dictionary:html` and paste it into the dictionary note ([install.md](install.md), AI Notebook).
 4. **AI Notebook (generated profile).** Editor round trips, reviewed bytes and My notes, guarded review undo, recursive pages, Notifier debounce, column sorting and tooltip, cold and warm restarts with offline edits and deletions, and rebuild time at representative library size.
-5. **Z3.** Real DOI and ISBN lookup, duplicate refusal, metadata-only creation and undo, `fromJSON` and normalization, citation refresh, note editing, membership and rollback cache recovery. Longer lists are in the handoffs of `14438d1` and `d8c9bc9`.
+5. **Z3.** Real DOI and ISBN lookup, duplicate refusal, metadata-only creation and undo, `fromJSON` and normalization, citation refresh, note editing, membership and rollback cache recovery. Longer lists are in the handoffs of `390afc0` and `3b718e1`.
 6. **Z5a (generated profile).** Trash and restore items and a collection tree with memberships and an already trashed descendant. Verify the `Items.merge` transaction and note-only undo with tags, collections and relations. Check consolidated attachments, moved annotations and embedded attachment notes against the no-undo review. Check Trash auto-empty, missing targets, review, history and outside changes.
 
 What was never accepted beyond these is listed in the [README](../README.md#limits-and-open-acceptance-items).
