@@ -2,7 +2,7 @@
 
 The work that remains, in the order it is done. [handoff.md](handoff.md) holds the position in it. What became of an item that is no longer listed is in the commit that removed it (`git log -- docs/roadmap.md`).
 
-The user's decisions about the product are numbered in [decisions.md](decisions.md) and are not repeated here. The two statements of the user that are not decisions about the product stand under `native-acceptance`.
+The user's decisions about the product are numbered in [decisions.md](decisions.md) and are not repeated here. The statements of the user that are not decisions about the product stand under `native-acceptance` and `public-release`.
 
 ## Work, in order
 
@@ -100,10 +100,11 @@ What was never accepted beyond these is listed in the [README](../README.md#limi
 ### `public-release`
 
 - **Purpose.** The add-on updates itself on every computer of the user. Zotero can only fetch an update from an address that needs no sign-in.
-- **Said by the user** (2026-12-23): "I plan to make both Zotero plugins public, because updating them across devices is too cumbersome now." The date and what exactly becomes public are still theirs.
-- **Before anything is public,** the user decides how: the whole repository with its history, or a public repository that gets, for each release, the installation file, the update manifest and the source of that release without the history. The installation file alone is not enough: the licence is AGPL-3.0-or-later, and parts of others come with it, so the source of a release has to be offered too. Before the choice is carried out, what becomes public is checked for secrets, private data, personal paths and e-mail addresses (with the first way in the whole Git history), and the licences are checked.
-- **Remaining.** A version number (now 0.0.0), an update address in the manifest, a release procedure, installation text for a second computer, and `CHANGELOG.md` from that version on.
-- **Waits for** `native-acceptance` and the user's decision. Best done together with zotero-citation-tracker, which already has versions, a release workflow and an update address that only lacks a public place.
+- **Decided by the user** (2026-12-24): this repository is prepared and made public, as zotero-citation-tracker is. For that one the user decided the same day: the existing repository itself with its history, no new repository and no new name, after what must not be public has been dealt with; for the user's own use, nobody else takes part.
+- **Search before publication** (2026-12-24): every file of every commit, the commit messages and names, and what lies on GitHub (no issues, pull requests, releases, runs or artifacts). No secret, no private address and nothing from a library or an account; an independent look found the same.
+- **First step: the repository becomes public.** With it, issues and projects are switched off. It waits for nothing else, because no version is released with it.
+- **Second step: releases.** A version number (now 0.0.0), an update address in the manifest, a release procedure, installation text for a second computer, and `CHANGELOG.md` from that version on.
+- **The second step waits for** `native-acceptance`. zotero-citation-tracker has versions, a release workflow and an update address already; they serve as the example.
 - **Ends when** a new version arrives on a second computer by Zotero's own update.
 - **Function:** support.
 

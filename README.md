@@ -1,6 +1,8 @@
 # Zotero MCP Server
 
-A local bridge that lets an MCP client on the same Windows computer read approved Zotero Library and Citation Tracker data, and make or undo supported Library changes through Zotero. It is an unsigned private development build (project and add-on version `0.0.0`), not a public release.
+A local bridge that lets an MCP client on the same Windows computer read approved Zotero Library and Citation Tracker data, and make or undo supported Library changes through Zotero. It is an unsigned development build (project and add-on version `0.0.0`); no version has been released yet.
+
+This is a personal project. Its source is public so that its author can use it on several computers. You may use it under its licence, but there is no support, and issues and pull requests are not taken.
 
 ## How it works
 
@@ -20,7 +22,7 @@ The service and every source start disabled. The user enables them, pairs each c
 | Library | List approved libraries; search items; read details, collections, attachments, notes and annotations; read existing full-text index chunks or one physical PDF page (Zotero 10.0.7). |
 | Library notes | Create a child note, append plain-text paragraphs or replace a note's body. Each change accepts up to 64 KiB of UTF-8 text. Clients can batch changes and request an undo. |
 | AI Notebook | Read library dictionaries, typed results and on-demand queues for selected collections or papers. Write one notebook per paper with guarded undo and review by editing in Zotero. |
-| Library metadata | Edit fields and creators on regular items with before-and-after review and guarded undo. | Add or remove manual tags and collection memberships, and create or rename collections. Clients can batch these changes with note changes and request an undo. |
+| Library metadata | Edit fields and creators on regular items with before-and-after review and guarded undo. Add or remove manual tags and collection memberships, and create or rename collections. Clients can batch these changes with note changes and request an undo. |
 | Citation Tracker | Read collected records, one record's details and its persisted citation edges. Reads never mark items read, change monitoring or go online. |
 
 The bridge registers twelve read tools and adds four operation tools for clients that start with an effective write grant. Zotero checks the grant at prepare and before saving. If a batch remains `unknown` after a status check, inspect it in Zotero.
@@ -54,7 +56,7 @@ Native probes (`scripts/probe-live-native.ps1` for the product, `scripts/probe-l
 - Verified only on generated Windows profiles and libraries. Not yet accepted: the daily library and real accounts, Tracker with populated caches, history migration and live monitoring, two-device sync, other platforms or users, real screen-reader use, the full Copilot consent flow, long-term capacity, OS restart and power loss.
 - PDF page mode is enabled only for Zotero 10.0.7. The 10000-item directory cap and page/byte budgets are protection thresholds, not memory guarantees for any library size.
 - Each client has a 2 MiB operation log budget, eight pending batches and up to 50 terminal batches for 30 days. Each batch holds up to 50 items, with a rolling limit of 200 items per client per hour.
-- Public release would still need a supply-chain review, a fixed release identity, signing, clean-machine installs and an upgrade policy.
+- A released version would still need a supply-chain review, a fixed release identity, signing, clean-machine installs and an upgrade policy.
 
 ## License
 

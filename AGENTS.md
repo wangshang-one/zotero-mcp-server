@@ -18,7 +18,7 @@ Rules for every AI assistant working in this repository (Claude reads them throu
 ## Commits and publishing
 
 - Commit a coherent change on your own judgment once it has passed its checks and, for a work package, the stages the shared rules require (Shared rules, below). Never commit unverified or unrelated work. This replaces the former rule that commits wait for the user's request.
-- Pushing main is also the AI's call (user decision 2026-11-21): push only commits that passed their checks and those stages, never force-push or rewrite pushed history, and confirm the repository stays private. Tags, branches, remotes and repository visibility changes still need the user's explicit request.
+- Pushing main is also the AI's call (user decision 2026-11-21): push only commits that passed their checks and those stages, never force-push or rewrite pushed history. The repository becomes public (user decision 2026-12-24), and what was pushed once cannot be taken back: no commit, message or document holds a secret, a personal e-mail address, a path of a user's folder, or anything from the user's library or accounts. Tags, branches, remotes and repository visibility changes still need the user's explicit request.
 - End commit messages with a `Co-Authored-By:` line naming the model.
 
 ## Shared rules (from agent-config)

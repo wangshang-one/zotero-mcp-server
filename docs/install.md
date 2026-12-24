@@ -1,6 +1,6 @@
 # Local installation and connection
 
-This is an unsigned Windows development delivery, version 0.0.0, not a public release. Requirements: Zotero 10.0.7, Node.js 24.19 to 24.x. Only local stdio clients on the same computer are supported; other systems, remote development, containers and cloud clients are not verified. Do not overwrite an upstream package or installation directory with the same name.
+This is an unsigned Windows development delivery, version 0.0.0; no version has been released. Requirements: Zotero 10.0.7, Node.js 24.19 to 24.x. Only local stdio clients on the same computer are supported; other systems, remote development, containers and cloud clients are not verified. Do not overwrite an upstream package or installation directory with the same name.
 
 ## Install
 

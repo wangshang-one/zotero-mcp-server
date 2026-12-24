@@ -4,7 +4,7 @@ Zotero MCP Server原创源码和文档采用[AGPL-3.0-or-later](LICENSE)，版�
 
 ## 锁定依赖与原文
 
-版本以package-lock.json为准，[依赖清单](licenses/DEPENDENCIES.json)记录每个锁定npm包的范围、声明许可、下载完整性和原始许可文件SHA256。[licenses目录](licenses/)逐字保留安装包内发现的LICENSE、NOTICE及ThirdPartyNoticeText文件，未改版权人和许可文本。更新依赖时须同步更新清单和原文。
+版本以package-lock.json为准，[依赖清单](licenses/DEPENDENCIES.json)记录锁定npm包的范围、声明许可、下载完整性和原始许可文件SHA256；只用于检查格式、不随任何交付提供的prettier（MIT）不在其中。[licenses目录](licenses/)逐字保留安装包内发现的LICENSE、NOTICE及ThirdPartyNoticeText文件，未改版权人和许可文本。更新依赖时须同步更新清单和原文。
 
 运行时只有以下三个npm包；开发依赖不随当前离线MCP运行包交付。源码仓库不提交node_modules，由npm按锁文件安装。
 
@@ -53,8 +53,8 @@ A static reading of selected files at commit eb016b1b746d183d19ba746249262cd0395
 
 ## 宿主、平台与分发边界
 
-Node.js、Zotero/Gecko、Windows/.NET与Visual Studio Code由用户另行安装；本仓库不提交其运行时、安装包、商标或图标素材。Windows助手调用受支持Win32 Credential API，PDF按页调用Zotero10.0.7已有worker；这些API调用不等于引入新的凭据/PDF依赖。对宿主开源代码的参考不构成将其源码许可重写为本项目许可。
+Node.js、Zotero/Gecko、Windows/.NET与Visual Studio Code由用户另行安装；本仓库不提交其运行时、安装包、商标或图标素材。PDF按页调用Zotero10.0.7已有worker；这些API调用不等于引入新的PDF依赖。对宿主开源代码的参考不构成将其源码许可重写为本项目许可。
 
-GitHub仓库仅包含源代码、锁文件、文档与许可原文，保持私有；不是发布XPI、npm包、安装器或GitHub Release。系统审查更新后的package-local在包根、bridge和XPI中保留项目LICENSE/NOTICE、本声明和licenses原文，ZIP另以audit/source保存打包时的项目源码、测试、构建脚本、锁文件及文档；依赖运行代码仍按锁定包原样附带，开发依赖只保留声明和许可，不冒称已随运行时捆绑。源目录不含node_modules、dist、.artifacts、Tracker或宿主代码。旧包仍由原摘要固定，不因脚本或声明变化改写；每个新包须独立核对摘要与适用验证，保持未签名本地开发用途。
+GitHub仓库公开源代码、锁文件、文档与许可原文；没有发布XPI、npm包、安装器或GitHub Release。系统审查更新后的package-local在包根、bridge和XPI中保留项目LICENSE/NOTICE、本声明和licenses原文，ZIP另以audit/source保存打包时的项目源码、测试、构建脚本、锁文件及文档；依赖运行代码仍按锁定包原样附带，开发依赖只保留声明和许可，不冒称已随运行时捆绑。源目录不含node_modules、dist、.artifacts、Tracker或宿主代码。旧包仍由原摘要固定，不因脚本或声明变化改写；每个新包须独立核对摘要与适用验证，保持未签名本地开发用途。
 
 精确许可条款以各自原文为准；借鉴表描述当前已记录的来源范围，不宣称对所有代码完成法律权属或供应链审计。
