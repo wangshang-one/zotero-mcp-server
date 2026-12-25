@@ -1,13 +1,13 @@
 # Handoff
 
-Updated 2026-12-24. One state; earlier ones are in Git (`git log -- docs/handoff.md`; the last long one is `b460b15`). The plan is [roadmap.md](roadmap.md).
+Updated 2026-12-25. One state; earlier ones are in Git (`git log -- docs/handoff.md`; the last long one is `b460b15`). The plan is [roadmap.md](roadmap.md).
 
 ## Position
 
-- **Current item:** none is being worked on. The repository is public since 2026-12-24 (first step of `public-release`, [roadmap.md](roadmap.md)). The first item that can proceed is `open-findings`.
+- **Paused by the user on 2026-12-25** ([decision 27](decisions.md)). No item is being worked on and none proceeds. The repository is public since 2026-12-24.
 - **State of the product.** The last commit that changes code is `6f573e7` (decision 26, 2026-11-21). Decisions 24 and 26 were reviewed on 2026-11-21 (agent-config, `records/archive/review-log-2026.md`); what the reviews left are the low findings of `open-findings`.
 - **Checks.** On 2026-12-23, on `b460b15`: `format:check` and `typecheck` passed, `npm test` 342 passed, 0 failed.
-- **Next step.** `open-findings`: fix or close each. For `native-acceptance` the lead first settles its order with the user.
+- **Next step.** None until the user takes the project up again. Then `open-findings` is the first item, and the order of `native-acceptance` is settled with the user, because the caller it waited for (Laser Craft) may change too.
 
 ## State
 

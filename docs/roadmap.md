@@ -4,6 +4,8 @@ The work that remains, in the order it is done. [handoff.md](handoff.md) holds t
 
 The user's decisions about the product are numbered in [decisions.md](decisions.md) and are not repeated here. The statements of the user that are not decisions about the product stand under `native-acceptance` and `public-release`.
 
+**Paused by the user on 2026-12-25** ([decision 27](decisions.md)). No item below proceeds until the user takes the project up again; they keep their order and conditions.
+
 ## Work, in order
 
 ### `open-findings`
